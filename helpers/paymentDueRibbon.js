@@ -1,5 +1,6 @@
 const Rule = require('../models/communicationActionRuleModel');
 const { DAY, resolveGraceCutoff, resolveGraceEndAction } = require('./paymentDueDate');
+const { filterOverriddenRules } = require('./actionRuleWorker');
 
 const DEFAULT_RIBBON_WINDOW_DAYS = 3;
 const OPEN_INVOICE_STATUSES = ['unpaid', 'partially_paid', 'overdue'];
@@ -51,13 +52,14 @@ async function loadBeforeDueRules() {
     kind: 'reminder',
     $or: [{ action: 'invoice.created' }, { actions: 'invoice.created' }],
     'steps.timingRef': 'before_due',
-  }).select('steps scope').lean().catch(() => []);
+  }).select('steps scope kind').lean().catch(() => []);
 }
 
 function resolveRibbonWindowDays(order, rules = []) {
+  const matched = (Array.isArray(rules) ? rules : []).filter(rule => ruleMatchesOrderScope(rule, order));
+  const effective = filterOverriddenRules(matched);
   let maxDays = 0;
-  for (const rule of Array.isArray(rules) ? rules : []) {
-    if (!ruleMatchesOrderScope(rule, order)) continue;
+  for (const rule of effective) {
     const d = maxBeforeDueDaysFromSteps(rule.steps);
     if (d > maxDays) maxDays = d;
   }

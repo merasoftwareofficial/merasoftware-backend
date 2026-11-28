@@ -59,6 +59,7 @@ const rule = new Schema({
     packageSlug: { type: String, default: '' },
     includedPackages: { type: [String], default: [] },
     excludedPackages: { type: [String], default: [] },
+    overrideUniversal: { type: Boolean, default: true },
   },
   steps: { type: [step], default: [] },
   repeat: {

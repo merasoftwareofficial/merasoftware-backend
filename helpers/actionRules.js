@@ -122,7 +122,13 @@ function cleanRule(raw = {}) {
     : (isTemplate ? [steps[0]] : steps).map((step, index) => normalizeStep(step, index, isTemplate));
   if (!isTemplate && !isNonMessage) {
     const hoursOf = st => (st.unit === 'hours' ? (st.hours || 0) : (st.days || 0) * 24);
-    const rank = st => (st.timingRef === 'after_action' ? hoursOf(st) : st.timingRef === 'before_due' ? 100000 - hoursOf(st) : st.timingRef === 'on_due' ? 100000 : 100000 + hoursOf(st));
+    const rank = st => (
+      st.timingRef === 'after_action'
+        ? (baseDate === 'trigger_date' ? 100000 + hoursOf(st) : hoursOf(st))
+        : st.timingRef === 'before_due' ? 100000 - hoursOf(st)
+          : st.timingRef === 'on_due' ? 100000
+            : 100000 + hoursOf(st)
+    );
     clean.sort((a, b) => rank(a) - rank(b));
   }
 
@@ -185,7 +191,7 @@ function cleanRule(raw = {}) {
     timeoutAfterDays,
     anchorStep,
     systemActions,
-    scope: { kind: scopeKind, packageSlug, includedPackages, excludedPackages },
+    scope: { kind: scopeKind, packageSlug, includedPackages, excludedPackages, overrideUniversal: raw.scope?.overrideUniversal !== false },
     steps: clean,
     repeat: (repeatMode === 'permanent' || repeatMode === 'until_due')
       ? { mode: repeatMode, forDays: 0, everyDays, times: 0, perDay }

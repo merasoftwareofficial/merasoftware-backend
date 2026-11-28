@@ -185,15 +185,16 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
   };
 }
 
-function mapScope(scopeMode, selectedPackages, actionsList) {
+function mapScope(scopeMode, selectedPackages, actionsList, overrideUniversal = true) {
+  const ov = overrideUniversal !== false;
   const supportsScope = actionsList.some(a => ACTIONS[a]?.supportsScope);
-  if (!supportsScope || !scopeMode || scopeMode === 'all') return { kind: 'all' };
-  if (scopeMode === 'monthly') return { kind: 'monthly' };
-  if (scopeMode === 'onetime' || scopeMode === 'one_time') return { kind: 'one_time' };
+  if (!supportsScope || !scopeMode || scopeMode === 'all') return { kind: 'all', overrideUniversal: ov };
+  if (scopeMode === 'monthly') return { kind: 'monthly', overrideUniversal: ov };
+  if (scopeMode === 'onetime' || scopeMode === 'one_time') return { kind: 'one_time', overrideUniversal: ov };
   const pkgs = [...new Set((Array.isArray(selectedPackages) ? selectedPackages : []).map(s => String(s || '').trim()).filter(Boolean))];
-  if (scopeMode === 'include') return pkgs.length ? { kind: 'include', includedPackages: pkgs } : { kind: 'all' };
-  if (scopeMode === 'exclude') return pkgs.length ? { kind: 'exclude', excludedPackages: pkgs } : { kind: 'all' };
-  return { kind: 'all' };
+  if (scopeMode === 'include') return pkgs.length ? { kind: 'include', includedPackages: pkgs, overrideUniversal: ov } : { kind: 'all', overrideUniversal: ov };
+  if (scopeMode === 'exclude') return pkgs.length ? { kind: 'exclude', excludedPackages: pkgs, overrideUniversal: ov } : { kind: 'all', overrideUniversal: ov };
+  return { kind: 'all', overrideUniversal: ov };
 }
 
 function mapStep(step = {}, baseDate = 'due_date') {
@@ -265,7 +266,7 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
   }
 }
 
-function compileReminders(reminders, parentActions, trailScopeMode, trailPackages, control, out, depth = 0, branchSeen = new Set(), stageMeta = { stageId: 0, startMode: 'event' }) {
+function compileReminders(reminders, parentActions, trailScopeMode, trailPackages, control, out, depth = 0, branchSeen = new Set(), stageMeta = { stageId: 0, startMode: 'event' }, overrideUniversal = true) {
   if (!Array.isArray(reminders) || !reminders.length) return;
   if (depth > MAX_CHAIN_DEPTH) fail(`Maximum stop-trigger chain depth (${MAX_CHAIN_DEPTH}) exceeded.`);
 
@@ -273,7 +274,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
     const startActions = depth === 0 && rem.startTrigger && rem.startTrigger !== '__main__' && ACTIONS[rem.startTrigger]?.trigger
       ? [rem.startTrigger]
       : parentActions;
-    const scopeObj = mapScope(trailScopeMode, trailPackages, startActions);
+    const scopeObj = mapScope(trailScopeMode, trailPackages, startActions, overrideUniversal);
     const condFields = mapCondition(rem.condition, rem.conditionValue);
     const baseDate = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date';
     const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).filter(k => Boolean(ACTIONS[k])))];
@@ -414,6 +415,7 @@ function validateAndCompileTrail(raw = {}) {
   const selectedPackages = (scope === 'include' || scope === 'exclude')
     ? [...new Set((Array.isArray(raw.selectedPackages) ? raw.selectedPackages : []).map(s => String(s || '').trim()).filter(Boolean))]
     : [];
+  const overrideUniversal = raw.overrideUniversal !== false;
   const actionControls = resolveActionControls(raw);
   const { enabled, rawAdmin: adminActionControl, rawUser: userActionControl } = actionControls;
   const control = !enabled ? 'off' : ((adminActionControl === 'review' || userActionControl === 'review') ? 'review' : 'auto');
@@ -425,9 +427,9 @@ function validateAndCompileTrail(raw = {}) {
   if (rawStages.length > MAX_CHAIN_DEPTH) fail(`Maximum ${MAX_CHAIN_DEPTH} follow-up stages allowed.`);
 
   const compiled = [];
-  const topScope = mapScope(scope, selectedPackages, triggers);
+  const topScope = mapScope(scope, selectedPackages, triggers, overrideUniversal);
   compileInstant(instant, triggers, topScope, actionControls, compiled);
-  compileReminders(reminders, triggers, scope, selectedPackages, reminderControl, compiled, 0, new Set(triggers));
+  compileReminders(reminders, triggers, scope, selectedPackages, reminderControl, compiled, 0, new Set(triggers), { stageId: 0, startMode: 'event' }, overrideUniversal);
 
   const stages = [];
   const stageTriggersById = new Map([[0, triggers]]);
@@ -450,7 +452,7 @@ function validateAndCompileTrail(raw = {}) {
     const defaultBase = source === 'previous_timeout' ? 'trigger_date' : 'due_date';
     const stageReminder = st.reminder && typeof st.reminder === 'object' ? normalizeReminderBlock(st.reminder, i + 1, defaultBase) : null;
     const onStartActions = normalizeSystemActions(st.onStartActions).filter(a => a.key !== 'stage.continue');
-    const stageScope = mapScope(scope, selectedPackages, stageTriggers);
+    const stageScope = mapScope(scope, selectedPackages, stageTriggers, overrideUniversal);
     if (onStartActions.length > 0) {
       const startStopOn = stageReminder ? stageReminder.stopOn.filter(k => Boolean(ACTIONS[k])) : [];
       outPushStartActions(compiled, {
@@ -464,7 +466,7 @@ function validateAndCompileTrail(raw = {}) {
     }
     compileInstant(stageInstant, stageTriggers, stageScope, actionControls, compiled, stageMeta);
     if (stageReminder) {
-      compileReminders([stageReminder], stageTriggers, scope, selectedPackages, reminderControl, compiled, 0, new Set(stageTriggers), stageMeta);
+      compileReminders([stageReminder], stageTriggers, scope, selectedPackages, reminderControl, compiled, 0, new Set(stageTriggers), stageMeta, overrideUniversal);
     }
     stages.push({
       id: stageId,
@@ -479,7 +481,7 @@ function validateAndCompileTrail(raw = {}) {
   }
 
   return {
-    trailFields: { triggers, scope, selectedPackages, instant, reminders, stages, control, adminActionControl, userActionControl, enabled },
+    trailFields: { triggers, scope, selectedPackages, overrideUniversal, instant, reminders, stages, control, adminActionControl, userActionControl, enabled },
     compiled,
   };
 }
@@ -544,6 +546,7 @@ async function updateTrail(id, raw, actorId) {
   existing.triggers = trailFields.triggers;
   existing.scope = trailFields.scope;
   existing.selectedPackages = trailFields.selectedPackages;
+  existing.overrideUniversal = trailFields.overrideUniversal;
   existing.instant = trailFields.instant;
   existing.reminders = trailFields.reminders;
   existing.stages = trailFields.stages;

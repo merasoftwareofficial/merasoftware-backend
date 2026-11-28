@@ -91,7 +91,7 @@ function mapLegacyRuleToFormReminder(rule) {
     repeatForDays: Math.max(1, Number(rule.repeat?.forDays || ((rule.repeat?.times || 1) * (rule.repeat?.everyDays || 1)))),
     repeatEveryDays: Math.max(1, Number(rule.repeat?.everyDays || 2)),
     repeatPerDay: Math.min(4, Math.max(1, Number(rule.repeat?.perDay || 1))),
-    countDaysFrom: ['trigger_date', 'due_date', 'expiry_date', 'deadline_date'].includes(rule.baseDate) ? rule.baseDate : 'due_date',
+    countDaysFrom: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(rule.baseDate) ? rule.baseDate : 'due_date',
     condition,
     conditionValue,
     stopOn: Array.isArray(rule.stopOn) ? rule.stopOn : [],

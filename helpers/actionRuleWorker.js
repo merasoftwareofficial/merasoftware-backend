@@ -167,6 +167,39 @@ function ruleMatchesContext(rule, ctx) {
   return true;
 }
 
+// 3-Level Package Scope Priority SSOT:
+//   3 = Specific package(s) (`include`, `package`)
+//   2 = Package bunch (`monthly`, `one_time`)
+//   1 = Universal / broadest (`all`, `exclude`, `offer_payment`)
+// When a higher-priority matched rule has `overrideUniversal !== false`, lower-priority rules
+// in the same execution group (`template` vs `reminder`/`system_action`/`stage_handoff`) are skipped.
+function scopePriority(rule) {
+  const kind = rule?.scope?.kind || 'all';
+  if (kind === 'include' || kind === 'package') return 3;
+  if (kind === 'monthly' || kind === 'one_time') return 2;
+  return 1;
+}
+
+function overrideGroup(rule) {
+  return rule?.kind === 'template' ? 'template' : 'reminder';
+}
+
+function filterOverriddenRules(matchedRules) {
+  if (!Array.isArray(matchedRules) || matchedRules.length <= 1) return matchedRules || [];
+  const maxByGroup = new Map();
+  for (const rule of matchedRules) {
+    const prio = scopePriority(rule);
+    if (prio <= 1 || rule?.scope?.overrideUniversal === false) continue;
+    const grp = overrideGroup(rule);
+    if (prio > (maxByGroup.get(grp) || 0)) maxByGroup.set(grp, prio);
+  }
+  if (!maxByGroup.size) return matchedRules;
+  return matchedRules.filter(rule => {
+    const threshold = maxByGroup.get(overrideGroup(rule)) || 0;
+    return threshold === 0 || scopePriority(rule) >= threshold;
+  });
+}
+
 function resolveBaseDate(rule, occurredAt, dueDate, ctx) {
   const mode = rule.baseDate || 'due_date';
   if (mode === 'trigger_date') return occurredAt;
@@ -387,6 +420,7 @@ async function handleEvent(event) {
   const ctx = await resolveEventContext(event, { needsPendingCheck, needsUploadCheck });
   const syncReviewed = Array.isArray(event.details?.syncReviewedTemplates) ? event.details.syncReviewedTemplates : [];
   const syncReviewedTrails = Array.isArray(event.details?.syncReviewedTrails) ? event.details.syncReviewedTrails : [];
+  const eligibleRules = [];
   for (const rule of rules) {
     if (DIRECT_TEMPLATE_MIGRATED.has(rule.migratedFrom)) continue;
     if (rule.migratedFrom && syncReviewed.includes(rule.migratedFrom)) continue;
@@ -396,6 +430,9 @@ async function handleEvent(event) {
     }
     if (!event.clientId && !event.leadId && rule.audience !== 'admin') continue;
     if (!ruleMatchesContext(rule, ctx)) continue;
+    eligibleRules.push(rule);
+  }
+  for (const rule of filterOverriddenRules(eligibleRules)) {
     for (const run of planRuns(rule, event, ctx.dueDate, ctx)) {
       const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
       await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
@@ -996,7 +1033,7 @@ async function dispatchDue(now = new Date(), limit = 100) {
 
 // Plans due-date steps for upcoming monthly cycles before the renewal invoice is created.
 async function planProjectedMonthlyRuns() {
-  const projectedActions = ['invoice.created', 'plan.started', 'package.purchased'];
+  const projectedActions = Object.keys(ACTIONS).filter(key => ACTIONS[key]?.supportsProjectedBilling);
   const rules = await Rule.find({
     ...activeRuleFilter(),
     startMode: { $in: [null, 'event'] },
@@ -1038,12 +1075,18 @@ async function planProjectedMonthlyRuns() {
     const occurrenceKey = `projected:${order._id}:${candidate.cycle}`;
     const existingRows = await Run.find({ ruleId: { $in: ruleIds }, occurrenceKey }).select('ruleId ruleRevision step').lean();
     const existingKeys = new Set(existingRows.map(row => `${row.ruleId}:${row.ruleRevision}:${row.step}`));
+    const matchedForOrder = [];
     for (const rule of rules) {
       if (!rule.activatedAt) continue;
       const activatedAt = new Date(rule.activatedAt);
       const startedAfterActivation = order.serviceStartNotifiedAt && new Date(order.serviceStartNotifiedAt) >= activatedAt;
       if (!startedAfterActivation && candidate.due <= activatedAt) continue;
       if (!ruleMatchesContext(rule, ctx)) continue;
+      matchedForOrder.push({ rule, activatedAt, startedAfterActivation });
+    }
+    const effectiveSet = new Set(filterOverriddenRules(matchedForOrder.map(m => m.rule)));
+    for (const { rule, activatedAt, startedAfterActivation } of matchedForOrder) {
+      if (!effectiveSet.has(rule)) continue;
       const dueSteps = (rule.steps || []).filter(st => ['before_due', 'on_due', 'after_due'].includes(st.timingRef));
       if (!dueSteps.length) continue;
       const fakeEvent = {
@@ -1052,7 +1095,7 @@ async function planProjectedMonthlyRuns() {
         entityId: order._id,
         clientId: order.userId,
         leadId: null,
-        occurredAt: activatedAt,
+        occurredAt: candidate.due,
         matchKeys: [`order:${order._id}`],
         details: { dueDate: candidate.due },
       };
@@ -1104,6 +1147,13 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
     amount: { $gt: 0 },
   }).sort({ dueDate: 1 }).lean();
 
+  const siblingRules = await Rule.find({
+    ...activeRuleFilter(),
+    enabled: true,
+    control: { $in: ['auto', 'review'] },
+    kind: 'reminder',
+    $or: [{ action: 'invoice.created' }, { actions: 'invoice.created' }],
+  }).lean();
   let count = 0;
   let enrolled = 0;
   const samples = [];
@@ -1118,6 +1168,9 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
     const dueDate = invoice.dueDate || order?.serviceNextBillingDate || null;
     const ctx = { invoice, order, isPaid: false, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface: '', dueDate };
     if (!ruleMatchesContext(rule, ctx)) continue;
+    const matchingSiblings = siblingRules.filter(r => ruleMatchesContext(r, ctx));
+    const effective = filterOverriddenRules(matchingSiblings.some(r => String(r._id) === String(rule._id)) ? matchingSiblings : [...matchingSiblings, rule]);
+    if (!effective.some(r => String(r._id) === String(rule._id))) continue;
 
     const occurrenceKey = `invoice.created:${String(invoice._id)}`;
     if (await Run.exists({ ruleId: rule._id, occurrenceKey })) continue;
@@ -1155,4 +1208,4 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
   return { dryRun, count, enrolled, samples };
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, filterOverriddenRules };
