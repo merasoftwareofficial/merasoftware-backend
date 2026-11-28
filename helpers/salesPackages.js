@@ -359,7 +359,7 @@ async function savePackage(raw, creating, offers, packagePages = []) {
     const count = await Product.countDocuments({ _id: { $in: item.linkedPlanIds }, category: 'service_plan', isServicePlan: true, isHidden: false, retiredAt: null, archivedAt: null });
     if (count !== item.linkedPlanIds.length) fail('A referenced service is unavailable. Select active portal services.');
   }
-  if (item.offerSlug && item.status !== 'archived') checkOfferFits(item, offers.find(row => row.slug === item.offerSlug));
+  checkOrCleanOfferLink(item, offers);
   // Dates for the website's "recently added" and "recently modified" sorts (owner decision, 12 Nov 2026). A package
   // saved before these dates existed gets no invented date: createdAt is kept only when it is already stored.
   const now = new Date();
@@ -446,6 +446,19 @@ function checkOfferFits(item, offer) {
   if (!offer || !offer.pricingRule || !offer.applicableCategories?.includes(item.category)) fail(`The offer is unavailable or does not match the category of ${item.name}`);
   calculateBenefit(item.regularPrice, offer, item.offerExtraPrice);
 }
+// Only a currently running offer enforces compatibility on package save. Expired, archived, draft or
+// missing offers never block saving/publishing a package: an expired published offer keeps its link
+// while it still fits (so admin endedOfferFor still works), otherwise the stale link is cleared.
+function checkOrCleanOfferLink(item, offers, now = Date.now()) {
+  if (!item.offerSlug || item.status === 'archived') return;
+  const offer = offers.find(row => row.slug === item.offerSlug);
+  const running = !!offer && offer.status === 'published' && Date.parse(offer.endsAt) > now;
+  if (running) { checkOfferFits(item, offer); return; }
+  const expiredPublished = !!offer && offer.status === 'published' && Date.parse(offer.endsAt) <= now;
+  if (!expiredPublished) { item.offerSlug = ''; return; }
+  try { checkOfferFits(item, offer); }
+  catch { item.offerSlug = ''; }
+}
 // The offer editor's package ticks: ticked packages move to this offer (from any other offer),
 // unticked packages that were on it lose it. Same package.offerSlug the package editor saves.
 async function linkOfferPackages(offerSlug, packageIds, offers) {
@@ -520,9 +533,7 @@ async function removeAddOnFromPackages(addOnId, offers = []) {
       pricing: newPricing,
       updatedAt: now,
     };
-    if (nextItem.offerSlug && nextItem.status !== 'archived') {
-      checkOfferFits(nextItem, offers.find(row => row.slug === nextItem.offerSlug));
-    }
+    checkOrCleanOfferLink(nextItem, offers);
     changes[`packages.${item.id}`] = nextItem;
     updatedPackages.push(item.name);
   }
