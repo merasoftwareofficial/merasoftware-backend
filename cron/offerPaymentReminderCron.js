@@ -27,7 +27,7 @@ async function processOfferPaymentReminders(now = new Date()) {
     const offsets = order.paymentPolicy.reminderOffsets || [];
     // Catch up at most the latest due milestone, avoiding a burst after downtime.
     const dueOffsets = offsets.filter(offset => new Date(invoice.dueDate).getTime() + offset * DAY <= now.getTime()).sort((a, b) => b - a);
-    if (dueOffsets.length) await sendScheduledOfferReminder(invoice, customer, dueOffsets[0]);
+    if (dueOffsets.length) await sendScheduledOfferReminder(invoice, customer, dueOffsets[0], order);
   }
 }
 const scheduleOfferPaymentReminders = () => cron.schedule('*/15 * * * *', () => processOfferPaymentReminders().catch(error => console.error('Offer reminder job failed:', error.message)), { timezone: 'Asia/Kolkata' });

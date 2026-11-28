@@ -5,6 +5,7 @@ const Order = require('../models/orderProductModel');
 const { EmailDraft, EmailHistory } = require('../models/emailControlModel');
 const { render } = require('./emailMarkup');
 const { maySendReminder } = require('./communicationReminderEligibility');
+const { resolveGraceMessageValues } = require('./paymentDueDate');
 
 function portalLink(path) {
   try {
@@ -35,10 +36,11 @@ async function dispatchReminder(runId, now = new Date(), workerLeaseOwner = null
       to = run.channel === 'whatsapp' ? [] : eligibility.candidate.emails;
       phone = eligibility.candidate.phones[0];
     } else {
-      const [client, order] = await Promise.all([User.findById(run.clientId).select('name email phone').lean(), Order.findById(run.entityId).select('orderItems servicePlanSnapshot').lean()]);
+      const [client, order] = await Promise.all([User.findById(run.clientId).select('name email phone').lean(), Order.findById(run.entityId).select('orderItems servicePlanSnapshot salesPackage projectSnapshot serviceNextBillingDate createdAt').lean()]);
       if (!client || !order) { await finish('cancelled', { reason: 'Client or package unavailable.' }); return 'cancelled'; }
       values = { name: client.name || 'Customer', package: order.orderItems?.[0]?.name || order.servicePlanSnapshot?.serviceName || 'Package',
         amount: `₹${eligibility.candidate.amount.toLocaleString('en-IN')}`, dueDate: day(eligibility.candidate.due),
+        ...resolveGraceMessageValues({ order, dueDate: eligibility.candidate.due, formatDate: day }),
         planLink: portalLink(`/plan-details/${order._id}`), invoiceLink: eligibility.candidate.invoiceId ? portalLink(`/invoice-detail/${eligibility.candidate.invoiceId}`) : '' };
       to = client.email ? [client.email] : []; phone = client.phone;
     }

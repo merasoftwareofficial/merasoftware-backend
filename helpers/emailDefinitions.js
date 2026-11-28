@@ -8,6 +8,7 @@ const { formatIndiaDate, formatIndiaDateTime } = require('./dateTime');
 const { getOrderDisplayName, getOrderCategory } = require('./orderPresentation');
 const { tableBlock, listBlock, escapeHtml } = require('./emailMarkup');
 const { hasConfirmedName } = require('./leadName');
+const { resolveGraceMessageValues } = require('./paymentDueDate');
 
 // Only the fallback: mail to the admins goes where they saved it in Admin → Settings (helpers/teamContacts.js;
 // emailController.js prepareMail sets the recipients of every admin action).
@@ -63,6 +64,16 @@ const projectPage = order => link(process.env.FORNTEND_URL, `/project-details/${
 const invoicePage = invoice => (invoice?._id ? link(process.env.FORNTEND_URL, `/invoice-detail/${invoice._id}`) : '');
 const INVOICE_LINK = detail('Invoice link', 'https://app.merasoftware.com/invoice-detail/123', 'The invoice in the customer portal, to view or download');
 const invoiceLinks = invoice => (invoicePage(invoice) ? [invoicePage(invoice)] : []);
+const GRACE_VARIABLES = {
+  graceDays: detail('Grace days', '7', 'Unpaid grace days from the package/plan (0 if none)'),
+  graceEndDate: detail('Grace end date', '22 Dec 2026', 'Due date plus grace days'),
+};
+const graceValues = (order, invoice = null, dueDate = null) => resolveGraceMessageValues({
+  order,
+  invoice,
+  dueDate: dueDate || invoice?.dueDate || order?.installments?.find(item => item?.paymentStatus !== 'paid')?.dueDate || order?.serviceNextBillingDate || null,
+  formatDate: day,
+});
 const UPGRADE_LINK = detail('Project page link', 'https://app.merasoftware.com/project-details/123', 'The customer’s own project page');
 function upgradeMail(user, order) {
   if (!user?.email && !user?.phone) return null;
@@ -365,6 +376,7 @@ const definitions = {
       paidNow: detail('Installment paid now', '₹11,250', 'Only for an installment plan'),
       remaining: detail('Remaining amount', '₹11,250', 'Only for an installment plan'),
       totalValue: detail('Total value', '₹22,500', 'Only for an installment plan'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(order, paymentDetails = {}) {
@@ -379,6 +391,7 @@ const definitions = {
           discount: order.discountAmount > 0 ? money(order.discountAmount) : '', finalPrice: money(order.price),
           paymentMethod: text(paymentDetails?.method || 'Wallet'),
           paidNow: partial ? money(order.paidAmount) : '', remaining: partial ? money(order.remainingAmount) : '', totalValue: partial ? money(order.totalAmount) : '',
+          ...graceValues(order),
         },
         attachments: paymentDetails?.invoiceBuffer ? [{ filename: `Invoice-${order._id}.pdf`, content: paymentDetails.invoiceBuffer }] : [],
       };
@@ -416,6 +429,7 @@ const definitions = {
       name: NAME, plan: PLAN,
       monthlyPrice: detail('Monthly renewal cost', '₹3,000'),
       activatedOn: detail('Activation date', '17 October 2026'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(order, paymentDetails = {}) {
@@ -426,6 +440,7 @@ const definitions = {
         values: {
           name: text(user.name), plan: getOrderDisplayName(order, 'Website Update Plan'),
           monthlyPrice: money(order.productId?.monthlyRenewalPrice || 3000), activatedOn: day(Date.now(), { day: 'numeric', month: 'long', year: 'numeric' }),
+          ...graceValues(order),
         },
         attachments: paymentDetails?.invoiceBuffer ? [{ filename: `Invoice-${order._id}.pdf`, content: paymentDetails.invoiceBuffer }] : [],
       };
@@ -455,6 +470,7 @@ const definitions = {
       remaining: detail('Remaining amount', '₹11,250', 'Only for an installment plan'),
       totalValue: detail('Total value', '₹22,500', 'Only for an installment plan'),
       orderLink: detail('Order link', 'https://admin.example.com/orders/123', 'The order in the admin dashboard'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(order, paymentDetails = {}) {
@@ -469,6 +485,7 @@ const definitions = {
           upiReference: text(paymentDetails?.upiTransactionId), paidOn: moment(paymentDetails?.date),
           paidNow: partial ? money(order.paidAmount) : '', remaining: partial ? money(order.remainingAmount) : '', totalValue: partial ? money(order.totalAmount) : '',
           orderLink: adminLink(`/orders/${order._id}`),
+          ...graceValues(order),
         },
       };
     },
@@ -561,6 +578,7 @@ const definitions = {
       orderedOn: detail('Order date and time', '17 Oct 2026, 11:30 am IST'),
       approveLink: detail('Approval link', 'https://admin.example.com/transactions', 'The transactions page in the admin dashboard'),
       orderLink: detail('Order link', 'https://admin.example.com/orders/123', 'The order in the admin dashboard'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(order) {
@@ -571,6 +589,7 @@ const definitions = {
         quantity: text(order.quantity), total: money(order.price), coupon: text(order.couponApplied), discount: order.discountAmount ? money(order.discountAmount) : '',
         paidNow: partial ? money(order.paidAmount) : '', totalValue: partial ? money(order.totalAmount) : '', remaining: partial ? money(order.remainingAmount) : '',
         orderedOn: moment(order.createdAt || new Date()), approveLink: adminLink('/transactions'), orderLink: adminLink(`/orders/${order._id}`),
+        ...graceValues(order),
       } };
     },
   },
@@ -614,6 +633,7 @@ const definitions = {
     variables: {
       name: NAME, product: PRODUCT, transactionId: detail('Transaction ID', 'TXN-1001'), amount: detail('Amount', '₹5,000'),
       paidOn: detail('Payment date and time', '17 Oct 2026, 11:30 am IST'), reason: detail('Rejection reason', 'Payment not received', 'Empty when no reason was given'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(user, transaction = {}, order, rejectionReason) {
@@ -621,6 +641,7 @@ const definitions = {
       return { to: [user.email], values: {
         name: text(user.name), product: order ? getOrderDisplayName(order) : '', transactionId: text(transaction.transactionId),
         amount: money(transaction.amount), paidOn: moment(transaction.date), reason: text(rejectionReason),
+        ...graceValues(order),
       } };
     },
   },
@@ -671,6 +692,7 @@ const definitions = {
       paymentPlan: detail('Payment plan', 'Payable in 2 installments: ₹12,500 + ₹12,500.', 'One sentence: free, one-time or installments'),
       receivedSoFar: detail('Amount received', '', 'Empty when nothing is paid yet'),
       dueNow: detail('Amount due now', '₹12,500 (invoice INV-1001)', 'With the invoice number; empty when free or already paid'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(user, order, invoice) {
@@ -685,6 +707,7 @@ const definitions = {
         // The project's own start: its creation date, which an admin may back-date (adminCreateProjectOrder.js billingDate).
         offer: order.projectSnapshot?.offer?.title || '', startedOn: formatIndiaDateTime(order.createdAt || Date.now()), paymentPlan,
         receivedSoFar: !isFree && paidNow > 0 ? money(paidNow) : '', dueNow: !isFree && paidNow <= 0 ? due : '',
+        ...graceValues(order, invoice),
       } };
     },
   },
@@ -843,7 +866,7 @@ const definitions = {
     variables: {
       name: NAME, plan: PLAN, period: detail('Billing period', '1 Oct 2026 - 31 Oct 2026'), invoiceNumber: INVOICE_NUMBER,
       invoiceDate: detail('Invoice date', '1 Oct 2026'), amount: detail('Amount due', '₹3,000'), dueDate: detail('Payment due date', '8 Oct 2026'),
-      invoiceLink: INVOICE_LINK,
+      invoiceLink: INVOICE_LINK, ...GRACE_VARIABLES,
     },
     blocks: {},
     build(user, order, invoice = {}, invoicePdfBuffer) {
@@ -853,7 +876,7 @@ const definitions = {
         values: {
           name: text(user.name), plan: getOrderDisplayName(order, 'Website Update Plan'), period: `${day(invoice.renewalPeriodStart)} - ${day(invoice.renewalPeriodEnd)}`,
           invoiceNumber: text(invoice.invoiceNumber), invoiceDate: day(invoice.invoiceDate), amount: money(invoice.amount), dueDate: day(invoice.dueDate),
-          invoiceLink: invoicePage(invoice),
+          invoiceLink: invoicePage(invoice), ...graceValues(order, invoice),
         },
         attachments: invoicePdfBuffer ? [{ filename: `Invoice-${invoice.invoiceNumber}.pdf`, content: invoicePdfBuffer }] : [],
       };
@@ -879,6 +902,7 @@ const definitions = {
       daysRemaining: detail('Yearly days remaining', '275'), monthExpiry: detail('Current month expiry', '31 Oct 2026'),
       invoiceLink: detail('Invoice link', 'https://admin.example.com/invoices/123', 'The invoice in the admin dashboard'),
       orderLink: detail('Order link', 'https://admin.example.com/orders/123', 'The order in the admin dashboard'),
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(user, order, invoice = {}) {
@@ -888,6 +912,7 @@ const definitions = {
         renewalMonth: text(invoice.renewalMonth), amount: money(invoice.amount), dueDate: day(invoice.dueDate),
         daysRemaining: text(order?.totalYearlyDaysRemaining), monthExpiry: day(order?.currentMonthExpiryDate),
         invoiceLink: adminLink(`/invoices/${invoice._id}`), orderLink: adminLink(`/orders/${order?._id}`),
+        ...graceValues(order, invoice),
       } };
     },
   },
@@ -896,14 +921,14 @@ const definitions = {
     text: lines('Hello {{name}},', '', 'Your current project payment summary ({{invoiceNumber}}) is ready.', '',
       '**View or download:** {{invoiceLink}}', '', ...SIGN_OFF),
     replaces: [lines('Hello {{name}},', '', 'Your current project payment summary ({{invoiceNumber}}) is attached.', '', ...SIGN_OFF)],
-    variables: { name: NAME, invoiceNumber: INVOICE_NUMBER, invoiceLink: INVOICE_LINK },
+    variables: { name: NAME, invoiceNumber: INVOICE_NUMBER, invoiceLink: INVOICE_LINK, ...GRACE_VARIABLES },
     blocks: {},
     build(invoice, pdf) {
       const user = invoice?.userId;
       if (!user?.email) return null;
       return {
         to: [user.email], requiredLinks: invoiceLinks(invoice),
-        values: { name: text(user.name || 'Customer'), invoiceNumber: text(invoice.invoiceNumber), invoiceLink: invoicePage(invoice) },
+        values: { name: text(user.name || 'Customer'), invoiceNumber: text(invoice.invoiceNumber), invoiceLink: invoicePage(invoice), ...graceValues(invoice?.orderId, invoice) },
         attachments: pdf ? [{ filename: `${invoice.invoiceNumber}.pdf`, content: pdf }] : [],
       };
     },
@@ -928,6 +953,7 @@ const definitions = {
       name: NAME,
       message: detail('Reminder message', 'This is a friendly reminder that your invoice payment is still pending.', 'The text the admin chose or typed when sending the reminder'),
       invoiceNumber: INVOICE_NUMBER, amount: detail('Amount due', '₹3,000'), dueDate: detail('Due date', '8 Oct 2026'), invoiceLink: INVOICE_LINK,
+      ...GRACE_VARIABLES,
     },
     blocks: {},
     build(invoice, reminderMessage, pdf) {
@@ -935,7 +961,7 @@ const definitions = {
       if (!user?.email) return null;
       return {
         to: [user.email], reminderInvoice: invoice._id, requiredLinks: invoiceLinks(invoice),
-        values: { name: text(user.name || 'Customer'), message: text(reminderMessage), invoiceNumber: text(invoice.invoiceNumber), amount: money(invoice.amount), dueDate: day(invoice.dueDate), invoiceLink: invoicePage(invoice) },
+        values: { name: text(user.name || 'Customer'), message: text(reminderMessage), invoiceNumber: text(invoice.invoiceNumber), amount: money(invoice.amount), dueDate: day(invoice.dueDate), invoiceLink: invoicePage(invoice), ...graceValues(invoice?.orderId, invoice) },
         attachments: pdf ? [{ filename: `Invoice-${invoice.invoiceNumber}.pdf`, content: pdf }] : [],
       };
     },
@@ -1345,7 +1371,7 @@ definitions['package.purchase.received'] = {
     paymentPlan: detail('Payment plan', 'Payable in 2 installments: ₹5,000 + ₹4,999.', 'One sentence: one-time or installments'),
     walletPaid: detail('Paid from wallet', '₹1,000', 'Empty when nothing came from the wallet'),
     upiAmount: detail('Paid by UPI', '₹4,000', 'Empty when the wallet paid everything'),
-    invoiceNumber: INVOICE_NUMBER, projectLink: UPGRADE_LINK },
+    invoiceNumber: INVOICE_NUMBER, projectLink: UPGRADE_LINK, ...GRACE_VARIABLES },
   blocks: {},
   build(purchase, user) {
     if (!purchase?.order || (!user?.email && !user?.phone)) return null;
@@ -1354,7 +1380,7 @@ definitions['package.purchase.received'] = {
       name: text(user.name), packageName: text(purchase.packageName), project: getOrderDisplayName(order), price: money(order.totalAmount || order.price),
       offer: text(order.projectSnapshot?.offer?.title), paymentPlan: projectPaymentPlan(order),
       walletPaid: purchase.walletPaid > 0 ? money(purchase.walletPaid) : '', upiAmount: purchase.upiPending > 0 ? money(purchase.upiPending) : '',
-      invoiceNumber: text(purchase.invoiceNumber), projectLink: projectPage(order),
+      invoiceNumber: text(purchase.invoiceNumber), projectLink: projectPage(order), ...graceValues(order),
     } };
   },
 };
@@ -1396,7 +1422,7 @@ definitions['plan.started'] = {
     packageDuration: detail('Package duration', '6 months', 'Frozen package tenure; empty when not specified'),
     startInstructions: detail('What happens next', 'You can send your data from your plan page whenever you are ready. We will tell you at every step.', 'Based on whether this package accepts uploads'),
     startedOn: detail('Plan start date', '1 Oct 2026', 'The date the plan started; an admin may back-date it'),
-    endsOn: detail('Plan end date', '28 Apr 2027', 'Empty when the plan has no end date'), link: PLAN_LINK,
+    endsOn: detail('Plan end date', '28 Apr 2027', 'Empty when the plan has no end date'), link: PLAN_LINK, ...GRACE_VARIABLES,
   },
   blocks: {},
   build(order, invoice) {
@@ -1409,7 +1435,7 @@ definitions['plan.started'] = {
       packagePrice: order.salesPackage?.package?.id && Number.isFinite(Number(order.serviceCyclePrice)) && order.serviceCyclePrice != null ? money(order.serviceCyclePrice) : '',
       packageDuration: order.salesPackage?.package?.id && Number(order.serviceTenureMonths) > 0 ? `${Number(order.serviceTenureMonths)} ${Number(order.serviceTenureMonths) === 1 ? 'month' : 'months'}` : '',
       startInstructions: order.salesPackage?.package?.id && s.capability !== 'upload_data' ? 'Our team will keep you updated as work progresses.' : 'You can send your data from your plan page whenever you are ready. We will tell you at every step.',
-      startedOn: day(order.servicePlanStartDate || order.createdAt), endsOn: day(order.servicePlanEndDate), link: planLink(order),
+      startedOn: day(order.servicePlanStartDate || order.createdAt), endsOn: day(order.servicePlanEndDate), link: planLink(order), ...graceValues(order, invoice),
     } };
   },
 };
@@ -1425,14 +1451,14 @@ definitions['plan.payment.received'] = {
     '**Amount:** {{amount}}', '**Invoice:** {{invoiceNumber}}', '**Period:** {{period}}', '',
     'Thank you!', '**Your plan:** {{link}}', '', ...SIGN_OFF),
   variables: { name: NAME, plan: PLAN, amount: detail('Amount', '₹4,336'), invoiceNumber: INVOICE_NUMBER,
-    period: detail('Period paid for', '28 Jan 2027 – 28 Apr 2027', 'Empty when the period is not known yet'), link: PLAN_LINK },
+    period: detail('Period paid for', '28 Jan 2027 – 28 Apr 2027', 'Empty when the period is not known yet'), link: PLAN_LINK, ...GRACE_VARIABLES },
   blocks: {},
   build(order, invoice) {
     const user = order?.userId;
     if (!user?.email) return null;
     const period = order.serviceCurrentCycleStart && order.serviceCurrentCycleEnd ? `${day(order.serviceCurrentCycleStart)} – ${day(order.serviceCurrentCycleEnd)}` : '';
     return { to: [user.email], values: {
-      name: text(user.name), plan: planTitle(order), amount: money(invoice?.amount), invoiceNumber: text(invoice?.invoiceNumber), period, link: planLink(order),
+      name: text(user.name), plan: planTitle(order), amount: money(invoice?.amount), invoiceNumber: text(invoice?.invoiceNumber), period, link: planLink(order), ...graceValues(order, invoice),
     } };
   },
 };
@@ -1504,14 +1530,14 @@ definitions['plan.payment.submitted'] = {
     'You can send your data from your plan page once the payment is approved.',
     '**Your plan:** {{link}}', '', ...SIGN_OFF),
   variables: { name: NAME, plan: PLAN, walletPaid: detail('Paid from wallet', '₹1,000', 'Empty when nothing came from the wallet'),
-    upiAmount: detail('Sent by UPI', '₹3,336'), upiReference: UPI_REFERENCE, link: PLAN_LINK },
+    upiAmount: detail('Sent by UPI', '₹3,336'), upiReference: UPI_REFERENCE, link: PLAN_LINK, ...GRACE_VARIABLES },
   blocks: {},
   build(order, payment = {}) {
     const user = order?.userId;
     if (!user?.email) return null;
     return { to: [user.email], values: {
       name: text(user.name), plan: planTitle(order), walletPaid: payment.walletPaid > 0 ? money(payment.walletPaid) : '',
-      upiAmount: money(payment.upiPending), upiReference: text(payment.upiReference), link: planLink(order),
+      upiAmount: money(payment.upiPending), upiReference: text(payment.upiReference), link: planLink(order), ...graceValues(order),
     } };
   },
 };
@@ -1526,7 +1552,7 @@ definitions['plan.payment.rejected'] = {
   variables: { name: NAME, plan: PLAN, amount: detail('UPI amount', '₹3,336'), upiReference: UPI_REFERENCE,
     reason: detail('Rejection reason', 'Payment not received'),
     refund: detail('Wallet refund', 'The ₹1,000 paid from your wallet has been returned to your wallet.', 'Empty when nothing came from the wallet'),
-    link: detail('Plan page link', 'https://app.merasoftware.com/service-plan-detail/123', 'Where the client can buy the plan again') },
+    link: detail('Plan page link', 'https://app.merasoftware.com/service-plan-detail/123', 'Where the client can buy the plan again'), ...GRACE_VARIABLES },
   blocks: {},
   build(order, transaction, reason) {
     const user = order?.userId;
@@ -1535,7 +1561,7 @@ definitions['plan.payment.rejected'] = {
     return { to: [user.email], values: {
       name: text(user.name), plan: planTitle(order), amount: money(transaction?.amount), upiReference: text(transaction?.upiTransactionId),
       reason: text(reason), refund: walletPart > 0 ? `The ${money(walletPart)} paid from your wallet has been returned to your wallet.` : '',
-      link: link(process.env.ADMIN_DASHBOARD_URL, `/service-plan-detail/${order.productId?._id || order.productId}`),
+      link: link(process.env.ADMIN_DASHBOARD_URL, `/service-plan-detail/${order.productId?._id || order.productId}`), ...graceValues(order),
     } };
   },
 };
@@ -1549,7 +1575,7 @@ definitions['plan.purchase.admin'] = {
     walletPaid: detail('Paid from wallet', '₹1,000', 'Empty when nothing came from the wallet'),
     upiAmount: detail('UPI to approve', '₹3,336', 'Empty when the wallet paid everything'), upiReference: UPI_REFERENCE,
     action: detail('What to do', 'Action needed: check the UPI payment and approve or reject it.'),
-    clientLink: detail('Client page', 'https://app.merasoftware.com/admin-panel/clients/123', 'The client in the admin panel') },
+    clientLink: detail('Client page', 'https://app.merasoftware.com/admin-panel/clients/123', 'The client in the admin panel'), ...GRACE_VARIABLES },
   blocks: {},
   build(order, payment = {}) {
     const user = order?.userId;
@@ -1560,7 +1586,7 @@ definitions['plan.purchase.admin'] = {
       walletPaid: payment.walletPaid > 0 ? money(payment.walletPaid) : '', upiAmount: upi ? money(payment.upiPending) : '',
       upiReference: text(payment.upiReference),
       action: upi ? 'Action needed: check the UPI payment and approve or reject it.' : 'Paid in full from the wallet. The plan is active.',
-      clientLink: adminLink(`/admin-panel/clients/${user._id}`),
+      clientLink: adminLink(`/admin-panel/clients/${user._id}`), ...graceValues(order),
     } };
   },
 };
@@ -1577,7 +1603,7 @@ definitions['package.purchase.admin'] = {
     walletPaid: detail('Paid from wallet', '₹1,000', 'Empty when nothing came from the wallet'),
     upiAmount: detail('UPI to approve', '₹8,999', 'Empty when the wallet paid everything'), upiReference: UPI_REFERENCE,
     action: detail('What to do', 'Action needed: check the UPI payment and approve or reject it.'),
-    clientLink: detail('Client page', 'https://app.merasoftware.com/admin-panel/clients/123', 'The client in the admin panel') },
+    clientLink: detail('Client page', 'https://app.merasoftware.com/admin-panel/clients/123', 'The client in the admin panel'), ...GRACE_VARIABLES },
   blocks: {},
   build(purchase, user) {
     if (!user?.email || !purchase) return null;
@@ -1587,7 +1613,7 @@ definitions['package.purchase.admin'] = {
       dueNow: money(purchase.dueNow), walletPaid: purchase.walletPaid > 0 ? money(purchase.walletPaid) : '', upiAmount: upi ? money(purchase.upiPending) : '',
       upiReference: text(purchase.upiReference),
       action: upi ? 'Action needed: check the UPI payment and approve or reject it. The project starts when you approve.' : 'Paid from the wallet. The project is live in the client\'s portal.',
-      clientLink: adminLink(`/admin-panel/clients/${user._id}`),
+      clientLink: adminLink(`/admin-panel/clients/${user._id}`), ...graceValues(purchase?.order),
     } };
   },
 };

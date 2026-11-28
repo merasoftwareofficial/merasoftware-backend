@@ -108,6 +108,32 @@ function resolveGraceCutoff({
   return new Date(anchorMs + days * DAY);
 }
 
+/**
+ * Single Source of Truth (SSOT) for message placeholder values (`{{graceDays}}`, `{{graceEndDate}}`).
+ * Safely ignores unpopulated ObjectIds and non-order events (returning empty string so optional lines omit cleanly).
+ */
+function resolveGraceMessageValues({
+  order = null,
+  invoice = null,
+  dueDate = null,
+  formatDate = null,
+} = {}) {
+  const isPopulatedOrder = obj => Boolean(obj && typeof obj === 'object' && !obj._bsontype);
+  const orderObj = isPopulatedOrder(order)
+    ? order
+    : (isPopulatedOrder(invoice?.orderId) ? invoice.orderId : null);
+  const baseDue = dueDate || invoice?.dueDate || orderObj?.serviceNextBillingDate || null;
+  const days = orderObj ? resolveDueDaysFromOrder(orderObj) : 0;
+  const cutoff = baseDue ? resolveGraceCutoff({ order: orderObj, invoice, dueDate: baseDue }) : null;
+  const graceEndDate = cutoff
+    ? (typeof formatDate === 'function' ? formatDate(cutoff) : cutoff.toISOString())
+    : '';
+  return {
+    graceDays: orderObj ? String(days) : '',
+    graceEndDate,
+  };
+}
+
 function isBackdatedDate(date, now = Date.now()) {
   const d = validDateOrNull(date);
   if (!d) return false;
@@ -123,5 +149,6 @@ module.exports = {
   resolveGraceEndAction,
   resolvePaymentDueDate,
   resolveGraceCutoff,
+  resolveGraceMessageValues,
   isBackdatedDate,
 };

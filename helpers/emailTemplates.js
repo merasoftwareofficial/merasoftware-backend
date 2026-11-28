@@ -14,8 +14,27 @@ const SYSTEM_NAME = 'Standard';
 const REVIEWED_NAME = 'Reviewed in popup';
 const hasSystemTemplate = event => Object.prototype.hasOwnProperty.call(definitions, event);
 
+const REMINDER_AUTOMATED_VARIABLES = {
+  name: { label: 'Client name', sample: 'Rahul Sharma' },
+  package: { label: 'Package / Plan', sample: 'Monthly Growth Plan' },
+  project: { label: 'Project name', sample: 'Website Redesign' },
+  amount: { label: 'Amount', sample: '₹4,999' },
+  dueDate: { label: 'Due date', sample: '15 Dec 2026' },
+  graceDays: { label: 'Grace days', sample: '7', hint: 'Unpaid grace days from the package/plan (0 if none)' },
+  graceEndDate: { label: 'Grace end date', sample: '22 Dec 2026', hint: 'Due date plus grace days' },
+  progress: { label: 'Progress %', sample: '60%' },
+  remainingLimit: { label: 'Upload limit left', sample: '2' },
+  deactivationDays: { label: 'Deactivation days left', sample: '3' },
+  deactivationDate: { label: 'Deactivation date', sample: '25 Dec 2026' },
+  invoiceLink: { label: 'Invoice link', sample: 'https://merasoftware.com/invoice/sample' },
+  portalLink: { label: 'Portal link', sample: 'https://merasoftware.com/portal' },
+  planLink: { label: 'Plan link', sample: 'https://merasoftware.com/plan/sample' },
+};
+
 function variablesFor(event) {
-  return hasSystemTemplate(event) ? { variables: definitions[event].variables, blocks: definitions[event].blocks } : { variables: {}, blocks: {} };
+  if (hasSystemTemplate(event)) return { variables: definitions[event].variables, blocks: definitions[event].blocks };
+  if (event === 'reminder.automated') return { variables: REMINDER_AUTOMATED_VARIABLES, blocks: {} };
+  return { variables: {}, blocks: {} };
 }
 
 /** What the template editors show per action: variables (with an example), blocks, and the kind of built-in. */

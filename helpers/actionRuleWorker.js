@@ -9,7 +9,7 @@ const Lead = require('../models/leadModel');
 const { ACTIONS, enabled } = require('./actionEvents');
 const { SELECTABLE_LEAD_STATUSES, WON } = require('./leadStatuses');
 const { teamContacts, teamRecipients } = require('./teamContacts');
-const { resolveGraceCutoff, resolveDueDaysFromOrder } = require('./paymentDueDate');
+const { resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueDate');
 
 // Action rules (Reminder.md §4). Every minute (index.js, ACTION_RULES_ENABLED):
 // 1. each new action event stops matching scheduled runs, then plans runs for its enabled rules;
@@ -518,7 +518,7 @@ async function stillValid(run) {
     }
   } else if (entityType === 'invoice') {
     if (String(run.occurrenceKey || '').startsWith('projected:')) {
-      order = await Order.findById(run.entityId).select('orderItems servicePlanSnapshot salesPackage orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleNumber currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments').lean();
+      order = await Order.findById(run.entityId).select('orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleNumber createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments').lean();
       const { isFinalCycle } = require('./serviceBillingSchedule');
       if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus !== 'active' || order.serviceAutoRenewalStoppedAt || isFinalCycle(order, order.serviceCurrentCycleNumber)) {
         return { ok: false, reason: 'Renewal is stopped or paused.' };
@@ -623,7 +623,7 @@ const portalLink = path => safeUrl(process.env.FORNTEND_URL, path);
 const websiteLink = path => safeUrl(process.env.PORTFOLIO_WEBSITE_URL, path);
 
 const KNOWN_PLACEHOLDERS = new Set([
-  'name', 'amount', 'dueDate', 'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink',
+  'name', 'amount', 'dueDate', 'graceDays', 'graceEndDate', 'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink',
   'project', 'planName', 'package', 'duration', 'email', 'phone', 'progress', 'remainingLimit',
   'deactivationDays', 'deactivationDate',
 ]);
@@ -897,8 +897,7 @@ async function dispatchRun(runId, now = new Date()) {
       deactivationDate,
       amount: (invoice || dueInst) ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '',
       dueDate: day(invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate),
-      graceDays: order ? String(resolveDueDaysFromOrder(order)) : '0',
-      graceEndDate: day(resolveGraceCutoff({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate })),
+      ...resolveGraceMessageValues({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate, formatDate: day }),
       invoiceLink: invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : ''),
       projectLink: order?._id ? portalLink(`/project-details/${order._id}`) : '',
       planLink: order?._id ? portalLink(`/plan-details/${order._id}`) : '',

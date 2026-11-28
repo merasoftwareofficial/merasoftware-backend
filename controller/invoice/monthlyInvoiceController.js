@@ -84,7 +84,7 @@ const findPaymentRecord = async ({ customerId, recordType, recordId }) => {
       .populate("rejectedBy", "name email")
       .populate({
         path: "orderId",
-        select: "productId totalPrice price status projectProgress",
+        select: "productId totalPrice price status projectProgress servicePlanSnapshot salesPackage projectSnapshot serviceNextBillingDate createdAt",
         populate: { path: "productId", select: "serviceName category" },
       })
       .populate({
@@ -93,7 +93,7 @@ const findPaymentRecord = async ({ customerId, recordType, recordId }) => {
           { path: "userId", select: "name email walletBalance" },
           {
             path: "orderId",
-            select: "productId totalPrice price status projectProgress",
+            select: "productId totalPrice price status projectProgress servicePlanSnapshot salesPackage projectSnapshot serviceNextBillingDate createdAt",
             populate: { path: "productId", select: "serviceName category" },
           },
           { path: "markedPaidBy", select: "name email" },
@@ -113,7 +113,7 @@ const findPaymentRecord = async ({ customerId, recordType, recordId }) => {
       .populate("userId", "name email walletBalance")
       .populate({
         path: "orderId",
-        select: "productId totalPrice price status projectProgress",
+        select: "productId totalPrice price status projectProgress servicePlanSnapshot salesPackage projectSnapshot serviceNextBillingDate createdAt",
         populate: { path: "productId", select: "serviceName category" },
       })
       .populate("markedPaidBy", "name email");
@@ -127,7 +127,7 @@ const findPaymentRecord = async ({ customerId, recordType, recordId }) => {
           .populate("rejectedBy", "name email")
           .populate({
             path: "orderId",
-            select: "productId totalPrice price status projectProgress",
+            select: "productId totalPrice price status projectProgress servicePlanSnapshot salesPackage projectSnapshot serviceNextBillingDate createdAt",
             populate: { path: "productId", select: "serviceName category" },
           })
       : null;

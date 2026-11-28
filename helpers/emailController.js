@@ -480,10 +480,10 @@ async function decide(id, actor, decision, access = {}) {
 }
 // Only this named event is allowed outside a user request. Explicit offer
 // reminder settings opt it in; all existing background builders stay suppressed.
-async function sendScheduledOfferReminder(invoice, customer, offset) {
+async function sendScheduledOfferReminder(invoice, customer, offset, orderDoc = null) {
   const event = 'offer.payment.reminder';
   const mail = require('./emailTemplates').buildTemplatedMail(event,
-    { ...invoice.toObject?.() || invoice, userId: customer, amount: Math.max(0, invoice.amount - Number(invoice.amountPaid || 0)) },
+    { ...invoice.toObject?.() || invoice, ...(orderDoc ? { orderId: orderDoc } : {}), userId: customer, amount: Math.max(0, invoice.amount - Number(invoice.amountPaid || 0)) },
     'Your agreed offer payment is pending. Please pay the outstanding amount.');
   if (!mail) return;
   mail.dedupeKey = `offer-reminder:${invoice._id}:${offset}`;
