@@ -1526,3 +1526,106 @@ test('Multi-trigger Stage 2: entity dedupe prevents double-send and include pack
   assert.equal(sent.length, 2);
   assert.equal(sent[1].mail.text, 'Pro S2 Multi-Trigger Template');
 });
+
+test('Consolidated plan.started (unified Project/Plan/Package Started), UPI-pending isolation, smart {{package}}/{{planLink}}, and project.step_updated stop', async () => {
+  delete process.env.ACTION_RULES_LEGACY_ENABLED;
+  const prevFrontend = process.env.FORNTEND_URL;
+  process.env.FORNTEND_URL = 'https://portal.example.com';
+  try {
+  const Order = require('../models/orderProductModel');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const { list: listActions } = require('../helpers/communicationActions');
+  const { packagePurchased, planStarted, planPurchased, projectCreated, projectStepUpdated, STOP_CHOICES } = require('../helpers/actionEvents');
+
+  // 1. Catalog exposes Plan / Package Started AND separate Project created (hides plan.purchased & package.purchased)
+  const catalog = await listActions({ view: 'catalog' });
+  const triggerKeys = catalog.triggers.map(t => t.triggerKey);
+  assert.ok(triggerKeys.includes('plan.started'));
+  assert.ok(triggerKeys.includes('project.created'));
+  assert.ok(!triggerKeys.includes('plan.purchased'));
+  assert.ok(!triggerKeys.includes('package.purchased'));
+  const planTrigger = catalog.triggers.find(t => t.triggerKey === 'plan.started');
+  assert.equal(planTrigger.label, 'Plan / Package Started');
+  assert.equal(planTrigger.supportsLimit, true);
+  assert.ok(planTrigger.conditions.some(c => c.key === 'paid'));
+  assert.ok(planTrigger.conditions.some(c => c.key === 'upload_pending'));
+  assert.ok(planTrigger.conditions.some(c => c.key === 'installment_due'));
+  const projTrigger = catalog.triggers.find(t => t.triggerKey === 'project.created');
+  assert.equal(projTrigger.supportsProgress, true);
+  assert.ok(projTrigger.conditions.some(c => c.key === 'upload_pending'));
+  assert.ok(projTrigger.conditions.some(c => c.key === 'paid'));
+  const stepTrigger = catalog.triggers.find(t => t.triggerKey === 'project.step_updated');
+  assert.equal(stepTrigger.canStop, true);
+  assert.ok(STOP_CHOICES.some(c => c.key === 'plan.started'));
+  assert.ok(STOP_CHOICES.some(c => c.key === 'project.created'));
+
+  // 2. Trail on plan.started catches approved one-time packagePurchased and monthly planStarted — NEVER unapproved planPurchased
+  const pkgTrail = await createTrail({
+    triggers: ['plan.started'],
+    scope: 'all',
+    instant: {
+      audience: 'client',
+      client: { channel: 'email', subject: 'Welcome', text: 'Started {{package}} | {{planLink}}' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+  const pkgRules = await Rule.find({ trailId: pkgTrail._id }).lean();
+  assert.deepEqual(pkgRules[0].actions.sort(), ['package.purchased', 'plan.started']);
+
+  const oneTimeOrder = await Order.create({
+    userId: customer._id, price: 999, isWebsiteProject: true,
+    projectSnapshot: { displayName: 'Business Website Pack', salesAgreement: { package: { id: 'starter', name: 'Business Website Pack' } } },
+    orderItems: [{ name: 'Web (Base)', qty: 1, price: 999 }],
+  });
+  const monthlyOrder = await Order.create({
+    userId: customer._id, isServicePlan: true, price: 499,
+    salesPackage: { package: { id: 'monthly-pro', name: 'Monthly Pro' }, packageName: 'Monthly Pro' },
+    orderItems: [{ name: 'Monthly Pro', qty: 1, price: 499 }],
+  });
+  const pendingUpiPlanOrder = await Order.create({
+    userId: customer._id, isServicePlan: true, orderVisibility: 'pending-approval', price: 499,
+    orderItems: [{ name: 'Pending UPI Plan', qty: 1, price: 499 }],
+  });
+  await packagePurchased(oneTimeOrder);
+  await planStarted(monthlyOrder);
+  await planPurchased(pendingUpiPlanOrder); // unapproved UPI must NOT trigger plan.started
+  await worker.processActionRules(new Date(Date.now() + 60000));
+  assert.equal(sent.length, 2);
+  const oneTimeMsg = sent.find(s => s.mail.values?.package === 'Business Website Pack');
+  const monthlyMsg = sent.find(s => s.mail.values?.package === 'Monthly Pro');
+  assert.ok(oneTimeMsg && oneTimeMsg.mail.values.planLink.includes(`/project-details/${oneTimeOrder._id}`));
+  assert.ok(monthlyMsg && monthlyMsg.mail.values.planLink.includes(`/plan-details/${monthlyOrder._id}`));
+
+  // 3. Separate Project created trail with upload_pending stops when project.step_updated fires
+  const projTrail = await createTrail({
+    triggers: ['project.created'],
+    scope: 'onetime',
+    instant: { audience: 'off', client: { channel: 'whatsapp', subject: '', text: '' }, admin: { channel: 'whatsapp', subject: '', text: '' } },
+    reminders: [{
+      id: 1,
+      startTrigger: '__main__',
+      audience: 'client',
+      clientMode: 'separate',
+      adminMode: 'separate',
+      clientSteps: [{ amount: 1, unit: 'days', pos: 'after', channel: 'email', subject: 'Upload', text: 'Send data' }],
+      adminSteps: [],
+      repeatMode: 'off',
+      countDaysFrom: 'trigger_date',
+      condition: 'upload_pending',
+      stopOn: ['project.step_updated'],
+    }],
+  }, admin._id);
+  const projRule = await Rule.findOne({ trailId: projTrail._id }).lean();
+  const projOrder = await Order.create({ userId: customer._id, isWebsiteProject: true, price: 1500, projectProgress: 0, orderItems: [{ name: 'Custom Site', qty: 1, price: 1500 }] });
+  await projectCreated(projOrder);
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ ruleId: projRule._id, entityId: projOrder._id, status: 'scheduled' }), 1);
+  await projectStepUpdated(projOrder, 'step-1');
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ ruleId: projRule._id, entityId: projOrder._id, status: 'cancelled' }), 1);
+  } finally {
+    if (prevFrontend === undefined) delete process.env.FORNTEND_URL;
+    else process.env.FORNTEND_URL = prevFrontend;
+  }
+});

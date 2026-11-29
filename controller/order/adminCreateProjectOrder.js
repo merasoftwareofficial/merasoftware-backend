@@ -266,7 +266,7 @@ const adminCreateProjectOrderController = async (req, res) => {
     // Keep request-scoped review drafts outside the retryable financial transaction.
     if (!reused) {
       await sendProjectCreatedEmail(client, order, invoice);
-      await require('../../helpers/actionEvents').projectCreated(order).catch(err => console.error('[action project.created]', err.message));
+      await require('../../helpers/actionEvents').projectCreated(order, { isBackdated: Boolean(startDate) }).catch(err => console.error('[action project.created]', err.message));
     }
     if (order.offerReservationId) setImmediate(() => require('../../helpers/offerReservationConfirmation').drainReservationConfirmations().catch(error => console.error('[reservation confirmation]', error.message)));
     return res.status(reused ? 200 : 201).json({

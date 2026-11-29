@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Trail = require('../models/communicationTrailModel');
 const Rule = require('../models/communicationActionRuleModel');
 const Run = require('../models/communicationReminderRunModel');
-const { ACTIONS } = require('./actionEvents');
+const { ACTIONS, normalizeTriggerKey, expandTriggerAliases } = require('./actionEvents');
 const { cleanRule } = require('./actionRules');
 const { SYSTEM_ACTION_KEYS } = require('./automationCatalog');
 
@@ -244,6 +244,7 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
       ];
   if (!variants.length) return;
   const targets = instant.audience === 'both' ? ['client', 'admin'] : [instant.audience];
+  const compiledActions = expandTriggerAliases(actionsList);
   for (const who of targets) {
     const msg = who === 'client' ? instant.client : instant.admin;
     const def = defaultTemplateOf(msg);
@@ -256,8 +257,8 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
         kind: 'template',
         stageId: stageMeta.stageId,
         startMode: stageMeta.startMode,
-        actions: actionsList,
-        action: actionsList[0],
+        actions: compiledActions,
+        action: compiledActions[0],
         audience: who === 'admin' ? 'admin' : 'customer',
         condition: 'anytime',
         originFilter: variant.originFilter,
@@ -276,13 +277,16 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
   if (depth > MAX_CHAIN_DEPTH) fail(`Maximum stop-trigger chain depth (${MAX_CHAIN_DEPTH}) exceeded.`);
 
   for (const rem of reminders) {
-    const startActions = depth === 0 && rem.startTrigger && rem.startTrigger !== '__main__' && ACTIONS[rem.startTrigger]?.trigger
-      ? [rem.startTrigger]
+    const remTrigger = rem.startTrigger && rem.startTrigger !== '__main__' ? normalizeTriggerKey(rem.startTrigger) : '';
+    const startActions = depth === 0 && remTrigger && ACTIONS[remTrigger]?.trigger
+      ? [remTrigger]
       : parentActions;
+    const compiledActions = expandTriggerAliases(startActions);
     const scopeObj = mapScope(trailScopeMode, trailPackages, startActions, overrideUniversal);
     const condFields = mapCondition(rem.condition, rem.conditionValue);
     const baseDate = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date';
-    const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).filter(k => Boolean(ACTIONS[k])))];
+    const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])))];
+    const compiledStopOn = expandTriggerAliases(stopOn);
     const repeatMode = ['off', 'permanent', 'limited'].includes(rem.repeatMode)
       ? rem.repeatMode
       : (rem.repeatMode === 'until_due' && baseDate !== 'trigger_date' ? 'until_due' : 'off');
@@ -326,13 +330,13 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
         subject: st.channel === 'whatsapp' ? '' : (st.subject || ACTIONS[startActions[0]]?.label || 'Reminder'),
       }));
 
-      const effectiveStopOn = stopOn;
+      const effectiveStopOn = compiledStopOn;
       out.push(cleanRule({
         kind: 'reminder',
         stageId: stageMeta.stageId,
         startMode: stageMeta.startMode,
-        actions: startActions,
-        action: startActions[0],
+        actions: compiledActions,
+        action: compiledActions[0],
         audience: isAdmin ? 'admin' : 'customer',
         ...condFields,
         baseDate,
@@ -360,8 +364,8 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
           stageId: stageMeta.stageId,
           startMode: stageMeta.startMode,
           nextStageId: targetNextStageId,
-          actions: startActions,
-          action: startActions[0],
+          actions: compiledActions,
+          action: compiledActions[0],
           audience: 'customer',
           ...timeoutCond,
           baseDate,
@@ -371,7 +375,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
           scope: scopeObj,
           steps: [],
           repeat: { mode: 'off', times: 0, perDay: 1 },
-          stopOn,
+          stopOn: compiledStopOn,
           control,
         }));
       }
@@ -393,12 +397,13 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
 }
 
 function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStartActions, stopOn, control }) {
+  const compiledActions = expandTriggerAliases(stageTriggers);
   out.push(cleanRule({
     kind: 'system_action',
     stageId: stageMeta.stageId,
     startMode: stageMeta.startMode,
-    actions: stageTriggers,
-    action: stageTriggers[0],
+    actions: compiledActions,
+    action: compiledActions[0],
     audience: 'customer',
     condition: 'anytime',
     baseDate: 'trigger_date',
@@ -408,13 +413,13 @@ function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStar
     scope: stageScope,
     steps: [],
     repeat: { mode: 'off', times: 0, perDay: 1 },
-    stopOn,
+    stopOn: expandTriggerAliases(stopOn),
     control,
   }));
 }
 
 function validateAndCompileTrail(raw = {}) {
-  const triggers = [...new Set((Array.isArray(raw.triggers) ? raw.triggers : []).filter(k => ACTIONS[k]?.trigger))];
+  const triggers = [...new Set((Array.isArray(raw.triggers) ? raw.triggers : []).map(normalizeTriggerKey).filter(k => ACTIONS[k]?.trigger))];
   if (!triggers.length) fail('Choose at least one valid trigger point.');
   const scope = ['all', 'monthly', 'onetime', 'include', 'exclude'].includes(raw.scope) ? raw.scope : 'all';
   const selectedPackages = (scope === 'include' || scope === 'exclude')
@@ -446,7 +451,7 @@ function validateAndCompileTrail(raw = {}) {
     const rawStageTriggers = Array.isArray(st.triggers) && st.triggers.length
       ? st.triggers
       : (st.trigger ? [st.trigger] : []);
-    let stageTriggers = [...new Set(rawStageTriggers.map(k => String(k || '').trim()).filter(k => ACTIONS[k]?.trigger))];
+    let stageTriggers = [...new Set(rawStageTriggers.map(normalizeTriggerKey).filter(k => ACTIONS[k]?.trigger))];
     if (source === 'previous_timeout' && !stageTriggers.length) {
       stageTriggers = stageTriggersById.get(parentStageId) || triggers;
     }
@@ -459,7 +464,7 @@ function validateAndCompileTrail(raw = {}) {
     const onStartActions = normalizeSystemActions(st.onStartActions).filter(a => a.key !== 'stage.continue');
     const stageScope = mapScope(scope, selectedPackages, stageTriggers, overrideUniversal);
     if (onStartActions.length > 0) {
-      const startStopOn = stageReminder ? stageReminder.stopOn.filter(k => Boolean(ACTIONS[k])) : [];
+      const startStopOn = stageReminder ? stageReminder.stopOn.map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])) : [];
       outPushStartActions(compiled, {
         stageMeta,
         stageTriggers,

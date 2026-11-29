@@ -61,7 +61,7 @@ function orderRemainingLimit(order) {
   return null;
 }
 
-const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
+const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
 
 async function orderHasPendingApproval(order) {
   if (!order?._id) return false;
@@ -281,6 +281,7 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
       // Skip past before_due steps on real events (e.g. Month-1 unpaid buy when dueDate is today/tomorrow).
       if (!dueAt) continue;
       if (!isProjected && step.timingRef === 'before_due' && +dueAt < occurredMs) continue;
+      if (!isProjected && event.details?.isBackdated === true && ['before_due', 'on_due', 'after_due'].includes(step.timingRef) && +dueAt < Date.now()) continue;
       sends.push({ ...step, dueAt });
     }
   }
@@ -534,10 +535,10 @@ async function stillValid(run) {
       if (!invoice || invoice.status === 'cancelled') return { ok: false, reason: 'Invoice is unavailable.' };
       if (rule.scope?.kind === 'offer_payment' && invoice.offerRemindersPaused) return { ok: false, reason: 'Offer reminders are paused for this invoice.' };
       if (waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
-      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
+      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
     }
   } else {
-    order = await Order.findById(run.entityId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean();
+    order = await Order.findById(run.entityId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean();
     if (!order && run.action === 'plan.payment_rejected') {
       const Transaction = require('../models/transactionModel');
       const rejectedTx = await Transaction.findById(run.entityId).select('status amount rejectionReason').lean();
@@ -558,6 +559,9 @@ async function stillValid(run) {
       return { ok: false, reason: 'Payment is complete.' };
     }
     invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
+  }
+  if (rule.condition === 'paid' && order && !(await orderFullyPaid(order._id))) {
+    return { ok: false, reason: 'Payment is not yet completed.' };
   }
   if (rule.condition === 'unpaid' && order && await orderHasPendingApproval(order)) {
     return { ok: false, reason: 'Payment already submitted by client (pending admin approval).' };
@@ -880,7 +884,14 @@ async function executeSystemActions(run, check, values, render, now = new Date()
 }
 
 function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', now = new Date() } = {}) {
-  const planName = order?.salesPackage?.packageName || order?.salesPackage?.name || order?.servicePlanSnapshot?.serviceName || order?.orderItems?.[0]?.name || '';
+  const planName =
+    order?.salesPackage?.packageName ||
+    order?.salesPackage?.name ||
+    order?.projectSnapshot?.displayName ||
+    order?.projectSnapshot?.salesAgreement?.package?.name ||
+    order?.servicePlanSnapshot?.serviceName ||
+    order?.orderItems?.[0]?.name ||
+    '';
   const packageSlug = String(
     order?.salesPackage?.packageSlug || order?.salesPackage?.slug || order?.salesPackage?.packageId ||
     order?.servicePlanSnapshot?.packageSlug || '',
@@ -901,12 +912,14 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     : '';
   const deactivationDate = (cd?.active && cd?.endsAt) ? day(cd.endsAt) : '';
   const formattedAmount = hasExplicitAmount ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '';
-  const invoiceLink = invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : '');
-  const projectLink = order?._id ? portalLink(`/project-details/${order._id}`) : '';
-  const planLink = order?._id ? portalLink(`/plan-details/${order._id}`) : '';
+  const isPlanOrder = Boolean(order?.isServicePlan || (order?.salesPackage && !order?.isWebsiteProject));
+  const detailLink = order?._id ? portalLink(isPlanOrder ? `/plan-details/${order._id}` : `/project-details/${order._id}`) : '';
+  const invoiceLink = invoice ? portalLink(`/invoice-detail/${invoice._id}`) : detailLink;
+  const projectLink = detailLink;
+  const planLink = detailLink;
   const packageLink = packageSlug ? websiteLink(`/package/${encodeURIComponent(packageSlug)}`) : '';
   const rootPortalLink = portalLink('/');
-  const primaryLink = invoiceLink || planLink || projectLink || rootPortalLink;
+  const primaryLink = invoiceLink || detailLink || rootPortalLink;
   const resolvedPlan = planName || 'Package';
   return {
     name: client?.name || 'Customer',
@@ -914,7 +927,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     email: client?.email || '',
     customerEmail: client?.email || '',
     phone: client?.phone || '',
-    project: order?.orderItems?.[0]?.name || planName,
+    project: resolvedPlan,
     plan: resolvedPlan,
     planName,
     package: resolvedPlan,

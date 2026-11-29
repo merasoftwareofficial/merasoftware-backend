@@ -141,6 +141,7 @@ const processServicePlanRenewals = async (now = new Date()) => {
     if (!isFixedTenureService(service) && !service.serviceAutoRenew) {
       service.servicePlanStatus = 'inactive';
       await service.save();
+      await planExpired(service).catch(() => {});
       continue;
     }
     const existing = await invoiceModel.findOne({ orderId: service._id, invoiceType: 'plan_renewal', status: { $in: ['unpaid', 'partially_paid', 'overdue'] } });

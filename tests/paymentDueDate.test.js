@@ -234,10 +234,19 @@ test('4. until_due repeat, due-date-anchored onTimeout (0 extra days), and isBac
   assert.equal(sysRuns.length, 1);
   assert.equal(+new Date(sysRuns[0].dueAt), +futureDue);
 
-  // Back-date guard: past dueDate with isBackdated=true skips immediate system_action
+  // Back-date guard: past dueDate with isBackdated=true skips immediate system_action AND past on_due/after_due reminders
   const pastDue = new Date(+now - 3 * DAY);
   const backdatedEvent = { ...event, key: 'inv-backdated', details: { dueDate: pastDue, isBackdated: true } };
   assert.equal(worker.planRuns(sysRule, backdatedEvent, pastDue, null).length, 0);
+  const onDueRule = {
+    ...remRule,
+    steps: [{ timingRef: 'on_due', unit: 'days', days: 0, channel: 'whatsapp', text: 'Due today' }],
+    repeat: { mode: 'off', everyDays: 1, perDay: 1 },
+  };
+  assert.equal(worker.planRuns(onDueRule, backdatedEvent, pastDue, null).length, 0);
+  // Non-backdated order created today with dueDate today still schedules on_due
+  const nonBackdatedToday = { ...event, key: 'inv-today', details: { dueDate: now, isBackdated: false } };
+  assert.equal(worker.planRuns(onDueRule, nonBackdatedToday, now, null).length, 1);
 });
 
 test('5. Service Plans appear in communicationActions catalog and match Include/Exclude scope', async () => {

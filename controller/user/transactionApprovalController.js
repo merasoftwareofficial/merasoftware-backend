@@ -124,11 +124,16 @@ const applyOrderMoneyForTransaction = async (order, transaction, { settleInvoice
   // never resurrect it (see helpers/orderLifecycle.js).
   // verifiedBy is the admin who approved this transaction — set by approveTransaction() before
   // this runs — so the lifecycle entry records who actually approved the order.
+  const wasPendingApproval = order.orderVisibility !== "approved";
   if (dueSettled && markOrderApproved(order, { actorId: transaction.verifiedBy, actorType: ACTOR_TYPE.ADMIN })) {
     order.rejectionReason = null;
   }
 
   await order.save();
+
+  if (wasPendingApproval && order.orderVisibility === "approved" && !order.isServicePlan) {
+    await require("../../helpers/actionEvents").packagePurchased(order).catch(err => console.error("[action package.purchased]", err.message));
+  }
 
   await syncProjectFinalInvoice(order);
 

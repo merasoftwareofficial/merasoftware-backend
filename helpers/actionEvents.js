@@ -18,18 +18,18 @@ const PROJECT_CONDITIONS = [
   ...ALWAYS_ONLY,
   { key: 'unpaid', label: 'Only if payment is still unpaid' },
   { key: 'installment_due', label: 'Only if current installment is due (unpaid)' },
-];
-const PLAN_ACTIVE_CONDITIONS = [
-  ...ALWAYS_ONLY,
-  { key: 'unpaid', label: 'Only if payment is still unpaid' },
+  { key: 'paid', label: 'Only if payment is already paid' },
   { key: 'upload_pending', label: 'Only if data upload is pending' },
 ];
 const PLAN_PURCHASE_CONDITIONS = [
   ...ALWAYS_ONLY,
   { key: 'unpaid', label: 'Only if payment is still unpaid' },
   { key: 'pending_approval', label: 'Only if UPI is submitted (waiting for admin approval)' },
+  { key: 'installment_due', label: 'Only if current installment is due (unpaid)' },
+  { key: 'paid', label: 'Only if payment is already paid' },
   { key: 'upload_pending', label: 'Only if data upload is pending' },
 ];
+const PLAN_ACTIVE_CONDITIONS = PLAN_PURCHASE_CONDITIONS;
 
 const FLOW_ONLY_ACTIONS = ['stage.continue', 'reminders.stop_all'];
 const CRM_FLOW_ACTIONS = ['stage.continue', 'reminders.stop_all', 'lead.create', 'lead.change_stage', 'lead.add_note'];
@@ -168,6 +168,7 @@ const ACTIONS = {
     when: 'When project steps or progress % change (use Progress >= X% or Installment due for milestone reminders).',
     entityType: 'order',
     trigger: true,
+    canStop: true,
     supportsScope: true,
     supportsProgress: true,
     baseDates: ['deadline_date', 'due_date', 'trigger_date'],
@@ -225,9 +226,9 @@ const ACTIONS = {
 
   // 3. Plans & Packages
   'plan.started': {
-    label: 'Plan started',
+    label: 'Plan / Package Started',
     folder: 'Plans & Packages',
-    when: 'When a monthly plan or package starts (admin start, client purchase, or after project completion).',
+    when: 'When any monthly plan, custom monthly plan, or approved package starts (by client, admin, or after project completion).',
     entityType: 'order',
     trigger: true,
     canStop: true,
@@ -245,6 +246,7 @@ const ACTIONS = {
     when: 'When a client purchases a service plan from the portal.',
     entityType: 'order',
     trigger: true,
+    hidden: true,
     supportsScope: true,
     supportsLimit: true,
     supportsProjectedBilling: true,
@@ -259,6 +261,7 @@ const ACTIONS = {
     when: 'When a client buys a sales package.',
     entityType: 'order',
     trigger: true,
+    aliasOf: 'plan.started',
     supportsScope: true,
     supportsLimit: true,
     supportsProjectedBilling: true,
@@ -705,8 +708,9 @@ function projectCompleted(order) {
     clientId: order.userId, orderId: order._id, matchKeys: [`order:${id(order._id)}`] });
 }
 
-const planStarted = order => emitAction('plan.started', { key: `plan.started:${id(order._id)}`, entityId: order._id,
+const planStarted = (order, { isBackdated = false } = {}) => emitAction('plan.started', { key: `plan.started:${id(order._id)}`, entityId: order._id,
   clientId: order.userId, orderId: order._id, matchKeys: [`order:${id(order._id)}`],
+  details: { ...(isBackdated ? { isBackdated: true } : {}) },
   occurredAt: order.serviceCurrentCycleStartDate || order.createdAt || new Date() });
 
 const whatsappAdReceived = (row, { leadId = null, clientId = null } = {}) => {
@@ -763,7 +767,7 @@ const packageStartRequested = row => {
   });
 };
 
-const projectCreated = (order, { reservationId = null, packageStartId = null, session = null } = {}) => {
+const projectCreated = (order, { reservationId = null, packageStartId = null, isBackdated = false, session = null } = {}) => {
   if (!order?._id) return Promise.resolve(false);
   const matchKeys = [
     `order:${id(order._id)}`,
@@ -776,6 +780,7 @@ const projectCreated = (order, { reservationId = null, packageStartId = null, se
     clientId: order.userId || null,
     orderId: order._id,
     matchKeys,
+    details: { ...(isBackdated ? { isBackdated: true } : {}) },
     occurredAt: order.createdAt || new Date(),
   }, { session });
 };
@@ -1109,14 +1114,43 @@ const commentApproved = ({ commentId, blogId = '', status = 'visible' } = {}) =>
   });
 };
 
+const TRIGGER_ALIASES = Object.entries(ACTIONS).reduce((acc, [key, meta]) => {
+  if (meta?.aliasOf) {
+    acc[meta.aliasOf] = acc[meta.aliasOf] || [meta.aliasOf];
+    acc[meta.aliasOf].push(key);
+  }
+  return acc;
+}, {});
+
+const normalizeTriggerKey = key => {
+  const k = String(key || '').trim();
+  return ACTIONS[k]?.aliasOf || k;
+};
+
+const expandTriggerAliases = list => {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const k = String(raw || '').trim();
+    if (!k) continue;
+    const expanded = TRIGGER_ALIASES[k] || [k];
+    for (const item of expanded) {
+      if (!out.includes(item)) out.push(item);
+    }
+  }
+  return out;
+};
+
 const STOP_CHOICES = Object.entries(ACTIONS)
-  .filter(([, meta]) => meta.canStop)
+  .filter(([, meta]) => meta.canStop && !meta.aliasOf && !meta.hidden)
   .map(([key, meta]) => ({ key, label: meta.label }));
 
 module.exports = {
   FOLDERS,
   STOP_CHOICES,
   ACTIONS,
+  TRIGGER_ALIASES,
+  normalizeTriggerKey,
+  expandTriggerAliases,
   enabled,
   emitAction,
   invoiceCreated,

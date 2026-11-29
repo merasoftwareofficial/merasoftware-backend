@@ -360,7 +360,7 @@ async function list(options = {}) {
     const packages = await loadScopePackages();
     const triggers = [];
     for (const [triggerKey, meta] of Object.entries(TRIGGER_ACTIONS)) {
-      if (!meta?.trigger) continue;
+      if (!meta?.trigger || meta?.aliasOf || meta?.hidden) continue;
       triggers.push({
         triggerKey,
         label: meta.label,
@@ -417,7 +417,8 @@ const EXTRA_ORIGINS_BY_TRIGGER = {
     { id: 'CRON-RENEW', title: 'Monthly plan renewal invoice generated', surface: 'System', method: 'CRON', endpoint: 'servicePlanRenewalCron' },
   ],
   'plan.started': [
-    { id: 'B41', title: 'Buy a package (monthly/plan activation)', surface: 'Client', method: 'POST', endpoint: '/api/package-starts/purchase' },
+    { id: 'A105', title: 'Customer buys a service plan', surface: 'Client', method: 'POST', endpoint: '/api/customer/service-plan-order' },
+    { id: 'B41', title: 'Buy a package (one-time / monthly activation)', surface: 'Client', method: 'POST', endpoint: '/api/package-starts/purchase' },
   ],
   'project.created': [
     { id: 'A29', title: 'Admin creates a project', surface: 'Admin', method: 'POST', endpoint: '/api/admin/clients/:customerId/create-project' },
@@ -461,7 +462,7 @@ function buildTriggers(actions, allRules) {
   }
   const triggers = [];
   for (const [triggerKey, meta] of Object.entries(TRIGGER_ACTIONS)) {
-    if (!meta?.trigger) continue;
+    if (!meta?.trigger || meta?.aliasOf || meta?.hidden) continue;
     const rows = byTrigger.get(triggerKey) || [];
     const seenOrigins = new Set();
     const origins = [];
