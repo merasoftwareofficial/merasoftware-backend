@@ -37,6 +37,11 @@ function cleanChannel(ch) {
   return ['whatsapp', 'email', 'both'].includes(ch) ? ch : 'whatsapp';
 }
 
+// Auto-heal any {{variable}} accidentally escaped as \{\{variable}} by a visual editor round-trip.
+function unescapePlaceholders(text) {
+  return String(text || '').replace(/\\\{\\\{\s*(\w+)\s*\\?\}?\\?\}\}/g, '{{$1}}').replace(/\\\{\\\{\s*(\w+)\s*\}\}/g, '{{$1}}');
+}
+
 function normalizeMessageBlock(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   let templates = [];
@@ -52,8 +57,8 @@ function normalizeMessageBlock(raw = {}) {
         id,
         name,
         channel: cleanChannel(t.channel),
-        subject: String(t.subject || '').trim().slice(0, 300),
-        text: String(t.text || '').trim(),
+        subject: unescapePlaceholders(t.subject).trim().slice(0, 300),
+        text: unescapePlaceholders(t.text).trim(),
         isDefault: Boolean(t.isDefault),
       };
     });
@@ -62,8 +67,8 @@ function normalizeMessageBlock(raw = {}) {
       id: new mongoose.Types.ObjectId().toString(),
       name: 'Default',
       channel: cleanChannel(src.channel),
-      subject: String(src.subject || '').trim().slice(0, 300),
-      text: String(src.text || '').trim(),
+      subject: unescapePlaceholders(src.subject).trim().slice(0, 300),
+      text: unescapePlaceholders(src.text).trim(),
       isDefault: true,
     }];
   }
@@ -113,8 +118,8 @@ function normalizeReminderStep(raw = {}) {
     unit: st.unit === 'hours' ? 'hours' : 'days',
     pos: st.pos === 'on' || st.pos === 'after' ? st.pos : 'before',
     channel: cleanChannel(st.channel),
-    subject: String(st.subject || '').trim().slice(0, 300),
-    text: String(st.text || '').trim(),
+    subject: unescapePlaceholders(st.subject).trim().slice(0, 300),
+    text: unescapePlaceholders(st.text).trim(),
   };
 }
 

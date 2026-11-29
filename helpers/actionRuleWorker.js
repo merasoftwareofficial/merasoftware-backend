@@ -105,13 +105,13 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   let invoice = null;
   let order = null;
   if (entityType === 'invoice') {
-    invoice = await Invoice.findById(event.entityId).select('orderId userId invoiceType status amount amountPaid dueDate installmentNumber createdAt').lean();
+    invoice = await Invoice.findById(event.entityId).select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt').lean();
     order = invoice?.orderId ? await Order.findById(invoice.orderId).select(ORDER_CONTEXT_SELECT).lean() : null;
   } else {
     order = await Order.findById(event.entityId).select(ORDER_CONTEXT_SELECT).lean();
     if (order) {
       invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $ne: 'cancelled' } })
-        .select('orderId userId invoiceType status amount amountPaid dueDate installmentNumber createdAt')
+        .select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt')
         .sort({ createdAt: -1 }).lean();
     }
   }
@@ -530,7 +530,7 @@ async function stillValid(run) {
       if (invoice && waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
     } else {
       invoice = await Invoice.findById(run.entityId)
-        .select('orderId userId invoiceType status amount amountPaid dueDate installmentNumber offerRemindersPaused').lean();
+        .select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber offerRemindersPaused').lean();
       if (!invoice || invoice.status === 'cancelled') return { ok: false, reason: 'Invoice is unavailable.' };
       if (rule.scope?.kind === 'offer_payment' && invoice.offerRemindersPaused) return { ok: false, reason: 'Offer reminders are paused for this invoice.' };
       if (waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
@@ -638,13 +638,20 @@ const portalLink = path => safeUrl(process.env.FORNTEND_URL, path);
 const websiteLink = path => safeUrl(process.env.PORTFOLIO_WEBSITE_URL, path);
 
 const KNOWN_PLACEHOLDERS = new Set([
-  'name', 'amount', 'dueDate', 'graceDays', 'graceEndDate', 'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink',
-  'project', 'planName', 'package', 'duration', 'email', 'phone', 'progress', 'remainingLimit',
+  'name', 'customerName', 'email', 'customerEmail', 'phone',
+  'amount', 'price', 'total', 'totalValue', 'invoiceNumber',
+  'dueDate', 'graceDays', 'graceEndDate',
+  'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink', 'link', 'orderLink',
+  'project', 'plan', 'planName', 'package', 'packageName', 'duration', 'period',
+  'progress', 'remainingLimit',
   'rejectionReason', 'reason',
   'deactivationDays', 'deactivationDate',
 ]);
 function normalizePlaceholders(text) {
-  return String(text || '').replace(/(?<!\{)\{(\w+)\}(?!\})/g, (m, key) => (KNOWN_PLACEHOLDERS.has(key) ? `{{${key}}}` : m));
+  return String(text || '')
+    .replace(/\\\{\\\{\s*(\w+)\s*\\?\}?\\?\}\}/g, '{{$1}}')
+    .replace(/\\\{\\\{\s*(\w+)\s*\}\}/g, '{{$1}}')
+    .replace(/(?<!\{)\{(\w+)\}(?!\})/g, (m, key) => (KNOWN_PLACEHOLDERS.has(key) ? `{{${key}}}` : m));
 }
 
 async function executeDoAlso(run, check, values, render) {
@@ -893,28 +900,47 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? String(Math.max(0, Math.ceil((+new Date(cd.endsAt) - +now) / DAY)))
     : '';
   const deactivationDate = (cd?.active && cd?.endsAt) ? day(cd.endsAt) : '';
+  const formattedAmount = hasExplicitAmount ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '';
+  const invoiceLink = invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : '');
+  const projectLink = order?._id ? portalLink(`/project-details/${order._id}`) : '';
+  const planLink = order?._id ? portalLink(`/plan-details/${order._id}`) : '';
+  const packageLink = packageSlug ? websiteLink(`/package/${encodeURIComponent(packageSlug)}`) : '';
+  const rootPortalLink = portalLink('/');
+  const primaryLink = invoiceLink || planLink || projectLink || rootPortalLink;
+  const resolvedPlan = planName || 'Package';
   return {
     name: client?.name || 'Customer',
+    customerName: client?.name || 'Customer',
     email: client?.email || '',
+    customerEmail: client?.email || '',
     phone: client?.phone || '',
     project: order?.orderItems?.[0]?.name || planName,
+    plan: resolvedPlan,
     planName,
-    package: planName || 'Package',
+    package: resolvedPlan,
+    packageName: resolvedPlan,
     duration,
+    period: duration,
+    invoiceNumber: invoice?.invoiceNumber || event?.details?.invoiceNumber || '',
     progress: order ? `${Number(order.projectProgress || 0)}%` : '',
     remainingLimit: remLimit !== null ? String(remLimit) : '',
     rejectionReason,
     reason: rejectionReason,
     deactivationDays,
     deactivationDate,
-    amount: hasExplicitAmount ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '',
+    amount: formattedAmount,
+    price: formattedAmount,
+    total: formattedAmount,
+    totalValue: formattedAmount,
     dueDate: day(invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate),
     ...resolveGraceMessageValues({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate, formatDate: day }),
-    invoiceLink: invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : ''),
-    projectLink: order?._id ? portalLink(`/project-details/${order._id}`) : '',
-    planLink: order?._id ? portalLink(`/plan-details/${order._id}`) : '',
-    packageLink: packageSlug ? websiteLink(`/package/${encodeURIComponent(packageSlug)}`) : '',
-    portalLink: portalLink('/'),
+    invoiceLink,
+    projectLink,
+    planLink,
+    packageLink,
+    orderLink: projectLink || planLink,
+    portalLink: rootPortalLink,
+    link: primaryLink,
   };
 }
 

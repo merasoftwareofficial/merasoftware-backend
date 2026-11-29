@@ -68,9 +68,17 @@ function messageText(draft) {
     ? ''
     : String(draft?.subject || '').replace(/\*/g, '').trim();
   const raw = String(draft?.text || '');
-  const body = /\*\*(.+?)\*\*/.test(raw)
-    ? raw.replace(/^##\s+(.+)$/gm, '*$1*').replace(/\*\*(.+?)\*\*/g, '*$1*')
-    : (draft.plain || raw);
+  let body;
+  if (/\*\*(.+?)\*\*/.test(raw) || /^##\s+/m.test(raw)) {
+    const { protect, restore } = require('./emailMarkup');
+    body = restore(
+      protect(raw)
+        .replace(/^##\s+(.+)$/gm, '*$1*')
+        .replace(/\*\*(.+?)\*\*/g, '*$1*'),
+    );
+  } else {
+    body = draft.plain || raw;
+  }
   return `${subject ? `*${subject}*\n\n` : ''}${body}`.slice(0, MAX_TEXT);
 }
 
