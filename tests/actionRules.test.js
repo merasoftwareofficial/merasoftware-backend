@@ -1629,3 +1629,68 @@ test('Consolidated plan.started (unified Project/Plan/Package Started), UPI-pend
     else process.env.FORNTEND_URL = prevFrontend;
   }
 });
+
+test('Stage 2+ supports multiple reminders[] and order-independent previous_timeout parent lookup', async () => {
+  delete process.env.ACTION_RULES_LEGACY_ENABLED;
+  const { createTrail } = require('../helpers/communicationTrails');
+  const trail = await createTrail({
+    triggers: ['plan.started'],
+    scope: 'all',
+    instant: { audience: 'off', client: { channel: 'whatsapp', subject: '', text: '' }, admin: { channel: 'whatsapp', subject: '', text: '' } },
+    reminders: [],
+    stages: [
+      {
+        // Timeout stage placed BEFORE its parent stage (id: 2) to verify order-independent lookup
+        id: 3,
+        source: 'previous_timeout',
+        parentStageId: 2,
+        triggers: [],
+        onStartActions: [],
+        instant: { audience: 'client', client: { channel: 'email', subject: 'Timeout', text: 'Timeout follow-up' }, admin: { channel: 'whatsapp', subject: '', text: '' } },
+        reminders: [],
+      },
+      {
+        id: 2,
+        source: 'trigger',
+        parentStageId: 0,
+        triggers: ['invoice.created'],
+        onStartActions: [],
+        instant: { audience: 'off', client: { channel: 'whatsapp', subject: '', text: '' }, admin: { channel: 'whatsapp', subject: '', text: '' } },
+        reminders: [
+          {
+            id: 1,
+            startTrigger: '__main__',
+            audience: 'client',
+            clientMode: 'separate',
+            adminMode: 'separate',
+            clientSteps: [{ amount: 3, unit: 'days', pos: 'before', channel: 'email', subject: 'Due soon', text: 'Reminder A' }],
+            adminSteps: [],
+            repeatMode: 'off',
+            countDaysFrom: 'due_date',
+            condition: 'unpaid',
+            stopOn: ['payment.received'],
+          },
+          {
+            id: 2,
+            startTrigger: '__main__',
+            audience: 'client',
+            clientMode: 'separate',
+            adminMode: 'separate',
+            clientSteps: [{ amount: 1, unit: 'days', pos: 'after', channel: 'email', subject: 'Overdue', text: 'Reminder B' }],
+            adminSteps: [],
+            repeatMode: 'off',
+            countDaysFrom: 'due_date',
+            condition: 'unpaid',
+            stopOn: ['payment.received'],
+          },
+        ],
+      },
+    ],
+  }, admin._id);
+
+  assert.equal(trail.stages[0].triggers[0], 'invoice.created');
+  assert.equal(trail.stages[1].reminders.length, 2);
+  assert.ok(trail.stages[1].reminder);
+  const stage2RemRules = await Rule.find({ trailId: trail._id, stageId: 2, kind: 'reminder' }).lean();
+  assert.equal(stage2RemRules.length, 2);
+});

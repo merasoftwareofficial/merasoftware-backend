@@ -443,6 +443,18 @@ function validateAndCompileTrail(raw = {}) {
 
   const stages = [];
   const stageTriggersById = new Map([[0, triggers]]);
+  // Pass 1: pre-register trigger-based stages so timeout-stage parentStageId lookup is order-independent.
+  for (let i = 0; i < rawStages.length; i++) {
+    const st = rawStages[i] && typeof rawStages[i] === 'object' ? rawStages[i] : {};
+    const stageId = Number.isFinite(Number(st.id)) && Number(st.id) > 0 ? Math.round(Number(st.id)) : (i + 1);
+    const source = st.source === 'previous_timeout' ? 'previous_timeout' : 'trigger';
+    if (source === 'previous_timeout') continue;
+    const rawStageTriggers = Array.isArray(st.triggers) && st.triggers.length
+      ? st.triggers
+      : (st.trigger ? [st.trigger] : []);
+    const stageTriggers = [...new Set(rawStageTriggers.map(normalizeTriggerKey).filter(k => ACTIONS[k]?.trigger))];
+    if (stageTriggers.length) stageTriggersById.set(stageId, stageTriggers);
+  }
   for (let i = 0; i < rawStages.length; i++) {
     const st = rawStages[i] && typeof rawStages[i] === 'object' ? rawStages[i] : {};
     const stageId = Number.isFinite(Number(st.id)) && Number(st.id) > 0 ? Math.round(Number(st.id)) : (i + 1);
@@ -460,11 +472,15 @@ function validateAndCompileTrail(raw = {}) {
     const stageMeta = { stageId, startMode: source === 'previous_timeout' ? 'timeout_handoff' : 'event' };
     const stageInstant = normalizeInstantBlock(st.instant);
     const defaultBase = source === 'previous_timeout' ? 'trigger_date' : 'due_date';
-    const stageReminder = st.reminder && typeof st.reminder === 'object' ? normalizeReminderBlock(st.reminder, i + 1, defaultBase) : null;
+    const rawStageReminders = Array.isArray(st.reminders)
+      ? st.reminders.filter(r => r && typeof r === 'object')
+      : (st.reminder && typeof st.reminder === 'object' ? [st.reminder] : []);
+    const stageReminders = rawStageReminders.map((r, rIdx) => normalizeReminderBlock(r, rIdx + 1, defaultBase));
+    const stageReminder = stageReminders[0] || null;
     const onStartActions = normalizeSystemActions(st.onStartActions).filter(a => a.key !== 'stage.continue');
     const stageScope = mapScope(scope, selectedPackages, stageTriggers, overrideUniversal);
     if (onStartActions.length > 0) {
-      const startStopOn = stageReminder ? stageReminder.stopOn.map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])) : [];
+      const startStopOn = [...new Set(stageReminders.flatMap(r => r.stopOn.map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k]))))];
       outPushStartActions(compiled, {
         stageMeta,
         stageTriggers,
@@ -475,8 +491,8 @@ function validateAndCompileTrail(raw = {}) {
       });
     }
     compileInstant(stageInstant, stageTriggers, stageScope, actionControls, compiled, stageMeta);
-    if (stageReminder) {
-      compileReminders([stageReminder], stageTriggers, scope, selectedPackages, reminderControl, compiled, 0, new Set(stageTriggers), stageMeta, overrideUniversal);
+    if (stageReminders.length) {
+      compileReminders(stageReminders, stageTriggers, scope, selectedPackages, reminderControl, compiled, 0, new Set(stageTriggers), stageMeta, overrideUniversal);
     }
     stages.push({
       id: stageId,
@@ -486,6 +502,7 @@ function validateAndCompileTrail(raw = {}) {
       trigger: stageTriggers[0],
       onStartActions,
       instant: stageInstant,
+      reminders: stageReminders,
       reminder: stageReminder,
     });
   }
