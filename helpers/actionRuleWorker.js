@@ -427,6 +427,9 @@ async function handleEvent(event) {
     if (rule.trailId && rule.kind === 'template') {
       const trailKey = `${String(rule.trailId)}:${rule.audience || 'customer'}`;
       if (syncReviewedTrails.includes(trailKey) || syncReviewedTrails.includes(String(rule.trailId))) continue;
+      // Admin manual actions with Review mode open a live Send popup synchronously during the request —
+      // never silently hold them in the background Review & delivery queue.
+      if (rule.control === 'review' && (ctx.originSurface === 'Admin' || event.details?.originSurface === 'Admin')) continue;
     }
     if (!event.clientId && !event.leadId && rule.audience !== 'admin') continue;
     if (!ruleMatchesContext(rule, ctx)) continue;
@@ -856,6 +859,47 @@ async function executeSystemActions(run, check, values, render, now = new Date()
   return summary;
 }
 
+function buildActionMessageValues({ client = {}, invoice = null, order = null, action = '', now = new Date() } = {}) {
+  const planName = order?.salesPackage?.packageName || order?.salesPackage?.name || order?.servicePlanSnapshot?.serviceName || order?.orderItems?.[0]?.name || '';
+  const packageSlug = String(
+    order?.salesPackage?.packageSlug || order?.salesPackage?.slug || order?.salesPackage?.packageId ||
+    order?.servicePlanSnapshot?.packageSlug || '',
+  ).trim();
+  const months = order?.salesPackage?.months || order?.serviceBillingCycleMonths || order?.servicePlanSnapshot?.selectedBillingCycleMonths;
+  const duration = months ? `${months} month${months > 1 ? 's' : ''}` : '';
+  const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
+  const invoiceAmount = invoice
+    ? (action === 'payment.received' ? Number(invoice.amount || 0) : Number(invoice.amount - (invoice.amountPaid || 0)))
+    : (dueInst ? Number(dueInst.amount || 0) : 0);
+  const remLimit = orderRemainingLimit(order);
+  const cd = order?.deactivationCountdown;
+  const deactivationDays = (cd?.active && cd?.endsAt)
+    ? String(Math.max(0, Math.ceil((+new Date(cd.endsAt) - +now) / DAY)))
+    : '';
+  const deactivationDate = (cd?.active && cd?.endsAt) ? day(cd.endsAt) : '';
+  return {
+    name: client?.name || 'Customer',
+    email: client?.email || '',
+    phone: client?.phone || '',
+    project: order?.orderItems?.[0]?.name || planName,
+    planName,
+    package: planName || 'Package',
+    duration,
+    progress: order ? `${Number(order.projectProgress || 0)}%` : '',
+    remainingLimit: remLimit !== null ? String(remLimit) : '',
+    deactivationDays,
+    deactivationDate,
+    amount: (invoice || dueInst) ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '',
+    dueDate: day(invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate),
+    ...resolveGraceMessageValues({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate, formatDate: day }),
+    invoiceLink: invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : ''),
+    projectLink: order?._id ? portalLink(`/project-details/${order._id}`) : '',
+    planLink: order?._id ? portalLink(`/plan-details/${order._id}`) : '',
+    packageLink: packageSlug ? websiteLink(`/package/${encodeURIComponent(packageSlug)}`) : '',
+    portalLink: portalLink('/'),
+  };
+}
+
 async function dispatchRun(runId, now = new Date()) {
   const owner = randomUUID();
   const run = await Run.findOneAndUpdate({ _id: runId, source: 'action', dueAt: { $lte: now }, $or: [{ status: 'scheduled' }, { status: 'preparing', lockUntil: { $lte: now } }] },
@@ -866,44 +910,7 @@ async function dispatchRun(runId, now = new Date()) {
     const check = await stillValid(run);
     if (!check.ok) { await finish('cancelled', { reason: check.reason }); return 'cancelled'; }
     const { client, invoice, order, contacts } = check;
-    const planName = order?.salesPackage?.packageName || order?.salesPackage?.name || order?.servicePlanSnapshot?.serviceName || order?.orderItems?.[0]?.name || '';
-    const packageSlug = String(
-      order?.salesPackage?.packageSlug || order?.salesPackage?.slug || order?.salesPackage?.packageId ||
-      order?.servicePlanSnapshot?.packageSlug || '',
-    ).trim();
-    const months = order?.salesPackage?.months || order?.serviceBillingCycleMonths || order?.servicePlanSnapshot?.selectedBillingCycleMonths;
-    const duration = months ? `${months} month${months > 1 ? 's' : ''}` : '';
-    const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
-    const invoiceAmount = invoice
-      ? (run.action === 'payment.received' ? Number(invoice.amount || 0) : Number(invoice.amount - (invoice.amountPaid || 0)))
-      : (dueInst ? Number(dueInst.amount || 0) : 0);
-    const remLimit = orderRemainingLimit(order);
-    const cd = order?.deactivationCountdown;
-    const deactivationDays = (cd?.active && cd?.endsAt)
-      ? String(Math.max(0, Math.ceil((+new Date(cd.endsAt) - +now) / DAY)))
-      : '';
-    const deactivationDate = (cd?.active && cd?.endsAt) ? day(cd.endsAt) : '';
-    const values = {
-      name: client.name || 'Customer',
-      email: client.email || '',
-      phone: client.phone || '',
-      project: order?.orderItems?.[0]?.name || planName,
-      planName,
-      package: planName || 'Package',
-      duration,
-      progress: order ? `${Number(order.projectProgress || 0)}%` : '',
-      remainingLimit: remLimit !== null ? String(remLimit) : '',
-      deactivationDays,
-      deactivationDate,
-      amount: (invoice || dueInst) ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '',
-      dueDate: day(invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate),
-      ...resolveGraceMessageValues({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate, formatDate: day }),
-      invoiceLink: invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : ''),
-      projectLink: order?._id ? portalLink(`/project-details/${order._id}`) : '',
-      planLink: order?._id ? portalLink(`/plan-details/${order._id}`) : '',
-      packageLink: packageSlug ? websiteLink(`/package/${encodeURIComponent(packageSlug)}`) : '',
-      portalLink: portalLink('/'),
-    };
+    const values = buildActionMessageValues({ client, invoice, order, action: run.action, now });
     const { render } = require('./emailMarkup');
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);
@@ -1207,4 +1214,4 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
   return { dryRun, count, enrolled, samples };
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, filterOverriddenRules };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };

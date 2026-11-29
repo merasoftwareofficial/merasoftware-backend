@@ -94,10 +94,15 @@ router.get('/', handle(async (req, res) => {
   const ownership = draftAccess(req.userId, req.emailAccess);
   await reconcileSent(ownership);
   await ensureSystemTemplates(req.emailApplication);
-  const [policies, templates, drafts, history] = await Promise.all([
+  const [policies, templates, rawDrafts, rawHistory] = await Promise.all([
     EmailPolicy.find(eventFilter).lean(), EmailTemplate.find(eventFilter).sort({ system: -1, name: 1 }).lean(),
     EmailDraft.find({ ...ownership, status: { $ne: 'staged' }, expiresAt: { $gt: new Date() } }).select('-html -attachments.content -headers').sort({ createdAt: -1 }).limit(100).lean(),
     EmailHistory.find(ownership).sort({ updatedAt: -1 }).limit(100).lean(),
+  ]);
+  const { enrichControlRows } = require('../helpers/trailReviewBridge');
+  const [drafts, history] = await Promise.all([
+    enrichControlRows(rawDrafts, policies),
+    enrichControlRows(rawHistory, policies),
   ]);
   const applicationEvents = events.filter(e => e.application === req.emailApplication);
   res.json({ success: true, data: { application: req.emailApplication, events: applicationEvents, catalog: catalogFor(applicationEvents), policies, templates: templates.map(templateWithDocs), drafts, history, automaticSending: false, serverNow: Date.now() } });
@@ -234,7 +239,8 @@ router.post('/templates', handle(async (req, res) => {
     const event = req.body.event || 'reminder.automated';
     if (byKey.has(event)) allowedEvent(req, event);
     const fields = templateFromEditor(event, req.body);
-    validateContent(fields.subject, fields.text);
+    const safeSub = String(fields.subject || '').trim() || require('../helpers/trailReviewBridge').safeSubject('', event, fields.name);
+    validateContent(safeSub, fields.text);
     const created = await require('../helpers/trailReviewBridge').createTrailTemplate({
       trailId: req.body.trailId,
       trailAudience: req.body.trailAudience,
@@ -327,8 +333,9 @@ router.post('/drafts/:id/preview', handle(async (req, res) => {
   if (req.body.doc || typeof req.body.text === 'string') {
     const text = reviewTextFromEditor(draft.event, req.body, draft.values, draft.blocks);
     const subject = reviewSubjectFromEditor(draft.event, req.body, draft.values);
-    validateContent(subject, text);
-    return res.json({ success: true, data: { subject, html: reviewedMail(draft, withRequiredLinks(text, draft.requiredLinks, draft.values)).html } });
+    const safeSub = String(subject || '').trim() || (draft.trailId ? (draft.subject || 'Message') : '');
+    validateContent(safeSub, text);
+    return res.json({ success: true, data: { subject: safeSub, html: reviewedMail(draft, withRequiredLinks(text, draft.requiredLinks, draft.values)).html } });
   }
   templateChoiceAllowed(req);
   const template = draft.trailId

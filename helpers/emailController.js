@@ -38,7 +38,9 @@ async function recordHistory(draft, decidedBy, required = false) {
       application: byKey.get(draft.event).application, event: draft.event, actor: draft.actor,
       ...(draft.dedupeKey ? { dedupeKey: draft.dedupeKey } : {}),
       ...(draft.offerReminderContext ? { offerReminderContext: draft.offerReminderContext } : {}),
-      ...(decidedBy ? { decidedBy } : {}), to: draft.to, subject: draft.subject,
+      ...(decidedBy ? { decidedBy } : {}), to: draft.to, whatsappTo: draft.whatsappTo || undefined, subject: draft.subject,
+      ...(draft.trailId ? { trailId: draft.trailId } : {}),
+      ...(draft.trailTrigger ? { trailTrigger: draft.trailTrigger } : {}),
       status: draft.delivery?.channels?.length ? (draft.delivery.channels.includes('email') ? (draft.delivery.emailStatus === 'sent' ? 'sent' : draft.status) : (draft.status === 'failed' ? 'skipped' : draft.status)) : draft.status,
       delivery: draft.delivery?.channels?.length ? { channels: draft.delivery.channels, emailStatus: draft.delivery.emailStatus, whatsappStatus: draft.delivery.whatsappStatus, failure: draft.delivery.failure } : undefined,
       providerId: draft.providerId, failure: draft.failure, expiresAt: draft.expiresAt, sentAt: draft.sentAt,
@@ -241,15 +243,6 @@ function requestMiddleware(req, res, next) {
           const { matchCatalogAction } = require('./communicationActions');
           const { emitAction } = require('./actionEvents');
           const Event = require('../models/communicationActionEventModel');
-          if ((scope.syncReviewedTemplates?.length || scope.syncReviewedTrails?.length) && scope.emittedEventKeys?.length) {
-            const setFields = {};
-            if (scope.syncReviewedTemplates?.length) setFields['details.syncReviewedTemplates'] = scope.syncReviewedTemplates;
-            if (scope.syncReviewedTrails?.length) setFields['details.syncReviewedTrails'] = scope.syncReviewedTrails;
-            await Event.updateMany(
-              { key: { $in: scope.emittedEventKeys } },
-              { $set: setFields },
-            );
-          }
           const matched = matchCatalogAction(req.method, req.originalUrl);
           if (matched?.triggerKey && !scope.emittedActions.includes(matched.triggerKey)) {
             const mongoose = require('mongoose');
@@ -272,6 +265,23 @@ function requestMiddleware(req, res, next) {
                 ...(scope.syncReviewedTrails?.length ? { syncReviewedTrails: scope.syncReviewedTrails } : {}),
               },
             });
+          }
+          // Stage live Send popups synchronously for Admin-origin Trail templates in Review mode.
+          if (scope.emittedEventKeys?.length) {
+            try {
+              await require('./trailReviewBridge').stageSyncAdminTrailPopups(scope);
+            } catch (err) {
+              console.error('[sync admin trail popup]', err.message);
+            }
+          }
+          if ((scope.syncReviewedTemplates?.length || scope.syncReviewedTrails?.length) && scope.emittedEventKeys?.length) {
+            const setFields = {};
+            if (scope.syncReviewedTemplates?.length) setFields['details.syncReviewedTemplates'] = scope.syncReviewedTemplates;
+            if (scope.syncReviewedTrails?.length) setFields['details.syncReviewedTrails'] = scope.syncReviewedTrails;
+            await Event.updateMany(
+              { key: { $in: scope.emittedEventKeys } },
+              { $set: setFields },
+            );
           }
         } catch (err) {
           console.error('[action auto-signal]', err.message);

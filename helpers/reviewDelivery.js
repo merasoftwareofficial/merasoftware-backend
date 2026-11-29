@@ -101,7 +101,9 @@ async function deliver({ draft, actor, decision, sendEmail, recordHistory, revie
       const available = await availability(current);
       const channels = channelsFor(decision.channels);
       if (!available.choices.find(row => row.id === decision.channels)?.enabled) fail(available.choices.find(row => row.id === decision.channels)?.reason || 'Channel unavailable.');
-      validateContent(decision.subject, decision.text);
+      const effectiveSubject = String(decision.subject || '').trim()
+        || (decision.channels === 'whatsapp' ? (current.subject || require('./actionEvents').ACTIONS?.[current.trailTrigger]?.label || 'Message') : '');
+      validateContent(effectiveSubject, decision.text);
       const { withRequiredLinks } = require('./emailMarkup');
       const frozen = reviewedMail(current, withRequiredLinks(decision.text, current.requiredLinks, current.values));
       const selected = decision.templateId && decision.templateId !== 'current'
@@ -110,9 +112,9 @@ async function deliver({ draft, actor, decision, sendEmail, recordHistory, revie
           : await require('./emailTemplates').resolveTemplate(current.event, decision.templateId))
         : null;
       await EmailDraft.updateOne({ _id: current._id, 'delivery.lockOwner': owner }, { $set: {
-        subject: decision.subject, ...frozen,
+        subject: effectiveSubject, ...frozen,
         ...(selected ? { sourceTemplateId: selected._id, templateName: selected.name } : {}),
-        'delivery.channels': channels, 'delivery.subject': decision.subject, 'delivery.text': frozen.text,
+        'delivery.channels': channels, 'delivery.subject': effectiveSubject, 'delivery.text': frozen.text,
         'delivery.recipients': available.recipients.filter(row => row.phone), 'delivery.lockedAt': now,
         'delivery.emailStatus': channels.includes('email') ? 'pending' : 'not-selected',
         'delivery.whatsappStatus': channels.includes('whatsapp') ? 'pending' : 'not-selected',

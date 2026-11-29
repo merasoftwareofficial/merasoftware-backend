@@ -389,6 +389,208 @@ async function deleteTrailTemplate({ trailId, trailAudience, trailTrigger, event
   return { deleted: String(templateId) };
 }
 
+async function stageSyncAdminTrailPopups(scope) {
+  if (!scope || scope.system || !scope.req?.userId || !Array.isArray(scope.emittedEventKeys) || !scope.emittedEventKeys.length) {
+    return 0;
+  }
+  const Event = require('../models/communicationActionEventModel');
+  const { EmailDraft } = require('../models/emailControlModel');
+  const User = require('../models/userModel');
+  const Lead = require('../models/leadModel');
+  const { ACTIONS } = require('./actionEvents');
+  const { render, compose } = require('./emailMarkup');
+  const { normalizePhone } = require('./whatsappQueue');
+  const { teamContacts } = require('./teamContacts');
+  const {
+    activeRuleFilter,
+    resolveEventContext,
+    ruleMatchesContext,
+    filterOverriddenRules,
+    buildActionMessageValues,
+    normalizePlaceholders,
+  } = require('./actionRuleWorker');
+
+  const events = await Event.find({
+    key: { $in: scope.emittedEventKeys },
+    'details.originSurface': 'Admin',
+  }).lean();
+  if (!events.length) return 0;
+
+  let stagedCount = 0;
+  const source = `${scope.req.method} ${String(scope.req.originalUrl || '').split('?')[0]}`;
+
+  for (const event of events) {
+    // Add Lead opens a pre-save review popup before POST /admin/leads; never open a duplicate second popup.
+    if (event.action === 'lead.created' && scope.req.body?.emailReview) continue;
+
+    const rules = await Rule.find({
+      ...activeRuleFilter(),
+      trailId: { $ne: null },
+      kind: 'template',
+      control: 'review',
+      enabled: true,
+      startMode: { $in: [null, 'event'] },
+      $or: [{ action: event.action }, { actions: event.action }],
+    }).lean();
+    if (!rules.length) continue;
+
+    const needsPendingCheck = rules.some(r => ['unpaid', 'pending_approval', 'installment_due'].includes(r.condition));
+    const needsUploadCheck = rules.some(r => r.condition === 'upload_pending');
+    const ctx = await resolveEventContext(event, { needsPendingCheck, needsUploadCheck });
+    const alreadySynced = Array.isArray(scope.syncReviewedTrails) ? scope.syncReviewedTrails : [];
+
+    const eligible = [];
+    for (const rule of rules) {
+      const audKey = `${String(rule.trailId)}:${rule.audience || 'customer'}`;
+      if (alreadySynced.includes(audKey) || alreadySynced.includes(String(rule.trailId))) continue;
+      if (!event.clientId && !event.leadId && rule.audience !== 'admin') continue;
+      if (!ruleMatchesContext(rule, ctx)) continue;
+      eligible.push(rule);
+    }
+    const winners = filterOverriddenRules(eligible);
+    if (!winners.length) continue;
+
+    const trailIds = [...new Set(winners.map(r => String(r.trailId)))];
+    const trails = await Trail.find({ _id: { $in: trailIds } }).select('triggers instant stages').lean();
+    const trailById = new Map(trails.map(t => [String(t._id), t]));
+
+    let loadedClient = undefined;
+    let loadedLead = undefined;
+    let loadedContacts = undefined;
+
+    for (const rule of winners) {
+      const isAdmin = rule.audience === 'admin';
+      const trailAudience = isAdmin ? 'admin' : 'client';
+      let client = null;
+      let contacts = null;
+
+      if (isAdmin) {
+        if (loadedContacts === undefined) loadedContacts = await teamContacts();
+        contacts = loadedContacts;
+        if (!contacts?.length) continue;
+        client = { name: 'Admin', email: '', phone: '' };
+      } else if (event.clientId) {
+        if (loadedClient === undefined) {
+          loadedClient = await User.findById(event.clientId).select('name email phone isActive isGuest deletedAt').lean();
+        }
+        if (!loadedClient || loadedClient.isActive === false || loadedClient.isGuest || loadedClient.deletedAt) continue;
+        client = loadedClient;
+      } else if (event.leadId) {
+        if (loadedLead === undefined) {
+          loadedLead = await Lead.findById(event.leadId).select('name email phone status convertedToUserId deletedAt').lean();
+        }
+        if (!loadedLead || loadedLead.deletedAt || loadedLead.convertedToUserId) continue;
+        client = { name: loadedLead.name || 'Customer', email: loadedLead.email || '', phone: loadedLead.phone || '' };
+      } else {
+        continue;
+      }
+
+      const to = isAdmin
+        ? (contacts || []).map(c => c.email).filter(Boolean)
+        : (client.email ? [client.email] : []);
+      const rawPhone = isAdmin
+        ? ((contacts || []).flatMap(c => c.numbers || [])[0] || '')
+        : (client.phone || '');
+      const whatsappTo = normalizePhone(rawPhone);
+      if (!to.length && !whatsappTo) continue;
+
+      const trail = trailById.get(String(rule.trailId));
+      const { instant } = trail ? resolveStageInstant(trail, { trailTrigger: event.action }) : { instant: {} };
+      const block = normalizeMessageBlock(instant?.[trailAudience]);
+      const defTpl = block.templates.find(t => t.isDefault) || block.templates[0];
+      const step = rule.steps?.[0] || {};
+      const rawText = String(defTpl?.text || step.text || '').trim();
+      if (!rawText) continue;
+
+      const values = buildActionMessageValues({ client, invoice: ctx.invoice, order: ctx.order, action: event.action });
+      const normalizedText = normalizePlaceholders(rawText);
+      const renderedText = render(normalizedText, values, {});
+      const renderedMail = compose(renderedText, {});
+      const rawSubject = String(defTpl?.subject || step.subject || '').trim();
+      const renderedSubject = rawSubject
+        ? render(normalizePlaceholders(rawSubject), values, {}, { plain: true }).replace(/[\r\n]+/g, ' ').trim().slice(0, 300)
+        : '';
+      const subject = renderedSubject || ACTIONS[event.action]?.label || 'Notification';
+      const dedupeKey = `sync-trail:${String(rule.trailId)}:${trailAudience}:${event.key}`;
+
+      let draft;
+      try {
+        draft = await EmailDraft.create({
+          event: 'reminder.automated',
+          actor: scope.req.userId,
+          source,
+          application: 'portal',
+          dedupeKey,
+          baseSubject: subject,
+          baseText: renderedText,
+          values,
+          to,
+          whatsappTo,
+          subject,
+          text: renderedText,
+          plain: renderedMail.text,
+          html: renderedMail.html,
+          templateName: defTpl?.name || 'Default',
+          sourceTemplateId: defTpl?.id && HEX24_RE.test(defTpl.id) ? new mongoose.Types.ObjectId(defTpl.id) : undefined,
+          trailId: rule.trailId,
+          trailAudience,
+          trailTrigger: event.action,
+          expiresAt: new Date(Date.now() + 23 * 60 * 60 * 1000),
+        });
+      } catch (err) {
+        if (err.code === 11000) continue;
+        throw err;
+      }
+
+      scope.ids.push(draft._id);
+      const syncKey = trailSyncKey(rule.trailId, trailAudience);
+      scope.syncReviewedTrails = [...new Set([...(scope.syncReviewedTrails || []), syncKey])];
+      stagedCount++;
+    }
+  }
+  return stagedCount;
+}
+
+async function enrichControlRows(rows = [], policies = []) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const { ACTIONS } = require('./actionEvents');
+  const policyByEvent = new Map((policies || []).map(p => [p.event, p]));
+  const trailIds = [...new Set(rows.map(r => (r?.trailId ? String(r.trailId) : '')).filter(id => HEX24_RE.test(id)))];
+  const trails = trailIds.length
+    ? await Trail.find({ _id: { $in: trailIds } }).select('triggers instant stages').lean()
+    : [];
+  const trailById = new Map(trails.map(t => [String(t._id), t]));
+
+  return rows.map(row => {
+    let plannedChannel = null;
+    if (Array.isArray(row?.delivery?.channels) && row.delivery.channels.length) {
+      plannedChannel = row.delivery.channels.length >= 2 ? 'both' : row.delivery.channels[0];
+    } else if (row?.trailId && trailById.has(String(row.trailId))) {
+      const trail = trailById.get(String(row.trailId));
+      const aud = audienceForEvent(row.event, row.trailAudience);
+      const { instant } = resolveStageInstant(trail, { event: row.event, templateId: row.sourceTemplateId, trailTrigger: row.trailTrigger });
+      const block = normalizeMessageBlock(instant?.[aud]);
+      const wanted = row.sourceTemplateId ? String(row.sourceTemplateId).toLowerCase() : '';
+      const tpl = (wanted && block.templates.find(t => String(t.id).toLowerCase() === wanted))
+        || block.templates.find(t => t.isDefault)
+        || block.templates[0];
+      plannedChannel = tpl?.channel || 'whatsapp';
+    } else if (row?.event) {
+      plannedChannel = channelFor(row.event, policyByEvent.get(row.event));
+    }
+
+    const triggerLabel = (row?.trailTrigger && ACTIONS[row.trailTrigger]?.label)
+      || (row?.event && row.event !== 'reminder.automated' && byKey.get(row.event)?.label)
+      || (row?.event === 'reminder.automated' ? 'Automated message' : row?.event || '');
+
+    return {
+      ...row,
+      ...(plannedChannel ? { plannedChannel } : {}),
+      ...(triggerLabel ? { triggerLabel } : {}),
+    };
+  });
+}
+
 module.exports = {
   resolveStageInstant,
   audienceForEvent,
@@ -409,4 +611,6 @@ module.exports = {
   updateTrailTemplate,
   renameTrailTemplate,
   deleteTrailTemplate,
+  stageSyncAdminTrailPopups,
+  enrichControlRows,
 };

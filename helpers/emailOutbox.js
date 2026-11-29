@@ -14,7 +14,7 @@ async function reconcileSent(ownership) {
     } })));
   }
   // A sent draft that included email (legacy, or a channel send with Email/Both) whose audit write failed.
-  const drafts = await EmailDraft.find({ ...ownership, $or: [{ 'delivery.channels': { $exists: false } }, { 'delivery.channels': 'email' }], status: 'sent' }).select('event actor application to subject providerId sentAt expiresAt attemptCount lastAttemptAt attempts source sender templateName').lean();
+  const drafts = await EmailDraft.find({ ...ownership, $or: [{ 'delivery.channels': { $exists: false } }, { 'delivery.channels': 'email' }], status: 'sent' }).select('event actor application to whatsappTo trailId trailTrigger subject providerId sentAt expiresAt attemptCount lastAttemptAt attempts source sender templateName').lean();
   if (!drafts.length) return;
   const complete = await EmailHistory.find({ draftId: { $in: drafts.map(d => d._id) }, status: 'sent' }).select('draftId').lean();
   const recorded = new Set(complete.map(row => String(row.draftId)));
@@ -40,7 +40,7 @@ async function queryOutbox(ownership, input = {}, now = new Date()) {
   const filter = { ...base, ...(status === 'all' ? {} : { status }) };
   if (search) {
     const literal = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    filter.$or = [{ subject: { $regex: literal, $options: 'i' } }, { to: { $regex: literal, $options: 'i' } }];
+    filter.$or = [{ subject: { $regex: literal, $options: 'i' } }, { to: { $regex: literal, $options: 'i' } }, { whatsappTo: { $regex: literal, $options: 'i' } }];
   }
   const eventTime = { $cond: [{ $eq: ['$status', 'sent'] }, '$sentAt', '$lastAttemptAt'] };
   const today = indiaDayStart(indiaDayKey(now));
@@ -61,7 +61,12 @@ async function queryOutbox(ownership, input = {}, now = new Date()) {
     } }]),
   ]);
   const total = result[0]?.total[0]?.value || 0;
-  return { rows: result[0]?.rows || [], total, page, pageSize, pages: Math.ceil(total / pageSize),
+  const rawRows = result[0]?.rows || [];
+  const { EmailPolicy } = require('../models/emailControlModel');
+  const { enrichControlRows } = require('./trailReviewBridge');
+  const policies = rawRows.length ? await EmailPolicy.find({ event: { $in: [...new Set(rawRows.map(r => r.event).filter(Boolean))] } }).lean() : [];
+  const rows = await enrichControlRows(rawRows, policies);
+  return { rows, total, page, pageSize, pages: Math.ceil(total / pageSize),
     summary: { sent: 0, todaySent: 0, sentRecipients: 0, failed: 0, sending: 0, ...summaryRows[0], _id: undefined },
     serverNow: now.getTime() };
 }
