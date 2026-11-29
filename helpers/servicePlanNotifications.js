@@ -111,7 +111,7 @@ async function preparePaymentRejected(orderId, transaction, reason) {
   const order = await withCustomer(orderId);
   if (order?.isServicePlan) {
     await prepareInRequest('plan.payment.rejected', order, transaction, reason);
-    await require('./actionEvents').planPaymentRejected(order, reason).catch(err => console.error('[action plan.payment_rejected]', err.message));
+    await require('./actionEvents').planPaymentRejected(order, reason, { amount: transaction?.amount }).catch(err => console.error('[action plan.payment_rejected]', err.message));
   }
 }
 

@@ -502,7 +502,7 @@ async function stageSyncAdminTrailPopups(scope) {
       const rawText = String(defTpl?.text || step.text || '').trim();
       if (!rawText) continue;
 
-      const values = buildActionMessageValues({ client, invoice: ctx.invoice, order: ctx.order, action: event.action });
+      const values = buildActionMessageValues({ client, invoice: ctx.invoice, order: ctx.order, event, action: event.action });
       const normalizedText = normalizePlaceholders(rawText);
       const renderedText = render(normalizedText, values, {});
       const renderedMail = compose(renderedText, {});

@@ -61,7 +61,7 @@ function orderRemainingLimit(order) {
   return null;
 }
 
-const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause';
+const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
 
 async function orderHasPendingApproval(order) {
   if (!order?._id) return false;
@@ -534,10 +534,22 @@ async function stillValid(run) {
       if (!invoice || invoice.status === 'cancelled') return { ok: false, reason: 'Invoice is unavailable.' };
       if (rule.scope?.kind === 'offer_payment' && invoice.offerRemindersPaused) return { ok: false, reason: 'Offer reminders are paused for this invoice.' };
       if (waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
-      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause').lean() : null;
+      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
     }
   } else {
-    order = await Order.findById(run.entityId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause').lean();
+    order = await Order.findById(run.entityId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean();
+    if (!order && run.action === 'plan.payment_rejected') {
+      const Transaction = require('../models/transactionModel');
+      const rejectedTx = await Transaction.findById(run.entityId).select('status amount rejectionReason').lean();
+      if (rejectedTx && rejectedTx.status === 'rejected') {
+        if (run.audience === 'admin') {
+          const contacts = await teamContacts();
+          if (!contacts.length) return { ok: false, reason: 'No admin contact configured.' };
+          return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice: null, order: null, transaction: rejectedTx, contacts };
+        }
+        return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice: null, order: null, transaction: rejectedTx };
+      }
+    }
     if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled') return { ok: false, reason: 'Project or plan is unavailable.' };
     if (rule.condition === 'installment_due') {
       const dueInst = require('./projectDuePayment').dueInstallment(order);
@@ -628,6 +640,7 @@ const websiteLink = path => safeUrl(process.env.PORTFOLIO_WEBSITE_URL, path);
 const KNOWN_PLACEHOLDERS = new Set([
   'name', 'amount', 'dueDate', 'graceDays', 'graceEndDate', 'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink',
   'project', 'planName', 'package', 'duration', 'email', 'phone', 'progress', 'remainingLimit',
+  'rejectionReason', 'reason',
   'deactivationDays', 'deactivationDate',
 ]);
 function normalizePlaceholders(text) {
@@ -859,7 +872,7 @@ async function executeSystemActions(run, check, values, render, now = new Date()
   return summary;
 }
 
-function buildActionMessageValues({ client = {}, invoice = null, order = null, action = '', now = new Date() } = {}) {
+function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', now = new Date() } = {}) {
   const planName = order?.salesPackage?.packageName || order?.salesPackage?.name || order?.servicePlanSnapshot?.serviceName || order?.orderItems?.[0]?.name || '';
   const packageSlug = String(
     order?.salesPackage?.packageSlug || order?.salesPackage?.slug || order?.salesPackage?.packageId ||
@@ -868,10 +881,13 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, a
   const months = order?.salesPackage?.months || order?.serviceBillingCycleMonths || order?.servicePlanSnapshot?.selectedBillingCycleMonths;
   const duration = months ? `${months} month${months > 1 ? 's' : ''}` : '';
   const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
+  const fallbackAmount = event?.details?.amount ?? transaction?.amount ?? null;
+  const hasExplicitAmount = Boolean(invoice || dueInst || (fallbackAmount !== null && fallbackAmount !== undefined && Number.isFinite(Number(fallbackAmount))));
   const invoiceAmount = invoice
     ? (action === 'payment.received' ? Number(invoice.amount || 0) : Number(invoice.amount - (invoice.amountPaid || 0)))
-    : (dueInst ? Number(dueInst.amount || 0) : 0);
+    : (dueInst ? Number(dueInst.amount || 0) : Number(fallbackAmount || 0));
   const remLimit = orderRemainingLimit(order);
+  const rejectionReason = String(event?.details?.reason || transaction?.rejectionReason || order?.rejectionReason || '').trim();
   const cd = order?.deactivationCountdown;
   const deactivationDays = (cd?.active && cd?.endsAt)
     ? String(Math.max(0, Math.ceil((+new Date(cd.endsAt) - +now) / DAY)))
@@ -887,9 +903,11 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, a
     duration,
     progress: order ? `${Number(order.projectProgress || 0)}%` : '',
     remainingLimit: remLimit !== null ? String(remLimit) : '',
+    rejectionReason,
+    reason: rejectionReason,
     deactivationDays,
     deactivationDate,
-    amount: (invoice || dueInst) ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '',
+    amount: hasExplicitAmount ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '',
     dueDate: day(invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate),
     ...resolveGraceMessageValues({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate, formatDate: day }),
     invoiceLink: invoice ? portalLink(`/invoice-detail/${invoice._id}`) : (order?._id ? portalLink(`/project-details/${order._id}`) : ''),
@@ -909,8 +927,8 @@ async function dispatchRun(runId, now = new Date()) {
   try {
     const check = await stillValid(run);
     if (!check.ok) { await finish('cancelled', { reason: check.reason }); return 'cancelled'; }
-    const { client, invoice, order, contacts } = check;
-    const values = buildActionMessageValues({ client, invoice, order, action: run.action, now });
+    const { client, invoice, order, transaction, contacts } = check;
+    const values = buildActionMessageValues({ client, invoice, order, transaction, action: run.action, now });
     const { render } = require('./emailMarkup');
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);

@@ -520,6 +520,7 @@ const rejectTransaction = async (req, res) => {
 
     if (await projectForTransaction(transaction)) {
       const result = await rejectProjectPayment(transactionId, req.userId, rejectionReason);
+      await require('../../helpers/actionEvents').planPaymentRejected(result.order, rejectionReason, { amount: transaction.amount }).catch(err => console.error('[action plan.payment_rejected]', err.message));
       const updated = await transactionModel.findById(result.transaction._id)
         .populate('userId', 'name email walletBalance').populate('productId', 'serviceName')
         .populate('verifiedBy', 'name email').populate('rejectedBy', 'name email');
@@ -548,7 +549,11 @@ const rejectTransaction = async (req, res) => {
 
     const order = await rejectLinkedOrderPayment(transaction, rejectionReason);
     // A plan's UPI payment was rejected: the client is told why (plan.md 4.1; Off until turned On).
-    if (order?.isServicePlan) await require('../../helpers/servicePlanNotifications').preparePaymentRejected(order._id, transaction, rejectionReason);
+    if (order?.isServicePlan) {
+      await require('../../helpers/servicePlanNotifications').preparePaymentRejected(order._id, transaction, rejectionReason);
+    } else {
+      await require('../../helpers/actionEvents').planPaymentRejected(order, rejectionReason, { transaction, amount: transaction.amount }).catch(err => console.error('[action plan.payment_rejected]', err.message));
+    }
 
     const updatedTransaction = await transactionModel
       .findById(transaction._id)

@@ -970,15 +970,27 @@ const planUploadUpdated = (order, requestId, status) => {
   });
 };
 
-const planPaymentRejected = (order, reason = '') => {
-  if (!order?._id) return Promise.resolve(false);
+const planPaymentRejected = (order, reason = '', extra = {}) => {
+  const tx = extra?.transaction || null;
+  const entityId = order?._id || tx?._id;
+  if (!entityId) return Promise.resolve(false);
+  const clientId = order?.userId?._id || order?.userId || tx?.userId?._id || tx?.userId || null;
+  const rawAmount = extra?.amount ?? tx?.amount ?? null;
+  const amount = rawAmount !== null && rawAmount !== undefined && Number.isFinite(Number(rawAmount)) ? Number(rawAmount) : null;
+  const cleanReason = String(reason || '').trim();
+  const isWalletRecharge = !order?._id && Boolean(tx?._id);
   return emitAction('plan.payment_rejected', {
-    key: `plan.payment_rejected:${id(order._id)}:${Date.now()}`,
-    entityId: order._id,
-    clientId: order.userId?._id || order.userId || null,
-    orderId: order._id,
-    matchKeys: [`order:${id(order._id)}`],
-    details: { reason },
+    key: `plan.payment_rejected:${id(entityId)}:${Date.now()}`,
+    entityId,
+    clientId,
+    orderId: order?._id || null,
+    matchKeys: [order?._id ? `order:${id(order._id)}` : `transaction:${id(entityId)}`],
+    details: {
+      originSurface: 'Admin',
+      reason: cleanReason,
+      ...(amount !== null ? { amount } : {}),
+      ...(isWalletRecharge ? { isWalletRecharge: true } : {}),
+    },
   });
 };
 

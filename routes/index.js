@@ -332,6 +332,7 @@ router.post("/wallet/verify-payment", authToken, verifyPaymentController)
 router.post("/wallet/pay-instant", authToken, walletPayInstant)
 router.post("/wallet/approve-transaction", authToken, approveTransaction)
 router.post("/wallet/reject-transaction", authToken, rejectTransaction)
+router.use("/admin/payment-rejection-reasons", require("./paymentRejectionReasons"))
 
 // product
 router.post("/upload-product", authToken, UploadProductController )

@@ -86,6 +86,7 @@ const approveProjectOrder = async (req, res) => {
         });
       }
       const rejectedOrder = await rejectAdminProject({ orderId: order._id, actorId: req.userId, reason });
+      await require('../../helpers/actionEvents').planPaymentRejected(rejectedOrder, reason).catch(err => console.error('[action plan.payment_rejected]', err.message));
       return res.status(200).json({
         message: "Project rejected",
         success: true,
