@@ -5,7 +5,8 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const { decide } = require('../helpers/emailController');
 const fs = require('node:fs');
 const path = require('node:path');
-const { enqueueWhatsApp, enqueueWhatsAppForEmail, normalizePhone, savedPhoneFor, messageText } = require('../helpers/whatsappQueue');
+const { enqueueWhatsApp, enqueueWhatsAppForEmail, normalizePhone, normalizeStoredPhone, savedPhoneFor, messageText } = require('../helpers/whatsappQueue');
+const { availability } = require('../helpers/reviewDelivery');
 const { EmailDraft, EmailHistory } = require('../models/emailControlModel');
 const { Queue } = require('../whatsapp/src/models.js');
 const userModel = require('../models/userModel');
@@ -54,7 +55,41 @@ test('phone numbers in every saved style become country code + number', () => {
     assert.equal(normalizePhone(raw), '919876543210', raw);
   }
   assert.equal(normalizePhone('+1 415 555 0123'), '14155550123');
+  assert.equal(normalizePhone('+12503096759'), '12503096759');
+  assert.equal(normalizePhone('12503096759'), '12503096759');
+  assert.equal(normalizePhone('+44 7911 123456'), '447911123456');
+  assert.equal(normalizePhone('447911123456'), '447911123456');
+  assert.equal(normalizePhone('+61 412 345 678'), '61412345678');
+  assert.equal(normalizePhone('61412345678'), '61412345678');
+  assert.equal(normalizePhone('+971 50 123 4567'), '971501234567');
+  assert.equal(normalizePhone('+65 9123 4567'), '6591234567');
+  // Stored/already-normalized international numbers stay intact across double passes (including 10-digit Singapore).
+  assert.equal(normalizeStoredPhone('12503096759'), '12503096759');
+  assert.equal(normalizeStoredPhone('6591234567'), '6591234567');
+  assert.equal(normalizeStoredPhone('919876543210'), '919876543210');
   for (const raw of ['', null, '12345', '5876543210', 'call me', '98765432101', '+91 5876543210']) assert.equal(normalizePhone(raw), null, String(raw));
+});
+
+test('international numbers (Canada +1, Singapore +65) pass availability and queue without double-normalization rejection', async () => {
+  for (const [email, rawPhone, expected] of [
+    ['canada@example.test', '+1 250 309 6759', '12503096759'],
+    ['sg@example.test', '+65 9123 4567', '6591234567'],
+  ]) {
+    await userModel.create({ name: 'Intl Client', email, phone: rawPhone, roles: ['customer'] });
+    const draft = await EmailDraft.create({
+      event: 'reminder.automated', application: 'portal', actor: new mongoose.Types.ObjectId(), source: 'POST /test',
+      to: [email], whatsappTo: normalizePhone(rawPhone), subject: 'Payment Reminder', text: 'Hi, please pay.', plain: 'Hi, please pay.', html: '<p>Hi</p>',
+      status: 'pending', expiresAt: new Date(Date.now() + 3600_000),
+    });
+    const avail = await availability(draft.toObject());
+    const waChoice = avail.choices.find(c => c.id === 'whatsapp');
+    assert.equal(waChoice.enabled, true, `${email}: ${waChoice.reason}`);
+    assert.equal(avail.recipients[0].phone, expected);
+    await enqueueWhatsAppForEmail(draft.toObject(), { recipients: avail.recipients });
+    const row = await Queue.findOne({ emailDraftId: draft._id }).lean();
+    assert.equal(row.status, 'pending');
+    assert.equal(row.to, expected);
+  }
 });
 
 test('the phone comes from the user account (any letter case), else from the newest lead', async () => {

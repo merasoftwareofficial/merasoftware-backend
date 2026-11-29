@@ -11,15 +11,35 @@ const BAD_PHONE = 'The saved phone number is not a valid mobile number.';
 const ANY_CASE = { locale: 'en', strength: 2 }; // emails are unique but not always stored lower-case
 const MAX_TEXT = 60_000;
 
-/** '98765 43210', '098765-43210', '+91 98765 43210', '919876543210' → '919876543210'; anything else → null. */
+/**
+ * Worldwide phone normalization (SSOT):
+ * - Explicit country code (+ or 00): uses that country code (+91 still validates 10-digit Indian mobile).
+ * - No country code (10 digits [6-9] or leading 0 + 10 digits): defaults to India (91...).
+ * - Bare international with country code (no +): accepts 12–15 digits (non-91) and valid 11-digit country codes
+ *   (e.g. Canada/US 1[2-9]..., Australia 61..., Malaysia 60..., NZ 64..., Russia 7..., Europe/Americas 2–5...),
+ *   while rejecting Indian 11-digit typos such as 98765432101.
+ */
 function normalizePhone(raw) {
   const digits = String(raw || '').replace(/[\s\-().]/g, '');
   if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`;
   if (/^0[6-9]\d{9}$/.test(digits)) return `91${digits.slice(1)}`;
   if (/^(\+|00)?91[6-9]\d{9}$/.test(digits)) return digits.replace(/^(\+|00)/, '');
-  // Other countries need their +code; a +91 number that failed the Indian check above stays invalid.
-  if (/^(\+|00)(?!91)[1-9]\d{9,14}$/.test(digits)) return digits.replace(/^(\+|00)/, '');
+  // Explicit international country code (+ or 00): any valid E.164 length (8–15 digits); invalid +91 stays null.
+  if (/^(\+|00)(?!91)[1-9]\d{7,14}$/.test(digits)) return digits.replace(/^(\+|00)/, '');
+  // Bare international with country code (no +): 12–15 digits (non-91) or valid 11-digit international codes.
+  if (/^(?!91)[1-9]\d{11,14}$/.test(digits)) return digits;
+  if (/^(?:1[2-9]|[2-5]\d|6[014]|7\d|8[1246]|9[024])\d{9}$/.test(digits)) return digits;
   return null;
+}
+
+/**
+ * Validates an already-normalized E.164 digit string (such as draft.whatsappTo or recipient.phone)
+ * without re-applying the default-India 10-digit rule (so 10-digit international numbers like Singapore 65... stay intact).
+ */
+function normalizeStoredPhone(raw) {
+  const digits = String(raw || '').replace(/[\s\-().]/g, '');
+  if (/^[1-9]\d{7,14}$/.test(digits)) return normalizePhone(`+${digits}`);
+  return normalizePhone(raw);
 }
 
 /** The phone saved with this email: the user account first (active before deleted), then the newest lead. */
@@ -95,11 +115,13 @@ async function enqueueWhatsAppForEmail(draft, { recipients, strict = false } = {
   for (const target of targets) {
     const { email } = target;
     try {
-      const saved = recipients ? target.phone : target.alt ? target.phone : target.saved;
+      const alreadyNormalized = Boolean(recipients || target.alt);
+      const saved = alreadyNormalized ? target.phone : target.saved;
       // A retry may meet a changed saved number: this recipient's main (or alternate) copy is queued once.
       const sameCopy = { emailDraftId: draft._id, email: email ? String(email).trim().toLowerCase() : null, alt: target.alt ? true : { $ne: true } };
       if (await Queue.exists(sameCopy)) continue;
-      await enqueueWhatsApp({ to: normalizePhone(saved), skipReason: saved ? BAD_PHONE : NO_PHONE,
+      const to = alreadyNormalized ? normalizeStoredPhone(saved) : normalizePhone(saved);
+      await enqueueWhatsApp({ to, skipReason: saved ? BAD_PHONE : NO_PHONE,
         emailDraftId: draft._id, email, event: draft.event, application: draft.application, text,
         source, ...(draft.reminderRunId ? { reminderRunId: draft.reminderRunId } : {}), ...(draft.offerReminderContext ? { offerReminderContext: draft.offerReminderContext } : {}), ...(target.alt ? { alt: true } : {}) });
     } catch (error) {
@@ -126,4 +148,4 @@ async function queueSource(item) {
   }
   return item.event && !item.event.startsWith('lead.') ? 'automated' : 'unknown';
 }
-module.exports = { enqueueWhatsApp, enqueueWhatsAppForEmail, normalizePhone, savedPhoneFor, teamPhoneRows, messageText, queueSource };
+module.exports = { enqueueWhatsApp, enqueueWhatsAppForEmail, normalizePhone, normalizeStoredPhone, savedPhoneFor, teamPhoneRows, messageText, queueSource };

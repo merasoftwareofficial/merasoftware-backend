@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { EmailDraft, EmailPolicy, EmailHistory } = require('../models/emailControlModel');
-const { normalizePhone, savedPhoneFor, teamPhoneRows, enqueueWhatsAppForEmail } = require('./whatsappQueue');
+const { normalizePhone, normalizeStoredPhone, savedPhoneFor, teamPhoneRows, enqueueWhatsAppForEmail } = require('./whatsappQueue');
 const { channelFor, isAdminRecipientEvent } = require('./emailCatalog');
 const fail = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
 
@@ -27,8 +27,13 @@ async function availability(draft) {
     return choicesFor(draft, { email, whatsapp: rows.some(row => row.phone), recipients: rows });
   }
   const recipients = emails.length
-    ? await Promise.all(emails.map(async address => ({ email: address, phone: normalizePhone(emails.length === 1 && draft.whatsappTo ? draft.whatsappTo : await savedPhoneFor(address)) })))
-    : [{ phone: normalizePhone(draft.whatsappTo) }];
+    ? await Promise.all(emails.map(async address => ({
+      email: address,
+      phone: emails.length === 1 && draft.whatsappTo
+        ? normalizeStoredPhone(draft.whatsappTo)
+        : normalizePhone(await savedPhoneFor(address)),
+    })))
+    : [{ phone: normalizeStoredPhone(draft.whatsappTo) }];
   // Each recipient's alternate number too, as its own row (helpers/contactNumbers.js); never for security messages.
   const all = recipients.every(row => row.phone) ? await require('./contactNumbers').withAltNumbers(draft, recipients) : recipients;
   return choicesFor(draft, { email, whatsapp: recipients.length > 0 && recipients.every(row => row.phone), recipients: all });

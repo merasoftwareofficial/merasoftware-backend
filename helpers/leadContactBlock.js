@@ -120,7 +120,8 @@ async function assertDraftMayGo(draftId) {
   }
   const lead = draft.leadId ? await Lead.findById(draft.leadId).select('phone status requestedByUserId').lean() : null;
   if (!lead && !draft.whatsappTo) return;
-  await assertMayContact({ status: lead?.status, requestedByUserId: lead?.requestedByUserId, phone: draft.whatsappTo || lead?.phone });
+  const draftPhone = draft.whatsappTo ? require('./whatsappQueue').normalizeStoredPhone(draft.whatsappTo) : '';
+  await assertMayContact({ status: lead?.status, requestedByUserId: lead?.requestedByUserId, phone: lead?.phone || (draftPhone ? `+${draftPhone}` : '') });
 }
 
 module.exports = { MESSAGES, LABELS, contactBlocks, reasonFor, numberBlock, blockForLead, assertMayContact, assertDraftMayGo };
