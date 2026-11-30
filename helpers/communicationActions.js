@@ -182,7 +182,6 @@ const TRIGGER_BY_ACTION_ID = {
   A96: 'catalogue.plan_updated',
   A97: 'catalogue.plan_updated',
   A98: 'catalogue.plan_updated',
-  A29: 'plan.started',
   A51: 'plan.started',
   A105: 'plan.started',
   A52: 'plan.work_updated',
@@ -417,6 +416,7 @@ const EXTRA_ORIGINS_BY_TRIGGER = {
     { id: 'CRON-RENEW', title: 'Monthly plan renewal invoice generated', surface: 'System', method: 'CRON', endpoint: 'servicePlanRenewalCron' },
   ],
   'plan.started': [
+    { id: 'A29', title: 'Admin creates a project/package', surface: 'Admin', method: 'POST', endpoint: '/api/admin/clients/:customerId/create-project' },
     { id: 'A105', title: 'Customer buys a service plan', surface: 'Client', method: 'POST', endpoint: '/api/customer/service-plan-order' },
     { id: 'B41', title: 'Buy a package (one-time / monthly activation)', surface: 'Client', method: 'POST', endpoint: '/api/package-starts/purchase' },
   ],

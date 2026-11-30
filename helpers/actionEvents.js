@@ -1049,7 +1049,7 @@ const projectStepUpdated = (order, nodeOrId) => {
   });
 };
 
-const packagePurchased = order => {
+const packagePurchased = (order, { session = null } = {}) => {
   if (!order?._id) return Promise.resolve(false);
   return emitAction('package.purchased', {
     key: `package.purchased:${id(order._id)}`,
@@ -1057,8 +1057,8 @@ const packagePurchased = order => {
     clientId: order.userId?._id || order.userId || null,
     orderId: order._id,
     matchKeys: [`order:${id(order._id)}`],
-    occurredAt: order.serviceCurrentCycleStartDate || order.createdAt || new Date(),
-  });
+    occurredAt: new Date(),
+  }, { session });
 };
 
 const reservationExtended = row => {

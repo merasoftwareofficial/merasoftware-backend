@@ -63,11 +63,15 @@ async function applyReceived(order, invoice, installment, transaction, session, 
     const next = order.installments.find(row => !row.paid);
     if (next) order.currentInstallment = next.installmentNumber;
   }
+  const wasPendingApproval = order.orderVisibility === 'pending-approval';
   if (result.invoice.status === 'paid' && markOrderApproved(order, { actorId: transaction.verifiedBy || order.userId, actorType })) order.rejectionReason = null;
   // The same order write conflicts with uploads and future price revisions.
   order.uploadRevision = Number(order.uploadRevision || 0) + 1;
   await order.save({ session });
   await syncProjectFinalInvoice(order, { session });
+  if (wasPendingApproval && order.orderVisibility === 'approved' && order.projectSnapshot?.salesAgreement?.package?.id) {
+    await require('./actionEvents').packagePurchased(order, { session });
+  }
   return { invoice: result.invoice, order };
 }
 

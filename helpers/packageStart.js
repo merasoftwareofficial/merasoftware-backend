@@ -213,6 +213,9 @@ async function closeOnProject({ order, session }) {
   ).lean();
   if (closed) {
     await require('./actionEvents').projectCreated(order, { packageStartId: closed._id, session });
+    if (!order.isServicePlan && order.orderVisibility === 'approved') {
+      await require('./actionEvents').packagePurchased(order, { session });
+    }
   }
   return closed;
 }

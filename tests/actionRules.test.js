@@ -1836,3 +1836,71 @@ test('Instant Send only if (unpaid skips pending UPI) and multi-condition AND lo
   assert.ok(sent.some(s => s.mail.subject === 'Milestone' && s.mail.values?.package === 'High Progress'));
   assert.ok(!sent.some(s => s.mail.subject === 'Milestone' && s.mail.values?.package === 'Low Progress'));
 });
+
+test('One-time package UPI approval and packageStart.closeOnProject fire Plan / Package Started (scope: onetime)', async () => {
+  delete process.env.ACTION_RULES_LEGACY_ENABLED;
+  const Order = require('../models/orderProductModel');
+  const Transaction = require('../models/transactionModel');
+  const StartRequest = require('../models/packageStartRequestModel');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const { approveProjectPayment } = require('../helpers/projectPaymentSettlement');
+  const { closeOnProject } = require('../helpers/packageStart');
+
+  await createTrail({
+    triggers: ['plan.started'],
+    scope: 'onetime',
+    instant: {
+      audience: 'client',
+      client: { channel: 'email', subject: 'Package Started', text: 'Started {{package}}' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  // 1. One-time package bought with UPI (pending-approval, created 2 days ago) -> approved today -> Plan / Package Started fires
+  const twoDaysAgo = new Date(Date.now() - 2 * DAY);
+  const upiPkgOrder = await Order.create({
+    userId: customer._id, price: 2499, isWebsiteProject: true, orderVisibility: 'pending-approval',
+    createdAt: twoDaysAgo,
+    projectSnapshot: {
+      displayName: 'Google Business Pack',
+      salesAgreement: { package: { id: 'google-profile-pro', name: 'Google Business Pack' } },
+    },
+    orderItems: [{ name: 'Google Business Pack', qty: 1, price: 2499 }],
+  });
+  const due = new Date(Date.now() + 5 * DAY);
+  const inv = await invoice({ orderId: upiPkgOrder._id, amount: 2499, dueDate: due });
+  const tx = await Transaction.create({
+    userId: customer._id, orderId: upiPkgOrder._id, invoiceId: inv._id, amount: 2499,
+    transactionId: `TXN-PKG-APPROVE-${Date.now()}`,
+    type: 'payment', description: 'UPI package purchase',
+    paymentMethod: 'upi', status: 'pending', paymentStatus: 'pending-approval',
+    verifiedBy: admin._id,
+  });
+
+  await approveProjectPayment(tx.transactionId, admin._id);
+  await worker.processActionRules(new Date(Date.now() + 60000));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].mail.values.package, 'Google Business Pack');
+
+  // 2. packageStart.closeOnProject on approved one-time package -> Plan / Package Started fires
+  const startPkgOrder = await Order.create({
+    userId: customer._id, price: 1999, isWebsiteProject: true, orderVisibility: 'approved',
+    projectSnapshot: {
+      displayName: 'Starter Pack',
+      salesAgreement: { package: { id: 'starter-pack', name: 'Starter Pack' } },
+    },
+    orderItems: [{ name: 'Starter Pack', qty: 1, price: 1999 }],
+  });
+  await StartRequest.create({
+    userId: customer._id,
+    packageId: 'starter-pack',
+    packageName: 'Starter Pack',
+    requestedAt: new Date(),
+    packageSnapshot: { id: 'starter-pack', name: 'Starter Pack' },
+  });
+  await closeOnProject({ order: startPkgOrder });
+  await worker.processActionRules(new Date(Date.now() + 120000));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].mail.values.package, 'Starter Pack');
+});
