@@ -1694,3 +1694,58 @@ test('Stage 2+ supports multiple reminders[] and order-independent previous_time
   const stage2RemRules = await Rule.find({ trailId: trail._id, stageId: 2, kind: 'reminder' }).lean();
   assert.equal(stage2RemRules.length, 2);
 });
+
+test('invoice.resent and invoice.manual_reminder support package scope filtering', async () => {
+  delete process.env.ACTION_RULES_LEGACY_ENABLED;
+  const Order = require('../models/orderProductModel');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const { invoiceResent, invoiceManualReminder, ACTIONS } = require('../helpers/actionEvents');
+
+  assert.equal(ACTIONS['invoice.resent'].supportsScope, true);
+  assert.equal(ACTIONS['invoice.manual_reminder'].supportsScope, true);
+
+  const proOrder = await Order.create({
+    userId: customer._id, isServicePlan: true, price: 999,
+    salesPackage: { packageSlug: 'pro-plan', packageName: 'Pro Plan' },
+    orderItems: [{ name: 'Pro Plan', qty: 1, price: 999 }],
+  });
+  const proOrder2 = await Order.create({
+    userId: customer._id, isServicePlan: true, price: 999,
+    salesPackage: { packageSlug: 'pro-plan', packageName: 'Pro Plan' },
+    orderItems: [{ name: 'Pro Plan', qty: 1, price: 999 }],
+  });
+  const basicOrder = await Order.create({
+    userId: customer._id, isServicePlan: true, price: 499,
+    salesPackage: { packageSlug: 'basic-plan', packageName: 'Basic Plan' },
+    orderItems: [{ name: 'Basic Plan', qty: 1, price: 499 }],
+  });
+
+  await createTrail({
+    triggers: ['invoice.resent', 'invoice.manual_reminder'],
+    scope: 'include',
+    selectedPackages: ['pro-plan'],
+    instant: {
+      audience: 'client',
+      client: { channel: 'email', subject: 'Pro invoice', text: 'Pro only {{package}}' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  const due = new Date(Date.now() + 7 * DAY);
+  const proBill = await invoice({ orderId: proOrder._id, dueDate: due });
+  const proBill2 = await invoice({ orderId: proOrder2._id, dueDate: due });
+  const basicBill = await invoice({ orderId: basicOrder._id, dueDate: due });
+
+  await invoiceResent(proBill);
+  await invoiceResent(basicBill);
+  await invoiceManualReminder(basicBill);
+  await worker.processActionRules(new Date(Date.now() + 60000));
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].mail.values.package, 'Pro Plan');
+
+  await invoiceManualReminder(proBill2);
+  await worker.processActionRules(new Date(Date.now() + 120000));
+  assert.equal(sent.length, 2);
+});
