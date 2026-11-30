@@ -133,16 +133,22 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate };
 }
 
+function ruleConditionsOf(rule) {
+  if (Array.isArray(rule?.conditions) && rule.conditions.length) return rule.conditions;
+  return [rule?.condition || 'anytime'];
+}
+
 function ruleMatchesContext(rule, ctx) {
   if (Array.isArray(rule.originFilter) && rule.originFilter.length) {
     const effectiveOrigin = ctx.originSurface || 'System';
     if (!rule.originFilter.includes(effectiveOrigin)) return false;
   }
-  if (rule.condition === 'unpaid' && (ctx.isPaid || ctx.isPendingApproval)) return false;
-  if (rule.condition === 'pending_approval' && !ctx.isPendingApproval) return false;
-  if (rule.condition === 'paid' && !ctx.isPaid) return false;
-  if (rule.condition === 'installment_due' && (!ctx.isInstallmentDue || ctx.isPendingApproval)) return false;
-  if (rule.condition === 'upload_pending' && ctx.hasUploaded) return false;
+  const conds = ruleConditionsOf(rule);
+  if (conds.includes('unpaid') && (ctx.isPaid || ctx.isPendingApproval)) return false;
+  if (conds.includes('pending_approval') && !ctx.isPendingApproval) return false;
+  if (conds.includes('paid') && !ctx.isPaid) return false;
+  if (conds.includes('installment_due') && (!ctx.isInstallmentDue || ctx.isPendingApproval)) return false;
+  if (conds.includes('upload_pending') && ctx.hasUploaded) return false;
   if (Number(rule.minProgress || 0) > 0 && Number(ctx.progress || 0) < Number(rule.minProgress)) return false;
   if (rule.maxProgress !== null && rule.maxProgress !== undefined && Number(ctx.progress || 0) > Number(rule.maxProgress)) return false;
   if (rule.minRemainingLimit !== null && rule.minRemainingLimit !== undefined) {
@@ -416,8 +422,8 @@ async function handleEvent(event) {
     activatedAt: { $lte: event.occurredAt },
   }).lean();
   if (!rules.length) return;
-  const needsPendingCheck = rules.some(r => ['unpaid', 'pending_approval', 'installment_due'].includes(r.condition));
-  const needsUploadCheck = rules.some(r => r.condition === 'upload_pending');
+  const needsPendingCheck = rules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
+  const needsUploadCheck = rules.some(r => ruleConditionsOf(r).includes('upload_pending'));
   const ctx = await resolveEventContext(event, { needsPendingCheck, needsUploadCheck });
   const syncReviewed = Array.isArray(event.details?.syncReviewedTemplates) ? event.details.syncReviewedTemplates : [];
   const syncReviewedTrails = Array.isArray(event.details?.syncReviewedTrails) ? event.details.syncReviewedTrails : [];
@@ -466,7 +472,7 @@ async function processEvents(limit = 200) {
 // stop action came through a path that records no event.
 async function stillValid(run) {
   const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
-    .select('_id trailId kind startMode stageId nextStageId condition minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
+    .select('_id trailId kind startMode stageId nextStageId condition conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
   let client = null;
   let lead = run.leadId ? await Lead.findById(run.leadId).select('name email phone status convertedToUserId deletedAt').lean() : null;
@@ -489,7 +495,8 @@ async function stillValid(run) {
   } else {
     return { ok: false, reason: 'Customer or lead is unavailable.' };
   }
-  const waitsForPayment = (run.stopOn || []).includes('payment.received') || rule.condition === 'unpaid' || rule.condition === 'installment_due';
+  const conds = ruleConditionsOf(rule);
+  const waitsForPayment = (run.stopOn || []).includes('payment.received') || conds.includes('unpaid') || conds.includes('installment_due');
   const entityType = ACTIONS[run.action]?.entityType || 'none';
   let invoice = null, order = null;
   if (entityType === 'none') {
@@ -552,7 +559,7 @@ async function stillValid(run) {
       }
     }
     if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled') return { ok: false, reason: 'Project or plan is unavailable.' };
-    if (rule.condition === 'installment_due') {
+    if (conds.includes('installment_due')) {
       const dueInst = require('./projectDuePayment').dueInstallment(order);
       if (!dueInst) return { ok: false, reason: 'Installment is already paid or not due.' };
     } else if (waitsForPayment && await orderFullyPaid(order._id)) {
@@ -560,16 +567,16 @@ async function stillValid(run) {
     }
     invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
   }
-  if (rule.condition === 'paid' && order && !(await orderFullyPaid(order._id))) {
+  if (conds.includes('paid') && order && !(await orderFullyPaid(order._id))) {
     return { ok: false, reason: 'Payment is not yet completed.' };
   }
-  if (rule.condition === 'unpaid' && order && await orderHasPendingApproval(order)) {
+  if (conds.includes('unpaid') && order && await orderHasPendingApproval(order)) {
     return { ok: false, reason: 'Payment already submitted by client (pending admin approval).' };
   }
-  if (rule.condition === 'pending_approval' && (!order || !(await orderHasPendingApproval(order)))) {
+  if (conds.includes('pending_approval') && (!order || !(await orderHasPendingApproval(order)))) {
     return { ok: false, reason: 'No client-submitted payment is waiting for admin approval.' };
   }
-  if (rule.condition === 'upload_pending' && order && await orderHasUpload(order)) {
+  if (conds.includes('upload_pending') && order && await orderHasUpload(order)) {
     return { ok: false, reason: 'Customer already uploaded data.' };
   }
   if (Number(rule.minProgress || 0) > 0 && order && Number(order.projectProgress || 0) < Number(rule.minProgress)) {
@@ -1117,8 +1124,8 @@ async function planProjectedMonthlyRuns() {
     serviceAutoRenewalStoppedAt: null,
   }).select('userId productId isServicePlan salesPackage servicePlanSnapshot orderItems servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt createdAt currentMonthUpdatesRemaining demoMode projectProgress installments expectedCompletionDate').lean();
   if (!orders.length) return 0;
-  const needsUploadCheck = rules.some(rule => rule.condition === 'upload_pending');
-  const needsPendingCheck = rules.some(rule => ['unpaid', 'pending_approval', 'installment_due'].includes(rule.condition));
+  const needsUploadCheck = rules.some(rule => ruleConditionsOf(rule).includes('upload_pending'));
+  const needsPendingCheck = rules.some(rule => ruleConditionsOf(rule).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
   const ruleIds = rules.map(rule => rule._id);
   let planned = 0;
   for (const order of orders) {
@@ -1271,4 +1278,4 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
   return { dryRun, count, enrolled, samples };
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };

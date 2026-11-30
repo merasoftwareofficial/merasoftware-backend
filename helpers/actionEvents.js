@@ -228,7 +228,7 @@ const ACTIONS = {
   'plan.started': {
     label: 'Plan / Package Started',
     folder: 'Plans & Packages',
-    when: 'When any monthly plan, custom monthly plan, or approved package starts (by client, admin, or after project completion).',
+    when: 'Runs when a plan or package is paid, approved, or started by admin (skips pending UPI).',
     entityType: 'order',
     trigger: true,
     canStop: true,

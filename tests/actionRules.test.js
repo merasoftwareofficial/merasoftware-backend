@@ -1749,3 +1749,90 @@ test('invoice.resent and invoice.manual_reminder support package scope filtering
   await worker.processActionRules(new Date(Date.now() + 120000));
   assert.equal(sent.length, 2);
 });
+
+test('Instant Send only if (unpaid skips pending UPI) and multi-condition AND logic on Instant & Reminder', async () => {
+  delete process.env.ACTION_RULES_LEGACY_ENABLED;
+  const Order = require('../models/orderProductModel');
+  const Transaction = require('../models/transactionModel');
+  const { createTrail } = require('../helpers/communicationTrails');
+
+  // 1. Instant template on invoice.created with condition ['unpaid'] skips UPI-submitted order, sends to pure unpaid order
+  await createTrail({
+    triggers: ['invoice.created'],
+    scope: 'all',
+    instant: {
+      audience: 'client',
+      conditions: ['unpaid'],
+      client: { channel: 'email', subject: 'Pay due', text: 'Please clear due {{package}}' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  const due = new Date(Date.now() + 5 * DAY);
+  const upiOrder = await Order.create({
+    userId: customer._id, price: 999, isWebsiteProject: true,
+    projectSnapshot: { displayName: 'UPI Order Pack' },
+    orderItems: [{ name: 'UPI Order Pack', qty: 1, price: 999 }],
+  });
+  await Transaction.create({
+    userId: customer._id, orderId: upiOrder._id, amount: 999,
+    transactionId: `TXN-UPI-${Date.now()}`,
+    type: 'payment',
+    description: 'UPI payment submitted',
+    paymentMethod: 'upi', status: 'pending', paymentStatus: 'pending-approval',
+  });
+  const pureUnpaidOrder = await Order.create({
+    userId: customer._id, price: 999, isWebsiteProject: true,
+    projectSnapshot: { displayName: 'Pure Unpaid Pack' },
+    orderItems: [{ name: 'Pure Unpaid Pack', qty: 1, price: 999 }],
+  });
+
+  await invoice({ orderId: upiOrder._id, dueDate: due });
+  await invoice({ orderId: pureUnpaidOrder._id, dueDate: due });
+  await worker.processActionRules(new Date(Date.now() + 60000));
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].mail.values.package, 'Pure Unpaid Pack');
+
+  // 2. Multi-condition AND: ['unpaid', 'progress_min'] with progress_min=50 on Reminder
+  const { projectCreated } = require('../helpers/actionEvents');
+  await createTrail({
+    triggers: ['project.created'],
+    scope: 'all',
+    instant: { audience: 'off', client: { channel: 'whatsapp', subject: '', text: '' }, admin: { channel: 'whatsapp', subject: '', text: '' } },
+    reminders: [{
+      id: 1,
+      startTrigger: '__main__',
+      audience: 'client',
+      clientMode: 'separate',
+      adminMode: 'separate',
+      clientSteps: [{ amount: 0, unit: 'days', pos: 'after', channel: 'email', subject: 'Milestone', text: 'Unpaid & >=50% {{package}}' }],
+      adminSteps: [],
+      repeatMode: 'off',
+      countDaysFrom: 'trigger_date',
+      conditions: ['unpaid', 'progress_min'],
+      conditionValues: { progress_min: 50 },
+      stopOn: ['payment.received'],
+    }],
+  }, admin._id);
+
+  const lowProgOrder = await Order.create({
+    userId: customer._id, price: 1500, isWebsiteProject: true, projectProgress: 20,
+    projectSnapshot: { displayName: 'Low Progress' },
+    orderItems: [{ name: 'Low Progress', qty: 1, price: 1500 }],
+  });
+  const highProgOrder = await Order.create({
+    userId: customer._id, price: 1500, isWebsiteProject: true, projectProgress: 60,
+    projectSnapshot: { displayName: 'High Progress' },
+    orderItems: [{ name: 'High Progress', qty: 1, price: 1500 }],
+  });
+  await invoice({ orderId: lowProgOrder._id, dueDate: due });
+  await invoice({ orderId: highProgOrder._id, dueDate: due });
+  await projectCreated(lowProgOrder);
+  await projectCreated(highProgOrder);
+  await worker.processActionRules(new Date(Date.now() + 60000));
+
+  assert.ok(sent.some(s => s.mail.subject === 'Milestone' && s.mail.values?.package === 'High Progress'));
+  assert.ok(!sent.some(s => s.mail.subject === 'Milestone' && s.mail.values?.package === 'Low Progress'));
+});

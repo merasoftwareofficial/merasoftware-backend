@@ -63,8 +63,16 @@ function cleanRule(raw = {}) {
       ...(isNonMessage ? ['not_stopped'] : []),
     ]),
   ];
-  const condition = raw.condition || 'anytime';
+  const rawCondList = Array.isArray(raw.conditions) && raw.conditions.length
+    ? [...new Set(raw.conditions.map(c => String(c || '').trim()).filter(Boolean))]
+    : [];
+  const specificConds = rawCondList.filter(c => c !== 'anytime');
+  const condition = raw.condition || specificConds[0] || 'anytime';
   if (!CONDITIONS.includes(condition) || !allowedConditions.includes(condition)) fail('Choose a valid condition for this action.');
+  const conditions = specificConds.length ? specificConds : [condition];
+  for (const c of conditions) {
+    if (!CONDITIONS.includes(c) || !allowedConditions.includes(c)) fail('Choose valid conditions for this action.');
+  }
   const minProgress = raw.minProgress !== undefined && raw.minProgress !== null && raw.minProgress !== ''
     ? Number(raw.minProgress)
     : 0;
@@ -183,6 +191,7 @@ function cleanRule(raw = {}) {
     originFilter,
     audience,
     condition,
+    conditions,
     minProgress,
     maxProgress,
     minRemainingLimit,

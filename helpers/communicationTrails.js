@@ -100,6 +100,34 @@ function defaultTemplateOf(msg) {
   };
 }
 
+function normalizeConditionFields(src = {}) {
+  const condStr = typeof src.condition === 'string' && src.condition.trim() ? src.condition.trim() : 'any';
+  const rawVal = Number(src.conditionValue);
+  const condVal = Number.isFinite(rawVal) ? Math.max(0, rawVal) : 50;
+  const arr = Array.isArray(src.conditions)
+    ? src.conditions.map(c => String(c || '').trim()).filter(Boolean)
+    : [];
+  const base = arr.length ? arr : [condStr];
+  const specific = [...new Set(base.filter(c => c !== 'any' && c !== 'anytime'))];
+  const conditions = specific.length ? specific : ['any'];
+  const conditionValues = {};
+  if (src.conditionValues && typeof src.conditionValues === 'object') {
+    for (const [k, v] of Object.entries(src.conditionValues)) {
+      const n = Number(v);
+      if (Number.isFinite(n)) conditionValues[k] = Math.max(0, n);
+    }
+  }
+  if (condStr && condStr !== 'any' && conditionValues[condStr] === undefined) {
+    conditionValues[condStr] = condVal;
+  }
+  return {
+    condition: conditions[0] || 'any',
+    conditionValue: conditionValues[conditions[0]] ?? condVal,
+    conditions,
+    conditionValues,
+  };
+}
+
 function normalizeInstantBlock(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const audience = ['off', 'client', 'admin', 'both'].includes(src.audience) ? src.audience : 'off';
@@ -107,6 +135,7 @@ function normalizeInstantBlock(raw = {}) {
     audience,
     client: normalizeMessageBlock(src.client),
     admin: normalizeMessageBlock(src.admin),
+    ...normalizeConditionFields(src),
   };
 }
 
@@ -182,8 +211,7 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
     repeatEveryDays: Number.isFinite(repeatEveryDays) ? Math.max(1, repeatEveryDays) : 2,
     repeatPerDay: Number.isFinite(repeatPerDay) ? Math.min(4, Math.max(1, repeatPerDay)) : 1,
     countDaysFrom,
-    condition: typeof r.condition === 'string' && r.condition.trim() ? r.condition.trim() : 'any',
-    conditionValue: Number.isFinite(conditionValue) ? Math.max(0, conditionValue) : 50,
+    ...normalizeConditionFields(r),
     stopOn: [...new Set((Array.isArray(r.stopOn) ? r.stopOn : []).map(k => String(k || '').trim()).filter(Boolean))],
     onTimeout: normalizeTimeoutBlock(r.onTimeout, timeoutFallback),
     stopChains: {},
@@ -220,15 +248,37 @@ function mapStep(step = {}, baseDate = 'due_date') {
   };
 }
 
-function mapCondition(condition, value) {
-  if (condition === 'progress_min') return { condition: 'anytime', minProgress: Math.min(100, Math.max(0, Number(value || 0))), maxProgress: null, minRemainingLimit: null, maxRemainingLimit: null };
-  if (condition === 'progress_max') return { condition: 'anytime', minProgress: 0, maxProgress: Math.min(100, Math.max(0, Number(value || 0))), minRemainingLimit: null, maxRemainingLimit: null };
-  if (condition === 'limit_min') return { condition: 'anytime', minProgress: 0, maxProgress: null, minRemainingLimit: Math.min(1000, Math.max(0, Number(value || 0))), maxRemainingLimit: null };
-  if (condition === 'limit_max') return { condition: 'anytime', minProgress: 0, maxProgress: null, minRemainingLimit: null, maxRemainingLimit: Math.min(1000, Math.max(0, Number(value || 0))) };
-  if (['not_stopped', 'unpaid', 'pending_approval', 'installment_due', 'upload_pending', 'paid'].includes(condition)) {
-    return { condition, minProgress: 0, maxProgress: null, minRemainingLimit: null, maxRemainingLimit: null };
+function mapCondition(rawCondition, value, rawConditions = null, rawValues = null) {
+  const list = Array.isArray(rawConditions) && rawConditions.length
+    ? [...new Set(rawConditions.map(c => String(c || '').trim()).filter(Boolean))]
+    : (rawCondition ? [String(rawCondition).trim()] : []);
+  const vals = (rawValues && typeof rawValues === 'object') ? rawValues : {};
+  const valOf = (key) => (vals[key] !== undefined ? vals[key] : value);
+
+  let minProgress = 0;
+  let maxProgress = null;
+  let minRemainingLimit = null;
+  let maxRemainingLimit = null;
+  const statusConds = [];
+
+  for (const cond of list) {
+    if (cond === 'progress_min') minProgress = Math.min(100, Math.max(0, Number(valOf('progress_min') || 0)));
+    else if (cond === 'progress_max') maxProgress = Math.min(100, Math.max(0, Number(valOf('progress_max') || 0)));
+    else if (cond === 'limit_min') minRemainingLimit = Math.min(1000, Math.max(0, Number(valOf('limit_min') || 0)));
+    else if (cond === 'limit_max') maxRemainingLimit = Math.min(1000, Math.max(0, Number(valOf('limit_max') || 0)));
+    else if (['not_stopped', 'unpaid', 'pending_approval', 'installment_due', 'upload_pending', 'paid'].includes(cond)) {
+      if (!statusConds.includes(cond)) statusConds.push(cond);
+    }
   }
-  return { condition: 'anytime', minProgress: 0, maxProgress: null, minRemainingLimit: null, maxRemainingLimit: null };
+
+  return {
+    condition: statusConds[0] || 'anytime',
+    conditions: statusConds.length ? statusConds : ['anytime'],
+    minProgress,
+    maxProgress,
+    minRemainingLimit,
+    maxRemainingLimit,
+  };
 }
 
 function compileInstant(instant, actionsList, scopeObj, actionControls, out, stageMeta = { stageId: 0, startMode: 'event' }) {
@@ -245,6 +295,7 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
   if (!variants.length) return;
   const targets = instant.audience === 'both' ? ['client', 'admin'] : [instant.audience];
   const compiledActions = expandTriggerAliases(actionsList);
+  const condFields = mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues);
   for (const who of targets) {
     const msg = who === 'client' ? instant.client : instant.admin;
     const def = defaultTemplateOf(msg);
@@ -260,7 +311,7 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
         actions: compiledActions,
         action: compiledActions[0],
         audience: who === 'admin' ? 'admin' : 'customer',
-        condition: 'anytime',
+        ...condFields,
         originFilter: variant.originFilter,
         scope: scopeObj,
         steps: [{ timingRef: 'after_action', unit: 'days', days: 0, channel, subject, text }],
@@ -283,7 +334,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
       : parentActions;
     const compiledActions = expandTriggerAliases(startActions);
     const scopeObj = mapScope(trailScopeMode, trailPackages, startActions, overrideUniversal);
-    const condFields = mapCondition(rem.condition, rem.conditionValue);
+    const condFields = mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues);
     const baseDate = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date';
     const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])))];
     const compiledStopOn = expandTriggerAliases(stopOn);

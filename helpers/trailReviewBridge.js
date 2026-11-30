@@ -404,6 +404,7 @@ async function stageSyncAdminTrailPopups(scope) {
   const {
     activeRuleFilter,
     resolveEventContext,
+    ruleConditionsOf,
     ruleMatchesContext,
     filterOverriddenRules,
     buildActionMessageValues,
@@ -434,8 +435,8 @@ async function stageSyncAdminTrailPopups(scope) {
     }).lean();
     if (!rules.length) continue;
 
-    const needsPendingCheck = rules.some(r => ['unpaid', 'pending_approval', 'installment_due'].includes(r.condition));
-    const needsUploadCheck = rules.some(r => r.condition === 'upload_pending');
+    const needsPendingCheck = rules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
+    const needsUploadCheck = rules.some(r => ruleConditionsOf(r).includes('upload_pending'));
     const ctx = await resolveEventContext(event, { needsPendingCheck, needsUploadCheck });
     const alreadySynced = Array.isArray(scope.syncReviewedTrails) ? scope.syncReviewedTrails : [];
 

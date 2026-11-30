@@ -46,6 +46,7 @@ const rule = new Schema({
   originFilter: { type: [String], default: [] },
   audience: { type: String, enum: ['customer', 'admin'], default: 'customer' },
   condition: { type: String, enum: ['anytime', 'not_stopped', 'unpaid', 'pending_approval', 'paid', 'installment_due', 'upload_pending'], default: 'anytime' },
+  conditions: { type: [String], enum: ['anytime', 'not_stopped', 'unpaid', 'pending_approval', 'paid', 'installment_due', 'upload_pending'], default: [] },
   minProgress: { type: Number, min: 0, max: 100, default: 0 },
   maxProgress: { type: Number, min: 0, max: 100, default: null },
   minRemainingLimit: { type: Number, min: 0, max: 1000, default: null },
