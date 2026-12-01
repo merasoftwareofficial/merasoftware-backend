@@ -1,12 +1,18 @@
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore } from '@whiskeysockets/baileys';
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, makeCacheableSignalKeyStore } from '@whiskeysockets/baileys';
 import { setTimeout as sleep } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import { STATE_ID } from './models.js';
 import { clearAuthState, useMongoAuthState } from './mongoAuthState.js';
 
+async function defaultFetchVersion() {
+  const live = await fetchLatestWaWebVersion({}).catch(() => null);
+  if (live?.version?.length === 3) return live;
+  return fetchLatestBaileysVersion().catch(() => null);
+}
+
 // The live WhatsApp Web link. Incoming messages go only to onMessages (Auto Reply, inbound.js) and are never marked read.
 // makeSocket / fetchVersion are Baileys' own; tests pass fakes to play WhatsApp's side.
-export function createConnection({ Auth, State, logger, onMessages, makeSocket = makeWASocket, fetchVersion = fetchLatestBaileysVersion, wait = sleep }) {
+export function createConnection({ Auth, State, logger, onMessages, makeSocket = makeWASocket, fetchVersion = defaultFetchVersion, wait = sleep }) {
   let sock = null;
   let connected = false;
   let running = false;
@@ -128,12 +134,14 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
     },
     // Admin "unlink": removes this device from the phone and forgets the session; a new QR follows.
     async logout() {
+      clearTimeout(reconnectTimer);
+      failures = 0;
       const socket = sock;
       sock = null;
       connected = false;
       await socket?.logout().catch(() => {});
       await forgetLogin();
-      await setState({ connection: 'logged-out', qr: null, phone: null, logoutRequested: false });
+      await setState({ connection: 'logged-out', qr: null, phone: null, logoutRequested: false, reconnectRequested: false });
       if (running) schedule(1_000);
     },
     transport: {
