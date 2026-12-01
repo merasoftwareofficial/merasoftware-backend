@@ -35,5 +35,9 @@ export function createLease(Lock, { ttlMs = 90_000, renewEveryMs = 20_000, now =
     await Lock.deleteOne({ _id: LEASE_ID, owner });
   }
 
-  return { owner, ensure, release };
+  async function holder() {
+    return Lock.findById(LEASE_ID).select('owner expiresAt').lean();
+  }
+
+  return { owner, ensure, release, holder };
 }

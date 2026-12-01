@@ -65,16 +65,18 @@ if (!config.senderEnabled) {
     if (stopping) return;
     stopping = true;
     console.log(`[whatsapp] Stopping (${reason}): closing the link and releasing the sender lock.`);
-    await wake.close().catch(() => {});
     await connection.stop().catch(error => console.error('[whatsapp] stop failed:', error.message));
     await lease.release().catch(error => console.error('[whatsapp] lock release failed:', error.message));
+    await wake.close().catch(() => {});
     process.exit(0);
   };
   process.once('SIGTERM', () => shutdown('SIGTERM'));
   process.once('SIGINT', () => shutdown('SIGINT'));
+  process.on('message', msg => { if (msg === 'shutdown') shutdown('parent'); });
   process.once('disconnect', () => shutdown('backend stopped')); // the process that started this one is gone
 
   let held = false;
+  let lastDeniedOwner = null;
   const keepalive = setInterval(() => {
     if (!held || stopping) return;
     lease.ensure().catch(error => logger.warn({ err: error }, 'lease renewal failed'));
@@ -90,9 +92,16 @@ if (!config.senderEnabled) {
       if (!nowHeld) {
         if (held) await connection.stop();
         held = false;
-        await sleep(30_000);
+        const current = await lease.holder().catch(() => null);
+        const holderName = current?.owner || 'unknown';
+        if (holderName !== lastDeniedOwner) {
+          lastDeniedOwner = holderName;
+          console.log(`[whatsapp] Sender lease held by ${holderName} (expires ${current?.expiresAt ? new Date(current.expiresAt).toISOString() : 'unknown'}) — waiting.`);
+        }
+        await sleep(10_000);
         continue;
       }
+      lastDeniedOwner = null;
       if (!held) {
         held = true;
         await State.updateOne({ _id: STATE_ID }, { $set: { heartbeatAt: new Date() } }, { upsert: true });

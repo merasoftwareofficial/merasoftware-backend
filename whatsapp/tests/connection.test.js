@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Auth, State, STATE_ID } from '../src/models.js';
+import { Auth, Lock, State, STATE_ID } from '../src/models.js';
 import { createConnection } from '../src/whatsapp.js';
+import { createLease } from '../src/lease.js';
 import { useMongoAuthState } from '../src/mongoAuthState.js';
 
 // Plays WhatsApp's side of linking a number: after the QR scan WhatsApp hands over the login
@@ -173,4 +174,43 @@ it('the existing transport sends media with optional captions and preserves the 
   assert.deepEqual(wa.sockets[0].payloads[1], { image: { url: media.url }, caption: 'Caption' });
   await assert.rejects(connection.transport.send('919876543210@s.whatsapp.net', 'Cancelled', 0, { media, beforeSend: async () => false }), { code: 'FINAL_MESSAGE_CHANGED' });
   assert.equal(wa.sockets[0].payloads.length, 2);
+});
+
+it('logs full disconnect data and WA version on 405 while ignoring 515 restart warnings', async () => {
+  const wa = fakeWhatsApp();
+  const warnings = [];
+  const logger = { ...silent, warn: (obj, msg) => warnings.push({ obj, msg }) };
+  const version = [2, 3000, 1056685290];
+  const connection = createConnection({
+    Auth, State, logger,
+    makeSocket: wa.makeSocket,
+    fetchVersion: async () => ({ version }),
+  });
+  open.push(connection);
+  connection.start();
+  assert.ok(await until(() => wa.sockets.length === 1));
+  await wa.sockets[0].emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { message: 'Connection Failure', output: { statusCode: 405 }, data: { reason: '405', location: 'frc' } } },
+  });
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0], {
+    obj: { code: 405, message: 'Connection Failure', data: { reason: '405', location: 'frc' }, version },
+    msg: 'WhatsApp disconnected',
+  });
+});
+
+it('exposes the current lease holder when denied and clears it on release', async () => {
+  await Lock.deleteMany({});
+  const first = createLease(Lock);
+  const second = createLease(Lock);
+  assert.equal(await first.ensure(), true);
+  assert.equal(await second.ensure(), false);
+  const current = await second.holder();
+  assert.equal(current?.owner, first.owner);
+  assert.ok(current?.expiresAt instanceof Date);
+  await first.release();
+  assert.equal(await second.holder(), null);
+  assert.equal(await second.ensure(), true);
+  await second.release();
 });

@@ -5,10 +5,10 @@ const { attachChildProcess } = require('./bandwidthTracker');
 // Opt-in process supervisor for hosts that run the existing Node web service.
 // The worker keeps its own Mongo connection and durable lease/outbox.
 function startPortfolioWorkerService() {
-  if (process.env.ENABLE_PORTFOLIO_WORKER !== 'true') return;
+  if (process.env.ENABLE_PORTFOLIO_WORKER !== 'true') return { stop: async () => {} };
   if (!process.env.PORTFOLIO_WEBSITE_URL || (process.env.PORTFOLIO_INTEGRATION_SECRET || '').length < 32) {
     console.error('[portfolio] Worker disabled: configure website URL and integration secret.');
-    return;
+    return { stop: async () => {} };
   }
   let worker, restart, stopping = false;
   function launch() {
@@ -20,16 +20,37 @@ function startPortfolioWorkerService() {
       if (!stopping) restart = setTimeout(launch, 15_000);
     });
   }
-  function stop() {
+  function stopSync() {
     stopping = true; clearTimeout(restart);
-    if (worker && !worker.killed) worker.kill('SIGTERM');
+    if (worker && worker.exitCode === null && worker.signalCode === null && !worker.killed) worker.kill('SIGTERM');
   }
-  // Preserve the backend's normal signal termination; a cleanup listener must
-  // not accidentally keep the HTTP server alive after its host sends SIGTERM.
-  process.once('SIGTERM', () => { stop(); process.exit(0); });
-  process.once('SIGINT', () => { stop(); process.exit(0); });
-  process.once('exit', stop);
+  function stop(timeoutMs = 8_000) {
+    stopping = true; clearTimeout(restart);
+    const child = worker;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        done();
+      }, timeoutMs);
+      timer.unref();
+      child.once('exit', done);
+      if (child.connected) {
+        try { child.send('shutdown'); } catch {}
+      }
+      if (!child.killed) child.kill('SIGTERM');
+    });
+  }
+  process.once('exit', stopSync);
   launch();
   console.log('[portfolio] Worker supervisor started.');
+  return { stop };
 }
 module.exports = { startPortfolioWorkerService };

@@ -38,9 +38,10 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
     const { state, saveCreds } = auth;
     // WhatsApp rejects old client versions; fall back to the version Baileys ships with if GitHub is unreachable.
     const latest = await fetchVersion().catch(() => null);
+    const socketVersion = latest?.version || null;
     await setState({ connection: 'connecting' });
     const socket = makeSocket({
-      ...(latest?.version ? { version: latest.version } : {}),
+      ...(socketVersion ? { version: socketVersion } : {}),
       auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
       logger,
       browser: Browsers.ubuntu('Chrome'),
@@ -80,7 +81,9 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
         } else {
           await saving; // the login must be in the database before reconnecting, so a server restart stays logged in
           const message = code === DisconnectReason.restartRequired ? null : update.lastDisconnect?.error?.message || null;
-          if (code !== DisconnectReason.restartRequired) logger.warn({ code, message }, 'WhatsApp disconnected');
+          if (code !== DisconnectReason.restartRequired) {
+            logger.warn({ code, message, data: update.lastDisconnect?.error?.data ?? null, version: socketVersion }, 'WhatsApp disconnected');
+          }
           await setState({ connection: 'disconnected', qr: null, lastError: message });
           failures += 1;
         }

@@ -160,9 +160,21 @@ async function startServer() {
   try {
     await connnectDB();
     console.log("Connected to DB");
-    require('./helpers/portfolioWorkerService').startPortfolioWorkerService();
-    require('./helpers/whatsappWorkerService').startWhatsappWorkerService();
+    const portfolioSvc = require('./helpers/portfolioWorkerService').startPortfolioWorkerService();
+    const whatsappSvc = require('./helpers/whatsappWorkerService').startWhatsappWorkerService();
     require('./helpers/uploadWorker').startUploadWorker();
+    let shuttingDown = false;
+    const gracefulShutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      const hardExit = setTimeout(() => process.exit(0), 10_000);
+      hardExit.unref();
+      server.close();
+      await Promise.allSettled([whatsappSvc?.stop?.(), portfolioSvc?.stop?.()]);
+      process.exit(0);
+    };
+    process.once('SIGTERM', gracefulShutdown);
+    process.once('SIGINT', gracefulShutdown);
     server.listen(PORT, () => {
       console.log("Server is running " + PORT);
     });
