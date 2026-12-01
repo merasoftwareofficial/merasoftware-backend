@@ -76,6 +76,7 @@ const stateSchema = new mongoose.Schema({
     ignoredReplies: { type: [String], default: undefined }, // unset = the first list (finalMessageReplies.js); empty = nothing is ignored
   },
   lastError: String,
+  waVersion: { type: [Number], default: undefined }, // last WhatsApp Web version that connected cleanly
   heartbeatAt: Date,
 }, { timestamps: true, collection: 'whatsapp_state', versionKey: false });
 

@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Auth, Lock, State, STATE_ID } from '../src/models.js';
-import { createConnection } from '../src/whatsapp.js';
+import { createConnection, defaultFetchVersion } from '../src/whatsapp.js';
 import { createLease } from '../src/lease.js';
 import { useMongoAuthState } from '../src/mongoAuthState.js';
 
@@ -213,4 +213,51 @@ it('exposes the current lease holder when denied and clears it on release', asyn
   assert.equal(await second.holder(), null);
   assert.equal(await second.ensure(), true);
   await second.release();
+});
+
+it('skips stale isLatest:false WA Web fallback and uses GitHub backup or saved version', async () => {
+  const stale = [2, 3000, 1043857760];
+  const github = [2, 3000, 1056491763];
+  const saved = [2, 3000, 1056699981];
+
+  // Primary returns Baileys' bundled stale version with isLatest: false -> must pick GitHub backup
+  const fromBackup = await defaultFetchVersion({
+    fetchWaWeb: async () => ({ version: stale, isLatest: false, error: new Error('403') }),
+    fetchBaileys: async () => ({ version: github, isLatest: true }),
+    savedVersion: saved,
+  });
+  assert.deepEqual(fromBackup, { version: github, isLatest: true, source: 'baileys-github' });
+
+  // Both live sources fail/stale -> must fall back to last working saved version
+  const fromSaved = await defaultFetchVersion({
+    fetchWaWeb: async () => ({ version: stale, isLatest: false }),
+    fetchBaileys: async () => ({ version: stale, isLatest: false }),
+    savedVersion: saved,
+  });
+  assert.deepEqual(fromSaved, { version: saved, isLatest: false, source: 'saved' });
+});
+
+it('persists working waVersion on open and reuses it if a later version fetch returns null', async () => {
+  const wa = fakeWhatsApp();
+  const goodVersion = [2, 3000, 1056699981];
+  let fetchResult = { version: goodVersion, isLatest: true, source: 'wa-web' };
+  const connection = createConnection({
+    Auth, State, logger: silent,
+    makeSocket: wa.makeSocket,
+    fetchVersion: async () => fetchResult,
+  });
+  open.push(connection);
+  connection.start();
+  assert.ok(await until(() => wa.sockets.length === 1));
+  assert.deepEqual(wa.sockets[0].config.version, goodVersion);
+  await wa.sockets[0].emit('connection.update', { connection: 'open' });
+
+  const stateDoc = await State.findById(STATE_ID).lean();
+  assert.deepEqual(stateDoc?.waVersion, goodVersion);
+
+  // Next reconnect: fetchVersion returns null -> must reuse persisted waVersion
+  fetchResult = null;
+  await connection.reconnect();
+  assert.ok(await until(() => wa.sockets.length === 2));
+  assert.deepEqual(wa.sockets[1].config.version, goodVersion);
 });

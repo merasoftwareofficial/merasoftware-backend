@@ -4,10 +4,33 @@ import QRCode from 'qrcode';
 import { STATE_ID } from './models.js';
 import { clearAuthState, useMongoAuthState } from './mongoAuthState.js';
 
-async function defaultFetchVersion() {
-  const live = await fetchLatestWaWebVersion({}).catch(() => null);
-  if (live?.version?.length === 3) return live;
-  return fetchLatestBaileysVersion().catch(() => null);
+const isValidVersion = v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isInteger(n) && n > 0);
+
+// Baileys' fetchLatestWaWebVersion() never throws on failure — it catches internally and returns
+// its bundled stale default with isLatest: false. Only accept a source when isLatest is true;
+// otherwise move to the next source so WhatsApp does not reject us with 405.
+export async function defaultFetchVersion({
+  fetchWaWeb = fetchLatestWaWebVersion,
+  fetchBaileys = fetchLatestBaileysVersion,
+  savedVersion = null,
+  logger = null,
+  timeoutMs = 8_000,
+} = {}) {
+  const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined;
+  const live = await fetchWaWeb(signal ? { signal } : {}).catch(error => ({ isLatest: false, error }));
+  if (live?.isLatest && isValidVersion(live.version)) {
+    return { version: live.version, isLatest: true, source: 'wa-web' };
+  }
+  logger?.warn({ reason: live?.error?.message || 'stale version returned' }, 'WhatsApp Web version fetch failed; trying GitHub backup');
+  const backup = await fetchBaileys().catch(error => ({ isLatest: false, error }));
+  if (backup?.isLatest && isValidVersion(backup.version)) {
+    return { version: backup.version, isLatest: true, source: 'baileys-github' };
+  }
+  logger?.warn({ reason: backup?.error?.message || 'stale version returned' }, 'GitHub Baileys version fetch failed; checking saved version');
+  if (isValidVersion(savedVersion)) {
+    return { version: savedVersion, isLatest: false, source: 'saved' };
+  }
+  return null;
 }
 
 // The live WhatsApp Web link. Incoming messages go only to onMessages (Auto Reply, inbound.js) and are never marked read.
@@ -36,9 +59,14 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
     if (!running) return;
     auth ??= await useMongoAuthState(Auth);
     const { state, saveCreds } = auth;
-    // WhatsApp rejects old client versions; fall back to the version Baileys ships with if GitHub is unreachable.
-    const latest = await fetchVersion().catch(() => null);
-    const socketVersion = latest?.version || null;
+    const savedState = await State.findById(STATE_ID).select('waVersion').lean().catch(() => null);
+    const savedVersion = isValidVersion(savedState?.waVersion) ? savedState.waVersion : null;
+    // WhatsApp rejects old client versions; prefer live WA Web, then GitHub backup, then last working version.
+    const latest = await (fetchVersion === defaultFetchVersion
+      ? defaultFetchVersion({ savedVersion, logger })
+      : fetchVersion().catch(() => null));
+    const socketVersion = isValidVersion(latest?.version) ? latest.version : savedVersion;
+    const versionSource = latest?.source || (isValidVersion(latest?.version) ? 'custom' : (savedVersion ? 'saved' : 'default'));
     await setState({ connection: 'connecting' });
     const socket = makeSocket({
       ...(socketVersion ? { version: socketVersion } : {}),
@@ -67,7 +95,14 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
       if (update.connection === 'open') {
         connected = true;
         failures = 0;
-        await setState({ connection: 'connected', qr: null, phone: socket.user?.id?.split(/[:@]/)[0], lastError: null });
+        logger.info({ version: socketVersion, source: versionSource }, 'WhatsApp connected');
+        await setState({
+          connection: 'connected',
+          qr: null,
+          phone: socket.user?.id?.split(/[:@]/)[0],
+          lastError: null,
+          ...(socketVersion ? { waVersion: socketVersion } : {}),
+        });
       }
       if (update.connection === 'close') {
         connected = false;
