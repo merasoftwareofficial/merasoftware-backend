@@ -629,9 +629,6 @@ async function createTrail(raw, actorId) {
     createdBy: actorId,
   });
   await syncCompiledRules(trail, compiled, actorId);
-  if (raw?.migratedLegacy) {
-    await require('./legacyMigrationBridge').stampMigratedLegacy(trail._id, raw.migratedLegacy);
-  }
   return trail.toObject();
 }
 
@@ -657,9 +654,6 @@ async function updateTrail(id, raw, actorId) {
   existing.revision = (existing.revision || 1) + 1;
   await existing.save();
   await syncCompiledRules(existing, compiled, actorId || existing.createdBy);
-  if (raw?.migratedLegacy) {
-    await require('./legacyMigrationBridge').stampMigratedLegacy(existing._id, raw.migratedLegacy);
-  }
   return existing.toObject();
 }
 

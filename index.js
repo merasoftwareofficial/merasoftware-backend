@@ -26,15 +26,9 @@ const server = http.createServer(app)
 // Default OFF: a missing or unset ENABLE_CRONS never starts them by accident.
 // Render production sets ENABLE_CRONS=true in its own environment variables.
 const cronsEnabled = process.env.ENABLE_CRONS === 'true';
-// New rule engine is a separate opt-in; legacy reminder jobs remain unchanged.
-if (process.env.COMMUNICATION_REMINDER_JOBS_ENABLED === 'true') {
-  cron.schedule('* * * * *', () => bandwidthTracker.runWithProcess('Communication Reminders Dispatch Cron', 'cron', () => require('./helpers/communicationReminderWorker').processCommunicationReminders(new Date(), { plan: false }).catch(error => console.error('[communication reminders]', error.message))), { timezone: 'Asia/Kolkata' });
-  cron.schedule('*/30 * * * *', () => bandwidthTracker.runWithProcess('Communication Reminders Planner Cron', 'cron', () => require('./helpers/communicationReminderWorker').processCommunicationReminders(new Date(), { plan: true }).catch(error => console.error('[communication reminders planner]', error.message))), { timezone: 'Asia/Kolkata' });
-}
 if (cronsEnabled) {
   fileCleanupScheduler.scheduleCleanup();
   scheduleServicePlanRenewals();
-  require('./cron/offerPaymentReminderCron').scheduleOfferPaymentReminders();
   scheduleChessCleanup();
   console.log('File cleanup scheduler initialized');
   console.log('Service-plan renewal scheduler initialized');
@@ -48,7 +42,6 @@ if (process.env.OFFER_RESERVATION_JOBS_ENABLED === 'true') {
     await require('./helpers/offerReservationConfirmation').drainReservationConfirmations().catch(error => console.error('[reservation confirmation]', error.message));
     await require('./helpers/reservationRepricing').reconcileDueReservations().catch(error => console.error('[reservation repricing]', error.message));
     await require('./helpers/reservationClosure').closeDueReservations().catch(error => console.error('[reservation closure]', error.message));
-    await require('./helpers/reservationReminders').sendDueReminders().catch(error => console.error('[reservation reminders]', error.message));
     await require('./helpers/reservationStart').deliverStartNotices().catch(error => console.error('[reservation start notices]', error.message));
     await require('./helpers/reservationStart').alertPendingStarts().catch(error => console.error('[reservation start alerts]', error.message));
     // Package Start requests (helpers/packageStart.js); each call checks PACKAGE_START_REQUESTS_ENABLED.

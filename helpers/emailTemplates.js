@@ -96,10 +96,6 @@ function wordingUpgrades(event) {
   const upgrades = [];
   if (replaces?.length) upgrades.push({ filter: { ...filter, text: { $in: replaces } }, set: { text } });
   if (replaceUntouched) upgrades.push({ filter: { ...filter, subject: replaceUntouched.subject, text: replaceUntouched.text }, set: { text } });
-  if (event === 'sendProjectUpdateEmail') {
-    const legacy = require('./legacyProjectUpdateTemplate');
-    upgrades.push({ filter: { ...filter, subject: legacy.subject, text: legacy.text }, set: { subject, text } });
-  }
   return upgrades;
 }
 
@@ -109,7 +105,6 @@ async function systemTemplate(event) {
   const filter = { event, system: true };
   const { subject, text } = definitions[event];
   for (const { filter: older, set } of wordingUpgrades(event)) await EmailTemplate.updateOne(older, { $set: set });
-  if (event === 'sendProjectUpdateEmail') await require('./migrateNodeTemplates').migrateNodeTemplates({ apply: true });
   try {
     return await EmailTemplate.findOneAndUpdate(filter, { $setOnInsert: { name: SYSTEM_NAME, subject, text } }, { upsert: true, new: true }).lean();
   } catch (error) {
@@ -127,7 +122,6 @@ async function ensureSystemTemplates(application) {
   const events = Object.keys(definitions).filter(event => byKey.get(event)?.application === application);
   const upgrades = events.flatMap(wordingUpgrades).map(({ filter, set }) => ({ updateOne: { filter, update: { $set: set } } }));
   if (upgrades.length) await EmailTemplate.bulkWrite(upgrades, { ordered: true });
-  if (events.includes('sendProjectUpdateEmail')) await require('./migrateNodeTemplates').migrateNodeTemplates({ apply: true });
   const have = new Set((await EmailTemplate.find({ system: true, event: { $in: events } }).select('event').lean()).map(row => row.event));
   const creates = events.filter(event => !have.has(event)).map(event => ({ updateOne: { filter: { event, system: true },
     update: { $setOnInsert: { name: SYSTEM_NAME, subject: definitions[event].subject, text: definitions[event].text } }, upsert: true } }));
