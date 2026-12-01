@@ -613,12 +613,7 @@ async function syncCompiledRules(trail, compiled, actorId) {
     revision: trail.revision || 1,
     createdBy: actorId || trail.createdBy,
   }));
-  const inserted = await Rule.insertMany(docs);
-  if (trail.enabled) {
-    const { syncActiveOrdersAndInvoices } = require('./actionRuleWorker');
-    await syncActiveOrdersAndInvoices({ dryRun: false, trailId: trail._id }).catch(() => null);
-  }
-  return inserted;
+  return Rule.insertMany(docs);
 }
 
 async function listTrails() {

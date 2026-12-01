@@ -79,7 +79,9 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
           await setState({ connection: 'logged-out', qr: null, phone: null, lastError: 'The number was unlinked. Scan the new QR to link it again.' });
         } else {
           await saving; // the login must be in the database before reconnecting, so a server restart stays logged in
-          await setState({ connection: 'disconnected', qr: null, lastError: update.lastDisconnect?.error?.message || null });
+          const message = code === DisconnectReason.restartRequired ? null : update.lastDisconnect?.error?.message || null;
+          if (code !== DisconnectReason.restartRequired) logger.warn({ code, message }, 'WhatsApp disconnected');
+          await setState({ connection: 'disconnected', qr: null, lastError: message });
           failures += 1;
         }
         const linked = Boolean(auth?.state?.creds?.me?.id);
