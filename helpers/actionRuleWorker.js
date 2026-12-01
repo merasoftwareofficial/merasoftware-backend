@@ -17,10 +17,116 @@ const { resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueD
 const DAY = 86400000;
 const HOUR = 3600000;
 const LOCK_MS = 120000;
+const REPEAT_SLOT_BUFFER_MS = 30 * 60 * 1000;
 const OPEN = ['unpaid', 'partially_paid', 'overdue'];
 const BILLED = ['project', 'plan_renewal'];
 // Fail-closed SSOT filter: only new Automated Message System trails (`trailId != null`) run unless legacy mode is explicitly opted in.
 const activeRuleFilter = () => (process.env.ACTION_RULES_LEGACY_ENABLED === 'true' ? {} : { trailId: { $ne: null } });
+
+const COUNTRY_CODE_TZ = [
+  ['971', 'Asia/Dubai'],
+  ['966', 'Asia/Riyadh'],
+  ['974', 'Asia/Qatar'],
+  ['965', 'Asia/Kuwait'],
+  ['91', 'Asia/Kolkata'],
+  ['65', 'Asia/Singapore'],
+  ['61', 'Australia/Sydney'],
+  ['64', 'Pacific/Auckland'],
+  ['44', 'Europe/London'],
+  ['49', 'Europe/Berlin'],
+  ['33', 'Europe/Paris'],
+  ['1', 'America/Toronto'],
+];
+
+function resolveTimeZoneForRule(rule, clientPhone = '') {
+  if (!rule || rule.audience === 'admin' || rule.repeat?.timezoneMode !== 'client_local') return 'Asia/Kolkata';
+  const { normalizePhone } = require('./whatsappQueue');
+  const normalized = normalizePhone(clientPhone || '') || '';
+  if (!normalized) return 'Asia/Kolkata';
+  const hit = COUNTRY_CODE_TZ.find(([prefix]) => normalized.startsWith(prefix));
+  return hit ? hit[1] : 'Asia/Kolkata';
+}
+
+function parseHHMM(hhmm) {
+  if (typeof hhmm !== 'string') return null;
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+function getZonedParts(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = Number(p.value);
+  }
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: map.hour === 24 ? 0 : map.hour,
+    minute: map.minute,
+    second: map.second,
+  };
+}
+
+function zonedWallTimeToUtc(year, month, day, hour, minute, timeZone) {
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let utc = targetUtc;
+  for (let i = 0; i < 2; i++) {
+    const p = getZonedParts(new Date(utc), timeZone);
+    const actualUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0);
+    utc -= actualUtc - targetUtc;
+  }
+  return new Date(utc);
+}
+
+function computeWindowSlotsForDay(year, month, day, timeZone, windowStart, windowEnd, perDay) {
+  const sMin = parseHHMM(windowStart);
+  if (sMin === null) return [];
+  const count = Math.max(1, Number(perDay || 1));
+  if (count === 1) {
+    return [zonedWallTimeToUtc(year, month, day, Math.floor(sMin / 60), sMin % 60, timeZone)];
+  }
+  const eMin = parseHHMM(windowEnd);
+  if (eMin === null || eMin <= sMin) {
+    return [zonedWallTimeToUtc(year, month, day, Math.floor(sMin / 60), sMin % 60, timeZone)];
+  }
+  const out = [];
+  for (let slot = 0; slot < count; slot++) {
+    const mins = Math.round(sMin + (slot * (eMin - sMin)) / (count - 1));
+    out.push(zonedWallTimeToUtc(year, month, day, Math.floor(mins / 60), mins % 60, timeZone));
+  }
+  return out;
+}
+
+function addLocalCalendarDays(year, month, day, deltaDays) {
+  const d = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+}
+
+function nextWindowSlotAfter(afterMs, everyDays, perDay, windowStart, windowEnd, timeZone) {
+  const base = getZonedParts(new Date(afterMs), timeZone);
+  const todaySlots = computeWindowSlotsForDay(base.year, base.month, base.day, timeZone, windowStart, windowEnd, perDay);
+  const minMs = afterMs + REPEAT_SLOT_BUFFER_MS;
+  const laterToday = todaySlots.find(d => +d >= minMs);
+  if (laterToday) return laterToday;
+  const nextCal = addLocalCalendarDays(base.year, base.month, base.day, Math.max(1, everyDays));
+  const nextSlots = computeWindowSlotsForDay(nextCal.year, nextCal.month, nextCal.day, timeZone, windowStart, windowEnd, perDay);
+  return nextSlots[0] || new Date(afterMs + Math.max(1, everyDays) * DAY);
+}
 
 async function orderFullyPaid(orderId) {
   if (!orderId) return false;
@@ -300,7 +406,48 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
       : ((rule.repeat?.mode === 'limited' || (rule.repeat?.times || 0) > 0) ? 'limited' : 'off');
   const everyDays = Math.max(1, Number(rule.repeat?.everyDays || 1));
   const perDay = Math.max(1, Number(rule.repeat?.perDay || 1));
-  if (repeatMode === 'permanent') {
+  const windowStart = parseHHMM(rule.repeat?.windowStart) !== null ? rule.repeat.windowStart : '';
+  const windowEnd = rule.repeat?.windowEnd || '';
+  if (repeatMode !== 'off' && windowStart) {
+    const tz = resolveTimeZoneForRule(rule, ctx?.client?.phone || '');
+    const lastMs = +last.dueAt;
+    const minMs = lastMs + REPEAT_SLOT_BUFFER_MS;
+    const baseCal = getZonedParts(new Date(lastMs), tz);
+    const todaySlots = everyDays === 1
+      ? computeWindowSlotsForDay(baseCal.year, baseCal.month, baseCal.day, tz, windowStart, windowEnd, perDay).filter(d => +d >= minMs)
+      : [];
+    if (repeatMode === 'permanent') {
+      if (todaySlots.length) {
+        todaySlots.forEach(d => sends.push({ ...last, dueAt: d }));
+      } else {
+        const nextCal = addLocalCalendarDays(baseCal.year, baseCal.month, baseCal.day, everyDays);
+        computeWindowSlotsForDay(nextCal.year, nextCal.month, nextCal.day, tz, windowStart, windowEnd, perDay)
+          .forEach(d => sends.push({ ...last, dueAt: d }));
+      }
+    } else if (repeatMode === 'until_due' && effectiveBase) {
+      const endMs = +new Date(effectiveBase);
+      for (const d of todaySlots) {
+        if (+d <= endMs && sends.length < 60) sends.push({ ...last, dueAt: d });
+      }
+      for (let dayOffset = everyDays; sends.length < 60; dayOffset += everyDays) {
+        const cal = addLocalCalendarDays(baseCal.year, baseCal.month, baseCal.day, dayOffset);
+        const daySlots = computeWindowSlotsForDay(cal.year, cal.month, cal.day, tz, windowStart, windowEnd, perDay);
+        if (!daySlots.length || +daySlots[0] > endMs) break;
+        for (const d of daySlots) {
+          if (+d <= endMs && sends.length < 60) sends.push({ ...last, dueAt: d });
+        }
+      }
+    } else if (repeatMode === 'limited') {
+      const repeatTimes = Number(rule.repeat?.times || 0) || Math.min(60, Math.max(1, Math.floor(Number(rule.repeat?.forDays || 0) / everyDays)));
+      for (const d of todaySlots) sends.push({ ...last, dueAt: d });
+      for (let n = 1; n <= repeatTimes && sends.length < 60; n++) {
+        const cal = addLocalCalendarDays(baseCal.year, baseCal.month, baseCal.day, n * everyDays);
+        for (const d of computeWindowSlotsForDay(cal.year, cal.month, cal.day, tz, windowStart, windowEnd, perDay)) {
+          if (sends.length < 60) sends.push({ ...last, dueAt: d });
+        }
+      }
+    }
+  } else if (repeatMode === 'permanent') {
     // Rolling permanent repeat: schedule only the first repeat cycle; dispatchRun schedules the next one on send.
     const dayBase = +last.dueAt + everyDays * DAY;
     for (let slot = 0; slot < perDay; slot++) {
@@ -1051,9 +1198,18 @@ async function dispatchRun(runId, now = new Date()) {
         if (!hasNext) {
           const everyDays = Math.max(1, Number(check.repeat.everyDays || 1));
           const perDay = Math.max(1, Number(check.repeat.perDay || 1));
-          const intervalMs = perDay > 1 ? Math.round(DAY / perDay) : everyDays * DAY;
+          const anchorMs = Math.max(+new Date(run.dueAt), +now);
+          const nextDue = parseHHMM(check.repeat.windowStart) !== null
+            ? nextWindowSlotAfter(
+                anchorMs,
+                everyDays,
+                perDay,
+                check.repeat.windowStart,
+                check.repeat.windowEnd,
+                resolveTimeZoneForRule(check, check.client?.phone || ''),
+              )
+            : new Date(anchorMs + (perDay > 1 ? Math.round(DAY / perDay) : everyDays * DAY));
           const nextStep = run.step + 1;
-          const nextDue = new Date(Math.max(+new Date(run.dueAt), +now) + intervalMs);
           await Run.updateOne(
             { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: nextStep },
             {

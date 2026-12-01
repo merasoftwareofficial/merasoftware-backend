@@ -179,6 +179,15 @@ function normalizeTimeoutBlock(raw, fallbackDays = 5) {
   };
 }
 
+function normalizeTimeHHMM(raw) {
+  if (typeof raw !== 'string') return '';
+  const m = /^(\d{2}):(\d{2})$/.exec(raw.trim());
+  if (!m) return '';
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  return Number.isFinite(h) && Number.isFinite(min) && h >= 0 && h <= 23 && min >= 0 && min <= 59 ? m[0] : '';
+}
+
 function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due_date') {
   const r = raw && typeof raw === 'object' ? raw : {};
   const id = Number.isFinite(Number(r.id)) ? Number(r.id) : fallbackId;
@@ -210,6 +219,9 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
     repeatForDays: safeForDays,
     repeatEveryDays: Number.isFinite(repeatEveryDays) ? Math.max(1, repeatEveryDays) : 2,
     repeatPerDay: Number.isFinite(repeatPerDay) ? Math.min(4, Math.max(1, repeatPerDay)) : 1,
+    repeatWindowStart: normalizeTimeHHMM(r.repeatWindowStart),
+    repeatWindowEnd: normalizeTimeHHMM(r.repeatWindowEnd),
+    repeatTimezone: r.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
     countDaysFrom,
     ...normalizeConditionFields(r),
     stopOn: [...new Set((Array.isArray(r.stopOn) ? r.stopOn : []).map(k => String(k || '').trim()).filter(Boolean))],
@@ -341,13 +353,19 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
     const repeatMode = ['off', 'permanent', 'limited'].includes(rem.repeatMode)
       ? rem.repeatMode
       : (rem.repeatMode === 'until_due' && baseDate !== 'trigger_date' ? 'until_due' : 'off');
+    const repeatPerDay = Math.min(4, Math.max(1, Number(rem.repeatPerDay || 1)));
+    const repeatWindowStart = normalizeTimeHHMM(rem.repeatWindowStart);
+    const repeatWindowEnd = repeatPerDay > 1 ? normalizeTimeHHMM(rem.repeatWindowEnd) : '';
     const repeat = repeatMode === 'off'
-      ? { mode: 'off', forDays: 0, times: 0, perDay: 1 }
+      ? { mode: 'off', forDays: 0, times: 0, perDay: 1, windowStart: '', windowEnd: '', timezoneMode: 'ist' }
       : {
           mode: repeatMode,
           forDays: repeatMode === 'limited' ? Math.max(1, Number(rem.repeatForDays || 1)) : 0,
           everyDays: Math.max(1, Number(rem.repeatEveryDays || 1)),
-          perDay: Math.min(4, Math.max(1, Number(rem.repeatPerDay || 1))),
+          perDay: repeatPerDay,
+          windowStart: repeatWindowStart,
+          windowEnd: repeatWindowEnd,
+          timezoneMode: rem.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
         };
 
     const audiences = rem.audience === 'both' ? ['client', 'admin'] : [rem.audience === 'admin' ? 'admin' : 'client'];
