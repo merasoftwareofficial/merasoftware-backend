@@ -456,6 +456,12 @@ const approveTransaction = async (req, res) => {
       throw applyError;
     }
 
+    if (transaction.type === "deposit") {
+      await require("../../helpers/actionEvents")
+        .walletRecharged(transaction, { originSurface: "Admin" })
+        .catch(err => console.error("[action wallet.recharged]", err.message));
+    }
+
     const updatedTransaction = await transactionModel
       .findById(transaction._id)
       .populate("userId", "name email walletBalance")

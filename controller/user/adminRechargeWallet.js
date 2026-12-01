@@ -76,6 +76,10 @@ const adminRechargeWallet = async (req, res) => {
       actorId: req.userId,
     });
 
+    await require("../../helpers/actionEvents")
+      .walletRecharged(transaction, { originSurface: "Admin" })
+      .catch(err => console.error("[action wallet.recharged]", err.message));
+
     return res.status(201).json({
       message: "Wallet recharged successfully",
       success: true,

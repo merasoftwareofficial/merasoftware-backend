@@ -244,7 +244,9 @@ function requestMiddleware(req, res, next) {
           const { emitAction } = require('./actionEvents');
           const Event = require('../models/communicationActionEventModel');
           const matched = matchCatalogAction(req.method, req.originalUrl);
-          if (matched?.triggerKey && !scope.emittedActions.includes(matched.triggerKey)) {
+          // A105 (service plan buy) emits plan.started itself only when paid, and order.upi_pending when UPI is pending;
+          // auto-emitting here would fire plan.started with orderId: null even before UPI approval.
+          if (matched?.triggerKey && matched.id !== 'A105' && !scope.emittedActions.includes(matched.triggerKey)) {
             const mongoose = require('mongoose');
             const rawId = req.params?.orderId || req.params?.projectId || req.params?.invoiceId || req.params?.leadId || req.params?.id || req.params?.customerId || req.userId;
             const entityId = rawId && mongoose.Types.ObjectId.isValid(String(rawId)) ? new mongoose.Types.ObjectId(String(rawId)) : new mongoose.Types.ObjectId();

@@ -642,9 +642,12 @@ async function stillValid(run) {
   const conds = ruleConditionsOf(rule);
   const waitsForPayment = (run.stopOn || []).includes('payment.received') || conds.includes('unpaid') || conds.includes('installment_due');
   const entityType = ACTIONS[run.action]?.entityType || 'none';
-  let invoice = null, order = null;
+  let invoice = null, order = null, transaction = null;
   if (entityType === 'none') {
-    // Non-order / non-invoice actions need no invoice or order lookup.
+    if (run.action === 'wallet.recharged' && run.entityId) {
+      const Transaction = require('../models/transactionModel');
+      transaction = await Transaction.findById(run.entityId).select('amount paymentMethod status type').lean();
+    }
   } else if (run.action === 'reservation.start_requested') {
     const Reservation = require('../models/offerReservationModel');
     const row = await Reservation.findById(run.entityId).select('projectId confirmedAt startRequestedAt startRequests teamRemindersPaused').lean();
@@ -744,9 +747,9 @@ async function stillValid(run) {
   if (run.audience === 'admin') {
     const contacts = await teamContacts();
     if (!contacts.length) return { ok: false, reason: 'No admin contact configured.' };
-    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice, order, contacts };
+    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, contacts };
   }
-  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice, order };
+  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction };
 }
 
 // Same check for the email provider and WhatsApp handoff (communicationReminderEligibility.js),
@@ -1349,7 +1352,8 @@ async function processActionRules(now = new Date(), { plan = true } = {}) {
   await renewalCron.pauseOverdueServicePlans(now).catch(() => 0);
   await renewalCron.expireUnpaidOneTimeProjects(now).catch(() => 0);
   const dispatched = await dispatchDue(now);
-  return { enabled: true, events, projected, dispatched };
+  const reconciled = await require('./communicationReminderReconcile').reconcilePendingReminders().catch(() => 0);
+  return { enabled: true, events, projected, dispatched, reconciled };
 }
 
 async function hasActiveActionRule(action, scopeKind = null) {

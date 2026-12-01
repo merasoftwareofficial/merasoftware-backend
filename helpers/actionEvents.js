@@ -1140,6 +1140,20 @@ const expandTriggerAliases = list => {
   return out;
 };
 
+const walletRecharged = (transaction, { originSurface = null } = {}) => {
+  if (!transaction?._id) return Promise.resolve(false);
+  return emitAction('wallet.recharged', {
+    key: `wallet.recharged:${id(transaction._id)}`,
+    entityId: transaction._id,
+    clientId: transaction.userId?._id || transaction.userId || null,
+    details: {
+      amount: Number(transaction.amount || 0),
+      paymentMethod: transaction.paymentMethod || '',
+      ...(originSurface ? { originSurface } : {}),
+    },
+  });
+};
+
 const STOP_CHOICES = Object.entries(ACTIONS)
   .filter(([, meta]) => meta.canStop && !meta.aliasOf && !meta.hidden)
   .map(([key, meta]) => ({ key, label: meta.label }));
@@ -1188,4 +1202,5 @@ module.exports = {
   planExpired,
   commentPosted,
   commentApproved,
+  walletRecharged,
 };

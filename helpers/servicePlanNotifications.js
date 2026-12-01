@@ -102,7 +102,10 @@ async function prepareInRequest(event, ...args) {
 async function preparePurchaseMails(orderId, payment) {
   const order = await withCustomer(orderId);
   if (!order) return;
-  if (payment.upiPending > 0) await prepareInRequest('plan.payment.submitted', order, payment);
+  if (payment.upiPending > 0) {
+    await prepareInRequest('plan.payment.submitted', order, payment);
+    await require('./actionEvents').orderUpiPending(order).catch(err => console.error('[action order.upi_pending]', err.message));
+  }
   await prepareInRequest('plan.purchase.admin', order, payment);
   await require('./actionEvents').planPurchased(order).catch(err => console.error('[action plan.purchased]', err.message));
 }
