@@ -42,6 +42,7 @@ router.get('/status', handle(async () => {
     phone: state?.phone || null,
     paused: !!state?.paused,
     unlinkRequested: !!state?.logoutRequested,
+    reconnectRequested: !!state?.reconnectRequested,
     sentToday: state?.day === dayKey(now, config.timeZone) ? state.sentToday : 0,
     minGapSec: settings.minGapSec,
     maxAgeHours: settings.maxAgeHours,
@@ -99,6 +100,8 @@ router.post('/pause', handle(async () => { await setState({ paused: true }); ret
 router.post('/resume', handle(async () => { await setState({ paused: false }); return { paused: false }; }));
 // The worker sees this, unlinks the device and shows a new QR.
 router.post('/unlink', handle(async () => { await setState({ logoutRequested: true }); return { unlinkRequested: true }; }));
+// The worker sees this, resets backoff and reconnects (or shows a fresh QR) at once.
+router.post('/reconnect', handle(async () => { await setState({ reconnectRequested: true }); return { reconnectRequested: true }; }));
 
 // Back into the queue: it waits its turn and keeps the gap like every other message.
 router.post('/queue/:id/retry', handle(async req => {

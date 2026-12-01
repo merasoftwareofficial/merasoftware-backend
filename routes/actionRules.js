@@ -7,7 +7,7 @@ const { ACTIONS } = require('../helpers/actionEvents');
 const { createRule, updateRule, setRuleEnabled, deleteRule } = require('../helpers/actionRules');
 const { listTrails, createTrail, updateTrail, setTrailEnabled, deleteTrail } = require('../helpers/communicationTrails');
 const { getLegacyForTriggers, getLegacySummary } = require('../helpers/legacyMigrationBridge');
-const { enrollPendingInvoices } = require('../helpers/actionRuleWorker');
+const { enrollPendingInvoices, syncActiveOrdersAndInvoices } = require('../helpers/actionRuleWorker');
 const { migrateLegacyReminderRules, cleanupActionRules } = require('../helpers/migrateLegacyReminderRules');
 
 // Mounted under /api/auto-reply/action-rules (admin only, via routes/autoReply.js).
@@ -37,6 +37,7 @@ router.post('/:id/enabled', handle(req => setRuleEnabled(req.params.id, !!req.bo
 router.post('/:id/delete', handle(req => deleteRule(req.params.id)));
 router.post('/:id/enroll-pending', handle(req => enrollPendingInvoices(req.params.id, { dryRun: req.body?.dryRun !== false })));
 router.post('/cleanup', handle(req => cleanupActionRules({ dryRun: req.body?.dryRun !== false })));
+router.post('/sync-active', handle(req => syncActiveOrdersAndInvoices({ dryRun: req.body?.dryRun !== false })));
 router.post('/migrate', handle(req => migrateLegacyReminderRules({ dryRun: req.body?.dryRun !== false, actorId: req.userId })));
 
 router.get('/runs', handle(async () => {

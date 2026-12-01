@@ -67,16 +67,17 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
         sock = null;
         const code = update.lastDisconnect?.error?.output?.statusCode;
         if (code === DisconnectReason.loggedOut) {
-          // Unlinked from the phone: the saved session is dead, so start over with a fresh QR.
+          // Unlinked from the phone: the saved session is dead, so start over immediately with a fresh QR.
+          failures = 0;
           await forgetLogin();
           await setState({ connection: 'logged-out', qr: null, phone: null, lastError: 'The number was unlinked. Scan the new QR to link it again.' });
         } else {
           await saving; // the login must be in the database before reconnecting, so a server restart stays logged in
           await setState({ connection: 'disconnected', qr: null, lastError: update.lastDisconnect?.error?.message || null });
+          failures += 1;
         }
-        failures += 1;
         const linked = Boolean(auth?.state?.creds?.me?.id);
-        const delayMs = code === DisconnectReason.restartRequired ? 0
+        const delayMs = code === DisconnectReason.loggedOut || code === DisconnectReason.restartRequired ? 0
           : linked || failures <= 2 ? Math.min(5_000 * failures, 60_000)
           : Math.min(30_000 * 2 ** (failures - 3), 15 * 60_000);
         schedule(delayMs);
@@ -112,6 +113,18 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
       await saving;
       auth = null; // another copy may take over and change the login; the next start reads it fresh
       await setState({ connection: 'disconnected', qr: null });
+    },
+    // Admin "reconnect": resets backoff and opens a fresh socket / QR right away.
+    async reconnect() {
+      clearTimeout(reconnectTimer);
+      failures = 0;
+      const socket = sock;
+      sock = null;
+      connected = false;
+      socket?.end(undefined);
+      await saving;
+      await setState({ reconnectRequested: false });
+      if (running) schedule(0);
     },
     // Admin "unlink": removes this device from the phone and forgets the session; a new QR follows.
     async logout() {

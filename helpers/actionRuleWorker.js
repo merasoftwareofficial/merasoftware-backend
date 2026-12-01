@@ -17,7 +17,6 @@ const { resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueD
 const DAY = 86400000;
 const HOUR = 3600000;
 const LOCK_MS = 120000;
-const REPEAT_SLOT_BUFFER_MS = 30 * 60 * 1000;
 const OPEN = ['unpaid', 'partially_paid', 'overdue'];
 const BILLED = ['project', 'plan_renewal'];
 // Fail-closed SSOT filter: only new Automated Message System trails (`trailId != null`) run unless legacy mode is explicitly opted in.
@@ -120,8 +119,7 @@ function addLocalCalendarDays(year, month, day, deltaDays) {
 function nextWindowSlotAfter(afterMs, everyDays, perDay, windowStart, windowEnd, timeZone) {
   const base = getZonedParts(new Date(afterMs), timeZone);
   const todaySlots = computeWindowSlotsForDay(base.year, base.month, base.day, timeZone, windowStart, windowEnd, perDay);
-  const minMs = afterMs + REPEAT_SLOT_BUFFER_MS;
-  const laterToday = todaySlots.find(d => +d >= minMs);
+  const laterToday = todaySlots.find(d => +d > afterMs);
   if (laterToday) return laterToday;
   const nextCal = addLocalCalendarDays(base.year, base.month, base.day, Math.max(1, everyDays));
   const nextSlots = computeWindowSlotsForDay(nextCal.year, nextCal.month, nextCal.day, timeZone, windowStart, windowEnd, perDay);
@@ -411,10 +409,9 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
   if (repeatMode !== 'off' && windowStart) {
     const tz = resolveTimeZoneForRule(rule, ctx?.client?.phone || '');
     const lastMs = +last.dueAt;
-    const minMs = lastMs + REPEAT_SLOT_BUFFER_MS;
     const baseCal = getZonedParts(new Date(lastMs), tz);
     const todaySlots = everyDays === 1
-      ? computeWindowSlotsForDay(baseCal.year, baseCal.month, baseCal.day, tz, windowStart, windowEnd, perDay).filter(d => +d >= minMs)
+      ? computeWindowSlotsForDay(baseCal.year, baseCal.month, baseCal.day, tz, windowStart, windowEnd, perDay).filter(d => +d > lastMs)
       : [];
     if (repeatMode === 'permanent') {
       if (todaySlots.length) {
@@ -1282,6 +1279,9 @@ async function planProjectedMonthlyRuns() {
   if (!orders.length) return 0;
   const needsUploadCheck = rules.some(rule => ruleConditionsOf(rule).includes('upload_pending'));
   const needsPendingCheck = rules.some(rule => ruleConditionsOf(rule).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
+  const needsPaidCheck = rules.some(rule => ruleConditionsOf(rule).includes('paid'));
+  const istToday = getZonedParts(new Date(), 'Asia/Kolkata');
+  const todayStart = zonedWallTimeToUtc(istToday.year, istToday.month, istToday.day, 0, 0, 'Asia/Kolkata');
   const ruleIds = rules.map(rule => rule._id);
   let planned = 0;
   for (const order of orders) {
@@ -1290,10 +1290,11 @@ async function planProjectedMonthlyRuns() {
     const packageSlug = packageSlugOf(order);
     const hasUploaded = needsUploadCheck ? await orderHasUpload(order) : false;
     const isPendingApproval = needsPendingCheck ? await orderHasPendingApproval(order) : false;
+    const isPaid = needsPaidCheck ? await orderFullyPaid(order._id) : false;
     const remainingLimit = orderRemainingLimit(order);
     const progress = Number(order.projectProgress || 0);
     const ctx = {
-      invoice: null, order, isPaid: false, isPendingApproval, isInstallmentDue: false,
+      invoice: null, order, isPaid, isPendingApproval, isInstallmentDue: false,
       progress, remainingLimit, isMonthly: true, packageSlug, hasUploaded, originSurface: '',
       dueDate: candidate.due, graceEndDate: candidate.graceEndDate || candidate.due,
       expiryDate: candidate.due, deadlineDate: order.expectedCompletionDate || candidate.due,
@@ -1305,13 +1306,14 @@ async function planProjectedMonthlyRuns() {
     for (const rule of rules) {
       if (!rule.activatedAt) continue;
       const activatedAt = new Date(rule.activatedAt);
-      const startedAfterActivation = order.serviceStartNotifiedAt && new Date(order.serviceStartNotifiedAt) >= activatedAt;
-      if (!startedAfterActivation && candidate.due <= activatedAt) continue;
+      const cutoff = activatedAt > todayStart ? todayStart : activatedAt;
+      const startedAfterActivation = order.serviceStartNotifiedAt && new Date(order.serviceStartNotifiedAt) >= cutoff;
+      if (!startedAfterActivation && candidate.due <= cutoff) continue;
       if (!ruleMatchesContext(rule, ctx)) continue;
-      matchedForOrder.push({ rule, activatedAt, startedAfterActivation });
+      matchedForOrder.push({ rule, cutoff, startedAfterActivation });
     }
     const effectiveSet = new Set(filterOverriddenRules(matchedForOrder.map(m => m.rule)));
-    for (const { rule, activatedAt, startedAfterActivation } of matchedForOrder) {
+    for (const { rule, cutoff, startedAfterActivation } of matchedForOrder) {
       if (!effectiveSet.has(rule)) continue;
       const dueSteps = (rule.steps || []).filter(st => ['before_due', 'on_due', 'after_due'].includes(st.timingRef));
       if (!dueSteps.length) continue;
@@ -1326,7 +1328,7 @@ async function planProjectedMonthlyRuns() {
         details: { dueDate: candidate.due },
       };
       for (const run of planRuns({ ...rule, steps: dueSteps }, fakeEvent, candidate.due, ctx)) {
-        if (!startedAfterActivation && run.dueAt < activatedAt) continue;
+        if (!startedAfterActivation && run.dueAt < cutoff) continue;
         const stepKey = `${run.ruleId}:${run.ruleRevision}:${run.step}`;
         if (existingKeys.has(stepKey)) continue;
         const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
@@ -1434,4 +1436,266 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
   return { dryRun, count, enrolled, samples };
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };
+const ORDER_SYNC_ACTIONS = new Set([
+  'plan.started', 'package.purchased', 'project.created', 'project.step_updated',
+  'plan.work_updated', 'plan.upload_updated', 'plan.expired',
+  'order.upi_pending', 'plan.payment_rejected', 'payment.received',
+]);
+
+async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {}) {
+  const now = new Date();
+  const nowMs = +now;
+  const istToday = getZonedParts(now, 'Asia/Kolkata');
+  const todayStart = zonedWallTimeToUtc(istToday.year, istToday.month, istToday.day, 0, 0, 'Asia/Kolkata');
+  const ruleFilter = {
+    ...activeRuleFilter(),
+    startMode: { $in: [null, 'event'] },
+    kind: 'reminder',
+    enabled: true,
+    control: { $in: ['auto', 'review'] },
+    ...(trailId ? { trailId } : {}),
+  };
+  const allRules = await Rule.find(ruleFilter).lean();
+  const orderRules = allRules.filter(r => {
+    const acts = Array.isArray(r.actions) && r.actions.length ? r.actions : [r.action];
+    return acts.some(a => ORDER_SYNC_ACTIONS.has(a));
+  });
+  const invoiceRules = allRules.filter(r => {
+    const acts = Array.isArray(r.actions) && r.actions.length ? r.actions : [r.action];
+    return acts.includes('invoice.created');
+  });
+
+  const report = {
+    dryRun: Boolean(dryRun),
+    checkedOrders: 0,
+    checkedInvoices: 0,
+    matchedCount: 0,
+    scheduledCount: 0,
+    alreadyScheduledCount: 0,
+    byTrigger: [],
+  };
+  if (!orderRules.length && !invoiceRules.length) return report;
+
+  const byTrigMap = new Map();
+  const bumpTrig = (action, field) => {
+    const label = ACTIONS[action]?.label || action;
+    const entry = byTrigMap.get(action) || { action, label, matched: 0, scheduled: 0, alreadyScheduled: 0 };
+    entry[field]++;
+    byTrigMap.set(action, entry);
+  };
+
+  const canEnrollOccurrence = async (rule, occurrenceKey) => {
+    const history = await Run.find({ source: 'action', occurrenceKey })
+      .select('ruleId status reason')
+      .lean();
+    if (history.some(r => String(r.ruleId) === String(rule._id) && ['scheduled', 'queued'].includes(r.status))) {
+      return { ok: false, alreadyScheduled: true };
+    }
+    if (history.some(r => r.status === 'cancelled' && r.reason && r.reason !== 'Trail updated or paused.')) {
+      return { ok: false, alreadyScheduled: false };
+    }
+    if ((rule.repeat?.mode || 'off') === 'off' && history.some(r => r.status === 'sent')) {
+      return { ok: false, alreadyScheduled: false };
+    }
+    return { ok: true, alreadyScheduled: false };
+  };
+
+  if (orderRules.length) {
+    const orders = await Order.find({
+      orderVisibility: { $ne: 'cancelled' },
+      status: { $ne: 'completed' },
+      servicePlanStatus: { $ne: 'cancelled' },
+    }).select(ORDER_CONTEXT_SELECT).sort({ updatedAt: -1 }).limit(500).lean();
+    report.checkedOrders = orders.length;
+
+    const userIds = [...new Set(orders.map(o => o.userId).filter(Boolean).map(String))];
+    const users = userIds.length ? await User.find({ _id: { $in: userIds } }).select('phone').lean() : [];
+    const phoneByUser = new Map(users.map(u => [String(u._id), u.phone || '']));
+
+    const needsUploadCheck = orderRules.some(r => ruleConditionsOf(r).includes('upload_pending'));
+    const needsPendingCheck = orderRules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
+    const { dueInstallment } = require('./projectDuePayment');
+
+    for (const order of orders) {
+      const isPaid = await orderFullyPaid(order._id);
+      const hasUploaded = needsUploadCheck ? await orderHasUpload(order) : false;
+      const isPendingApproval = (!isPaid && needsPendingCheck) ? await orderHasPendingApproval(order) : false;
+      const dueInst = dueInstallment(order);
+      const isInstallmentDue = !!dueInst;
+      const ctx = {
+        invoice: null,
+        order,
+        client: { phone: phoneByUser.get(String(order.userId)) || '' },
+        isPaid,
+        isPendingApproval,
+        isInstallmentDue,
+        progress: Number(order.projectProgress || 0),
+        remainingLimit: orderRemainingLimit(order),
+        isMonthly: !!order.salesPackage || !!order.isServicePlan,
+        isOfferPayment: !!order.paymentPolicy,
+        offerOffsets: Array.isArray(order.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [],
+        packageSlug: packageSlugOf(order),
+        hasUploaded,
+        originSurface: '',
+        dueDate: dueInst?.dueDate || order.serviceNextBillingDate || null,
+        expiryDate: order.serviceNextBillingDate || null,
+        deadlineDate: order.expectedCompletionDate || null,
+      };
+
+      const matchedRules = [];
+      for (const rule of orderRules) {
+        const acts = Array.isArray(rule.actions) && rule.actions.length ? rule.actions : [rule.action];
+        const onlyExpired = acts.every(a => a === 'plan.expired');
+        if (onlyExpired && order.servicePlanStatus !== 'expired') continue;
+        if (!onlyExpired && order.servicePlanStatus === 'expired') continue;
+        const onlyUpiPending = acts.every(a => a === 'order.upi_pending');
+        if (onlyUpiPending && !isPendingApproval) continue;
+        const onlyStarted = acts.every(a => a === 'plan.started' || a === 'package.purchased');
+        if (onlyStarted && !order.isServicePlan && order.orderVisibility === 'pending-approval') continue;
+        const stops = Array.isArray(rule.stopOn) ? rule.stopOn : [];
+        if (stops.includes('upload.completed') && hasUploaded) continue;
+        if (stops.includes('payment.received') && isPaid) continue;
+        if (!ruleMatchesContext(rule, ctx)) continue;
+        matchedRules.push(rule);
+      }
+
+      for (const rule of filterOverriddenRules(matchedRules)) {
+        const occurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${order._id}` : `sync:${rule._id}:order:${order._id}`;
+        const gate = await canEnrollOccurrence(rule, occurrenceKey);
+        if (!gate.ok) {
+          if (gate.alreadyScheduled) {
+            report.alreadyScheduledCount++;
+            bumpTrig(rule.action, 'alreadyScheduled');
+          }
+          continue;
+        }
+        const fakeEvent = {
+          action: rule.action,
+          key: occurrenceKey,
+          entityId: order._id,
+          orderId: order._id,
+          clientId: order.userId || null,
+          leadId: null,
+          occurredAt: now,
+          matchKeys: [`order:${order._id}`],
+          details: { dueDate: ctx.dueDate },
+        };
+        let planned = planRuns(rule, fakeEvent, ctx.dueDate, ctx);
+        if (!planned.length) continue;
+        if (parseHHMM(rule.repeat?.windowStart) !== null && planned[0] && +planned[0].dueAt <= nowMs + 60000) {
+          const tz = resolveTimeZoneForRule(rule, ctx.client.phone);
+          const everyDays = Math.max(1, Number(rule.repeat?.everyDays || 1));
+          const perDay = Math.max(1, Number(rule.repeat?.perDay || 1));
+          const cal = getZonedParts(now, tz);
+          const todaySlots = computeWindowSlotsForDay(cal.year, cal.month, cal.day, tz, rule.repeat.windowStart, rule.repeat.windowEnd, perDay);
+          const inWindow = todaySlots.length && (+now >= +todaySlots[0] && +now <= +todaySlots[todaySlots.length - 1]);
+          if (!inWindow) {
+            planned[0].dueAt = nextWindowSlotAfter(nowMs, everyDays, perDay, rule.repeat.windowStart, rule.repeat.windowEnd, tz);
+          }
+        }
+        report.matchedCount++;
+        bumpTrig(rule.action, 'matched');
+        if (!dryRun) {
+          for (const run of planned) {
+            const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
+            await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
+          }
+          report.scheduledCount++;
+          bumpTrig(rule.action, 'scheduled');
+        }
+      }
+    }
+  }
+
+  if (invoiceRules.length) {
+    const invoices = await Invoice.find({ invoiceType: { $in: BILLED }, status: { $in: OPEN } })
+      .select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt')
+      .sort({ dueDate: 1 }).limit(500).lean();
+    report.checkedInvoices = invoices.length;
+
+    const invOrderIds = [...new Set(invoices.map(i => i.orderId).filter(Boolean).map(String))];
+    const invOrders = invOrderIds.length ? await Order.find({ _id: { $in: invOrderIds } }).select(ORDER_CONTEXT_SELECT).lean() : [];
+    const orderMap = new Map(invOrders.map(o => [String(o._id), o]));
+    const invUserIds = [...new Set(invoices.map(i => i.userId).filter(Boolean).map(String))];
+    const invUsers = invUserIds.length ? await User.find({ _id: { $in: invUserIds } }).select('phone').lean() : [];
+    const invPhoneByUser = new Map(invUsers.map(u => [String(u._id), u.phone || '']));
+    const needsUploadCheck = invoiceRules.some(r => ruleConditionsOf(r).includes('upload_pending'));
+    const needsPendingCheck = invoiceRules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
+
+    for (const invoice of invoices) {
+      const order = invoice.orderId ? orderMap.get(String(invoice.orderId)) || null : null;
+      if (order?.orderVisibility === 'cancelled') continue;
+      const dueDate = invoice.dueDate || order?.serviceNextBillingDate || invoice.createdAt;
+      if (!dueDate) continue;
+      const ctx = {
+        invoice,
+        order,
+        client: { phone: invPhoneByUser.get(String(invoice.userId)) || '' },
+        isPaid: false,
+        isPendingApproval: (needsPendingCheck && order) ? await orderHasPendingApproval(order) : false,
+        isInstallmentDue: Boolean(invoice.installmentNumber),
+        progress: Number(order?.projectProgress || 0),
+        remainingLimit: orderRemainingLimit(order),
+        isMonthly: invoice.invoiceType === 'plan_renewal' || !!order?.salesPackage || !!order?.isServicePlan,
+        isOfferPayment: !!order?.paymentPolicy,
+        offerOffsets: Array.isArray(order?.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [],
+        packageSlug: packageSlugOf(order),
+        hasUploaded: needsUploadCheck ? await orderHasUpload(order) : false,
+        originSurface: '',
+        dueDate,
+        expiryDate: order?.serviceNextBillingDate || null,
+        deadlineDate: order?.expectedCompletionDate || null,
+      };
+      const matched = invoiceRules.filter(r => ruleMatchesContext(r, ctx));
+      for (const rule of filterOverriddenRules(matched)) {
+        const occurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${invoice._id}` : `sync:${rule._id}:invoice:${invoice._id}`;
+        const gate = await canEnrollOccurrence(rule, occurrenceKey);
+        if (!gate.ok) {
+          if (gate.alreadyScheduled) {
+            report.alreadyScheduledCount++;
+            bumpTrig(rule.action, 'alreadyScheduled');
+          }
+          continue;
+        }
+        const fakeEvent = {
+          action: 'invoice.created',
+          key: occurrenceKey,
+          entityId: invoice._id,
+          orderId: invoice.orderId || null,
+          clientId: invoice.userId || null,
+          leadId: null,
+          occurredAt: invoice.createdAt || now,
+          matchKeys: [`invoice:${invoice._id}`, ...(invoice.orderId ? [`order:${invoice.orderId}`] : [])],
+          details: { dueDate },
+        };
+        const runs = planRuns(rule, fakeEvent, dueDate, ctx).filter(r => +new Date(r.dueAt) >= +todayStart);
+        if (!runs.length) continue;
+        report.matchedCount++;
+        bumpTrig(rule.action, 'matched');
+        if (!dryRun) {
+          for (const run of runs) {
+            const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
+            await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
+          }
+          report.scheduledCount++;
+          bumpTrig(rule.action, 'scheduled');
+        }
+      }
+    }
+  }
+
+  if (!dryRun) {
+    const projectedCount = await planProjectedMonthlyRuns().catch(() => 0);
+    if (projectedCount > 0) {
+      report.scheduledCount += projectedCount;
+      bumpTrig('invoice.created', 'matched');
+      const entry = byTrigMap.get('invoice.created');
+      if (entry) entry.scheduled += projectedCount;
+    }
+  }
+
+  report.byTrigger = [...byTrigMap.values()];
+  return report;
+}
+
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };

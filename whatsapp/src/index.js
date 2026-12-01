@@ -104,6 +104,7 @@ if (!config.senderEnabled) {
       const before = wake.version();
       const state = await State.findById(STATE_ID).select('-qr').lean();
       if (state?.logoutRequested) await connection.logout();
+      if (state?.reconnectRequested) await connection.reconnect();
       const result = await bandwidthTracker.runWithProcess('WhatsApp Worker', 'worker', () => sender.step(state));
       if (['empty', 'paused', 'offline'].includes(result.reason)) {
         const retryMs = result.nextDueAt ? Math.max(1000, new Date(result.nextDueAt).getTime() - Date.now()) : IDLE_SAFETY_MS;
