@@ -10,22 +10,37 @@ const { byKey: EMAIL_BY_KEY, isCustomerTriggered } = require('./emailCatalog');
 const { readPackages } = require('./salesPackages');
 const Product = require('../models/productModel');
 
+const SCOPE_PACKAGES_TTL_MS = 60 * 1000;
+let scopePackagesCache = { items: null, expiresAt: 0, inflight: null };
+
 async function loadScopePackages() {
-  const [catalogue, plans] = await Promise.all([
-    readPackages().catch(() => []),
-    Product.find({ category: 'service_plan', isServicePlan: true, retiredAt: null, archivedAt: null })
-      .select('_id serviceName')
-      .sort({ serviceName: 1 })
-      .lean()
-      .catch(() => []),
-  ]);
-  const pkgItems = (Array.isArray(catalogue) ? catalogue : [])
-    .filter(p => p && (p.slug || p.id))
-    .map(p => ({ slug: p.slug || p.id, name: p.name || p.slug || p.id }));
-  const planItems = (Array.isArray(plans) ? plans : [])
-    .filter(p => p && p._id)
-    .map(p => ({ slug: `plan:${String(p._id)}`, name: `Plan: ${p.serviceName || String(p._id)}` }));
-  return [...pkgItems, ...planItems];
+  const now = Date.now();
+  if (scopePackagesCache.items && now < scopePackagesCache.expiresAt) {
+    return scopePackagesCache.items;
+  }
+  if (scopePackagesCache.inflight) return scopePackagesCache.inflight;
+  scopePackagesCache.inflight = (async () => {
+    const [catalogue, plans] = await Promise.all([
+      readPackages().catch(() => []),
+      Product.find({ category: 'service_plan', isServicePlan: true, retiredAt: null, archivedAt: null })
+        .select('_id serviceName')
+        .sort({ serviceName: 1 })
+        .lean()
+        .catch(() => []),
+    ]);
+    const pkgItems = (Array.isArray(catalogue) ? catalogue : [])
+      .filter(p => p && (p.slug || p.id))
+      .map(p => ({ slug: p.slug || p.id, name: p.name || p.slug || p.id }));
+    const planItems = (Array.isArray(plans) ? plans : [])
+      .filter(p => p && p._id)
+      .map(p => ({ slug: `plan:${String(p._id)}`, name: `Plan: ${p.serviceName || String(p._id)}` }));
+    const items = [...pkgItems, ...planItems];
+    scopePackagesCache = { items, expiresAt: Date.now() + SCOPE_PACKAGES_TTL_MS, inflight: null };
+    return items;
+  })().finally(() => {
+    scopePackagesCache.inflight = null;
+  });
+  return scopePackagesCache.inflight;
 }
 
 // Maps Actions-list IDs (Reminder-mapping.md §A) to built-in templates and legacy reminders/automations.
