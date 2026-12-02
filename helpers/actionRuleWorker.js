@@ -1281,7 +1281,14 @@ async function dispatchRun(runId, now = new Date()) {
 // When the worker was down, several steps of one occurrence can be due at once: send only the
 // latest message step and mark older message steps skipped, so a customer never gets a burst.
 // Non-message runs (`system_action`, `stage_handoff`) always run in deterministic order after messages.
+async function isActionQueuePaused() {
+  const { State, STATE_ID } = require('../whatsapp/src/models');
+  const doc = await State.findById(STATE_ID).select('actionQueuePaused').lean();
+  return Boolean(doc?.actionQueuePaused);
+}
+
 async function dispatchDue(now = new Date(), limit = 100) {
+  if (await isActionQueuePaused()) return 0;
   const due = await Run.find({ source: 'action', status: 'scheduled', dueAt: { $lte: now } }).sort({ dueAt: 1 }).limit(limit).lean();
   const messageRuns = due.filter(r => !r.runKind || r.runKind === 'message');
   const systemActionRuns = due.filter(r => r.runKind === 'system_action');
@@ -1843,4 +1850,4 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   return report;
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, isActionQueuePaused };

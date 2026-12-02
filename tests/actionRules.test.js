@@ -2148,6 +2148,45 @@ test('syncActiveOrdersAndInvoices respects selectedKeys when provided', async ()
   assert.equal(await Run.countDocuments({ entityId: orderB._id }), 0);
 });
 
+test('actionQueuePaused holds dispatchDue until resumed', async () => {
+  const { State, STATE_ID } = require('../whatsapp/src/models');
+  const user = await User.create({ name: 'Pause Test', email: 'pause@example.com', phone: '9988367520', isActive: true });
+  const rule = await Rule.create({
+    name: 'Pause test rule',
+    createdBy: admin._id,
+    action: 'plan.started',
+    kind: 'reminder',
+    enabled: true,
+    control: 'auto',
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'email', subject: 'Hi', text: 'Test' }],
+    stopOn: ['project.completed'],
+    revision: 1,
+  });
+  const run = await Run.create({
+    ruleId: rule._id,
+    ruleRevision: 1,
+    source: 'action',
+    action: 'plan.started',
+    occurrenceKey: `pause:${user._id}`,
+    step: 0,
+    entityId: user._id,
+    clientId: user._id,
+    dueAt: new Date(Date.now() - 60_000),
+    channel: 'email',
+    subject: 'Hi',
+    text: 'Test',
+    status: 'scheduled',
+  });
+
+  await State.updateOne({ _id: STATE_ID }, { $set: { actionQueuePaused: true } }, { upsert: true });
+  assert.equal(await worker.isActionQueuePaused(), true);
+  assert.equal(await worker.dispatchDue(new Date()), 0);
+  assert.equal((await Run.findById(run._id).lean()).status, 'scheduled');
+
+  await State.updateOne({ _id: STATE_ID }, { $set: { actionQueuePaused: false } }, { upsert: true });
+  assert.equal(await worker.isActionQueuePaused(), false);
+});
+
 test('cleanRule preserves repeat windowStart/windowEnd/timezoneMode and updateTrail auto-resyncs active orders', async () => {
   const Order = require('../models/orderProductModel');
   const { createTrail, updateTrail } = require('../helpers/communicationTrails');

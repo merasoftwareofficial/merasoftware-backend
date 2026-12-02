@@ -52,6 +52,7 @@ const stateSchema = new mongoose.Schema({
   qrAt: Date,
   phone: String, // linked WhatsApp account
   paused: { type: Boolean, default: false },
+  actionQueuePaused: { type: Boolean, default: false },
   logoutRequested: { type: Boolean, default: false },
   reconnectRequested: { type: Boolean, default: false },
   day: String, // YYYY-MM-DD in India time; sentToday belongs to this day (a count to show, not a limit)
