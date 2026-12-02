@@ -654,6 +654,9 @@ async function updateTrail(id, raw, actorId) {
   existing.revision = (existing.revision || 1) + 1;
   await existing.save();
   await syncCompiledRules(existing, compiled, actorId || existing.createdBy);
+  if (existing.enabled && existing.control !== 'off') {
+    await require('./actionRuleWorker').syncActiveOrdersAndInvoices({ dryRun: false, trailId: existing._id }).catch(() => null);
+  }
   return existing.toObject();
 }
 
@@ -686,6 +689,9 @@ async function setTrailEnabled(id, enabled) {
       { $set: { enabled: existing.enabled, control: existing.enabled ? 'auto' : 'off', activatedAt: existing.activatedAt } },
     ),
   ]);
+  if (existing.enabled && existing.control !== 'off') {
+    await require('./actionRuleWorker').syncActiveOrdersAndInvoices({ dryRun: false, trailId: existing._id }).catch(() => null);
+  }
   return existing.toObject();
 }
 

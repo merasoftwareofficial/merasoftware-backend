@@ -2091,3 +2091,80 @@ test('syncActiveOrdersAndInvoices batches queries, excludes inactive users, and 
   const runs = await Run.find({ entityId: activeOrder._id }).lean();
   assert.equal(runs.length, 1);
 });
+
+test('cleanRule preserves repeat windowStart/windowEnd/timezoneMode and updateTrail auto-resyncs active orders', async () => {
+  const Order = require('../models/orderProductModel');
+  const { createTrail, updateTrail } = require('../helpers/communicationTrails');
+  const activeUser = await User.create({ name: 'SLN Test', email: 'sln@example.com', phone: '9988367502', isActive: true });
+  const order = await Order.create({
+    userId: activeUser._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    projectProgress: 0,
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    price: 3000,
+    orderItems: [{ name: 'Website Update Plan' }],
+    createdAt: new Date('2026-12-01T10:00:00Z'),
+  });
+
+  const cleaned = cleanRule({
+    name: 'Window Test',
+    action: 'plan.started',
+    kind: 'reminder',
+    control: 'auto',
+    steps: [{ timingRef: 'on_due', unit: 'days', days: 0, channel: 'email', subject: 'Hi', text: 'Hello {{name}}' }],
+    repeat: { mode: 'permanent', everyDays: 1, perDay: 2, windowStart: '10:00', windowEnd: '19:00', timezoneMode: 'ist' },
+    stopOn: ['project.completed'],
+  });
+  assert.equal(cleaned.repeat.windowStart, '10:00');
+  assert.equal(cleaned.repeat.windowEnd, '19:00');
+  assert.equal(cleaned.repeat.timezoneMode, 'ist');
+
+  const trail = await createTrail({
+    triggers: ['plan.started'],
+    scope: 'all',
+    enabled: true,
+    control: 'auto',
+    reminders: [{
+      audience: 'client',
+      condition: 'paid',
+      conditions: ['paid', 'upload_pending'],
+      repeatMode: 'permanent',
+      repeatEveryDays: 1,
+      repeatPerDay: 2,
+      repeatWindowStart: '10:00',
+      repeatWindowEnd: '19:00',
+      clientSteps: [{ pos: 'on', unit: 'days', amount: 0, channel: 'email', subject: 'Upload', text: 'Upload {{name}}' }],
+      stopOn: ['project.completed'],
+    }],
+  }, admin._id);
+
+  await updateTrail(trail._id, {
+    triggers: ['plan.started'],
+    scope: 'all',
+    enabled: true,
+    control: 'auto',
+    reminders: [{
+      audience: 'client',
+      condition: 'paid',
+      conditions: ['paid', 'upload_pending'],
+      repeatMode: 'permanent',
+      repeatEveryDays: 1,
+      repeatPerDay: 2,
+      repeatWindowStart: '11:30',
+      repeatWindowEnd: '20:30',
+      clientSteps: [{ pos: 'on', unit: 'days', amount: 0, channel: 'email', subject: 'Upload Updated', text: 'Upload {{name}}' }],
+      stopOn: ['project.completed'],
+    }],
+  }, admin._id);
+
+  const savedRules = await Rule.find({ trailId: trail._id, kind: 'reminder' }).lean();
+  assert.equal(savedRules.length, 1);
+  assert.equal(savedRules[0].repeat.windowStart, '11:30');
+  assert.equal(savedRules[0].repeat.windowEnd, '20:30');
+
+  const activeRuns = await Run.find({ entityId: order._id, status: 'scheduled' }).lean();
+  assert.ok(activeRuns.length >= 1);
+  assert.equal(activeRuns[0].subject, 'Upload Updated');
+});

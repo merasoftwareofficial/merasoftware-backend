@@ -202,11 +202,20 @@ function cleanRule(raw = {}) {
     systemActions,
     scope: { kind: scopeKind, packageSlug, includedPackages, excludedPackages, overrideUniversal: raw.scope?.overrideUniversal !== false },
     steps: clean,
-    repeat: (repeatMode === 'permanent' || repeatMode === 'until_due')
-      ? { mode: repeatMode, forDays: 0, everyDays, times: 0, perDay }
-      : times
-        ? (rawRepeatMode ? { mode: 'limited', forDays, everyDays, times, perDay } : { everyDays, times, perDay })
-        : { times: 0, perDay: 1 },
+    repeat: (() => {
+      const windowStart = typeof raw.repeat?.windowStart === 'string' && /^\d{2}:\d{2}$/.test(raw.repeat.windowStart.trim()) ? raw.repeat.windowStart.trim() : '';
+      const windowEnd = typeof raw.repeat?.windowEnd === 'string' && /^\d{2}:\d{2}$/.test(raw.repeat.windowEnd.trim()) ? raw.repeat.windowEnd.trim() : '';
+      const timezoneMode = raw.repeat?.timezoneMode === 'client_local' ? 'client_local' : 'ist';
+      if (repeatMode === 'permanent' || repeatMode === 'until_due') {
+        return { mode: repeatMode, forDays: 0, everyDays, times: 0, perDay, windowStart, windowEnd, timezoneMode };
+      }
+      if (times) {
+        return rawRepeatMode
+          ? { mode: 'limited', forDays, everyDays, times, perDay, windowStart, windowEnd, timezoneMode }
+          : { everyDays, times, perDay, windowStart, windowEnd, timezoneMode };
+      }
+      return { times: 0, perDay: 1, windowStart: '', windowEnd: '', timezoneMode: 'ist' };
+    })(),
     stopOn,
     doAlso,
     control,
