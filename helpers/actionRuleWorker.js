@@ -157,16 +157,19 @@ async function orderHasUpload(order) {
 
 function orderRemainingLimit(order) {
   if (!order) return null;
-  if (typeof order.currentMonthUpdatesRemaining === 'number' && Number.isFinite(order.currentMonthUpdatesRemaining)) {
-    return order.currentMonthUpdatesRemaining;
-  }
   if (order.demoMode?.active && typeof order.demoMode.uploadsRemaining === 'number') {
     return order.demoMode.uploadsRemaining;
+  }
+  if (order.isServicePlan && (order.servicePlanSnapshot?.portalAccessCount != null || order.servicePlanSnapshot?.limitScope)) {
+    return require('./serviceAllowance').uploadAllowanceNow(order).remaining;
+  }
+  if (typeof order.currentMonthUpdatesRemaining === 'number' && Number.isFinite(order.currentMonthUpdatesRemaining)) {
+    return order.currentMonthUpdatesRemaining;
   }
   return null;
 }
 
-const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
+const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
 
 async function orderHasPendingApproval(order) {
   if (!order?._id) return false;
@@ -711,7 +714,7 @@ async function stillValid(run) {
     }
   } else if (entityType === 'invoice') {
     if (String(run.occurrenceKey || '').startsWith('projected:')) {
-      order = await Order.findById(run.entityId).select('orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleNumber createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments').lean();
+      order = await Order.findById(run.entityId).select(ORDER_CONTEXT_SELECT).lean();
       const { isFinalCycle } = require('./serviceBillingSchedule');
       if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus !== 'active' || order.serviceAutoRenewalStoppedAt || isFinalCycle(order, order.serviceCurrentCycleNumber)) {
         return { ok: false, reason: 'Renewal is stopped or paused.' };
@@ -724,13 +727,13 @@ async function stillValid(run) {
       if (!invoice || invoice.status === 'cancelled') return { ok: false, reason: 'Invoice is unavailable.' };
       if (rule.scope?.kind === 'offer_payment' && invoice.offerRemindersPaused) return { ok: false, reason: 'Offer reminders are paused for this invoice.' };
       if (waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
-      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
+      order = invoice.orderId ? await Order.findById(invoice.orderId).select(ORDER_CONTEXT_SELECT).lean() : null;
       if (order && (order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus === 'cancelled')) {
         return { ok: false, reason: 'Project or plan is unavailable.' };
       }
     }
   } else {
-    order = await Order.findById(run.entityId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean();
+    order = await Order.findById(run.entityId).select(ORDER_CONTEXT_SELECT).lean();
     if (!order && run.action === 'plan.payment_rejected') {
       const Transaction = require('../models/transactionModel');
       const rejectedTx = await Transaction.findById(run.entityId).select('status amount rejectionReason').lean();
@@ -1080,17 +1083,32 @@ async function executeSystemActions(run, check, values, render, now = new Date()
 
 function resolveWorkStatus(order, remLimit) {
   if (!order) return '';
-  const progressNum = Number(order.projectProgress || 0);
-  const hasProgress = Number.isFinite(progressNum) && progressNum > 0;
-  const hasLimit = remLimit !== null;
-  const limitText = hasLimit ? `${remLimit} update${remLimit === 1 ? '' : 's'} left` : '';
-  if (hasProgress && hasLimit) return `${progressNum}% (${limitText})`;
-  if (hasProgress) return `${progressNum}%`;
-  if (hasLimit) return limitText;
-  return '0%';
+  const rawProg = Number(order.projectProgress || 0);
+  const progressNum = Number.isFinite(rawProg) ? Math.max(0, Math.min(100, rawProg)) : 0;
+  if (progressNum >= 100) return '100% completed';
+  const limitText = n => `${n} update${n === 1 ? '' : 's'} remaining`;
+  if (progressNum > 0) {
+    if (remLimit !== null) {
+      return remLimit > 0
+        ? `${progressNum}% completed with ${limitText(remLimit)}`
+        : `${progressNum}% completed (0 updates remaining)`;
+    }
+    return `${progressNum}% completed`;
+  }
+  if (order.isServicePlan) {
+    const planState = order.servicePlanStatus === 'expired' ? 'expired' : order.servicePlanStatus === 'paused' ? 'paused' : 'active';
+    if (order.servicePlanSnapshot?.limitScope === 'unlimited') return `${planState} with unlimited updates available`;
+    if (remLimit !== null) {
+      return remLimit > 0
+        ? `${planState} with ${limitText(remLimit)}`
+        : (planState === 'active' ? 'all updates used (0 remaining)' : `${planState} (0 updates remaining)`);
+    }
+  }
+  if (remLimit !== null) return remLimit > 0 ? `active with ${limitText(remLimit)}` : 'all updates used (0 remaining)';
+  return '0% completed';
 }
 
-function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', now = new Date() } = {}) {
+function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', clientCredentials = '', now = new Date() } = {}) {
   const planName =
     order?.salesPackage?.packageName ||
     order?.salesPackage?.name ||
@@ -1163,6 +1181,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     orderLink: projectLink || planLink,
     portalLink: rootPortalLink,
     link: primaryLink,
+    clientCredentials: String(clientCredentials || ''),
   };
 }
 
@@ -1176,7 +1195,11 @@ async function dispatchRun(runId, now = new Date()) {
     const check = await stillValid(run);
     if (!check.ok) { await finish('cancelled', { reason: check.reason }); return 'cancelled'; }
     const { client, invoice, order, transaction, contacts } = check;
-    const values = buildActionMessageValues({ client, invoice, order, transaction, action: run.action, now });
+    const needsCredentials = /clientCredentials/i.test(`${run.subject || ''} ${run.text || ''}`);
+    const clientCredentials = needsCredentials
+      ? await require('./clientCredentialsFormatter').resolveClientCredentialsText(client)
+      : '';
+    const values = buildActionMessageValues({ client, invoice, order, transaction, action: run.action, clientCredentials, now });
     const { render } = require('./emailMarkup');
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);
@@ -1333,7 +1356,7 @@ async function planProjectedMonthlyRuns() {
     orderVisibility: { $ne: 'cancelled' },
     servicePlanStatus: 'active',
     serviceAutoRenewalStoppedAt: null,
-  }).select('userId productId isServicePlan salesPackage servicePlanSnapshot orderItems servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt createdAt currentMonthUpdatesRemaining demoMode projectProgress installments expectedCompletionDate').lean();
+  }).select(ORDER_CONTEXT_SELECT).lean();
   if (!orders.length) return 0;
   const needsUploadCheck = rules.some(rule => ruleConditionsOf(rule).includes('upload_pending'));
   const needsPendingCheck = rules.some(rule => ruleConditionsOf(rule).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));

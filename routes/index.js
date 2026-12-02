@@ -238,6 +238,20 @@ router.patch('/integration/contact-request', require('../controller/lead/contact
 router.post("/admin/clients/:customerId/documents", authToken, upload.any(), uploadClientDocumentController);
 router.get("/admin/clients/:customerId/documents", authToken, getAdminClientDocumentsController);
 router.get("/admin/clients/:customerId/credentials", authToken, getClientCredentialsController);
+// Client Credentials Vault, Platforms & Work History (admin-only)
+const clientVaultCtrl = require('../controller/user/clientCredentialsController');
+router.get("/admin/credential-platforms", authToken, clientVaultCtrl.listPlatforms);
+router.post("/admin/credential-platforms", authToken, clientVaultCtrl.createPlatform);
+router.put("/admin/credential-platforms/:id", authToken, clientVaultCtrl.renamePlatform);
+router.get("/admin/clients/:customerId/vault-credentials", authToken, clientVaultCtrl.listClientCredentials);
+router.post("/admin/clients/:customerId/vault-credentials", authToken, clientVaultCtrl.createClientCredential);
+router.put("/admin/clients/:customerId/vault-credentials/:credentialId", authToken, clientVaultCtrl.updateClientCredential);
+router.delete("/admin/clients/:customerId/vault-credentials/:credentialId", authToken, clientVaultCtrl.deleteClientCredential);
+router.post("/admin/clients/:customerId/vault-credentials/send", authToken, clientVaultCtrl.sendClientCredentials);
+router.get("/admin/clients/:customerId/work-history", authToken, clientVaultCtrl.listClientWorkHistory);
+router.post("/admin/clients/:customerId/work-history", authToken, clientVaultCtrl.createClientWorkHistory);
+router.put("/admin/clients/:customerId/work-history/:entryId", authToken, clientVaultCtrl.updateClientWorkHistory);
+router.delete("/admin/clients/:customerId/work-history/:entryId", authToken, clientVaultCtrl.deleteClientWorkHistory);
 router.post("/admin/clients/:customerId/reset-password", authToken, resetClientPasswordController);
 router.post("/admin/clients/:customerId/account-status", authToken, updateClientAccountStatusController);
 router.post("/admin/projects/:orderId/approval", authToken, approveProjectOrderController);

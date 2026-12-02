@@ -503,11 +503,15 @@ async function stageSyncAdminTrailPopups(scope) {
       const rawText = String(defTpl?.text || step.text || '').trim();
       if (!rawText) continue;
 
-      const values = buildActionMessageValues({ client, invoice: ctx.invoice, order: ctx.order, event, action: event.action });
+      const rawSubject = String(defTpl?.subject || step.subject || '').trim();
+      const needsCredentials = /clientCredentials/i.test(`${rawText} ${rawSubject}`);
+      const clientCredentials = needsCredentials
+        ? await require('./clientCredentialsFormatter').resolveClientCredentialsText(client)
+        : '';
+      const values = buildActionMessageValues({ client, invoice: ctx.invoice, order: ctx.order, event, action: event.action, clientCredentials });
       const normalizedText = normalizePlaceholders(rawText);
       const renderedText = render(normalizedText, values, {});
       const renderedMail = compose(renderedText, {});
-      const rawSubject = String(defTpl?.subject || step.subject || '').trim();
       const renderedSubject = rawSubject
         ? render(normalizePlaceholders(rawSubject), values, {}, { plain: true }).replace(/[\r\n]+/g, ' ').trim().slice(0, 300)
         : '';

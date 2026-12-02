@@ -1954,7 +1954,7 @@ test('upload.completed resolves {{package}}, {{progress}}, {{remainingLimit}}, a
     assert.equal(sent[0].mail.values.package, 'Digital Growth Package');
     assert.equal(sent[0].mail.values.progress, '45%');
     assert.equal(sent[0].mail.values.remainingLimit, '3');
-    assert.equal(sent[0].mail.values.workStatus, '45% (3 updates left)');
+    assert.equal(sent[0].mail.values.workStatus, '45% completed with 3 updates remaining');
     assert.ok(sent[0].mail.values.planLink.includes(`/plan-details/${order._id}`));
   } finally {
     if (prevFrontend === undefined) delete process.env.FORNTEND_URL;
@@ -1962,14 +1962,21 @@ test('upload.completed resolves {{package}}, {{progress}}, {{remainingLimit}}, a
   }
 });
 
-test('buildActionMessageValues resolves {{workStatus}} smartly for limit-only, progress-only, both, and 0%', () => {
+test('buildActionMessageValues resolves {{workStatus}} smartly via SSOT serviceAllowance, progress, and plan state', () => {
   const { buildActionMessageValues } = worker;
   assert.equal(buildActionMessageValues({ order: null }).workStatus, '');
-  assert.equal(buildActionMessageValues({ order: { projectProgress: 0 } }).workStatus, '0%');
-  assert.equal(buildActionMessageValues({ order: { projectProgress: 60 } }).workStatus, '60%');
-  assert.equal(buildActionMessageValues({ order: { projectProgress: 0, currentMonthUpdatesRemaining: 3 } }).workStatus, '3 updates left');
-  assert.equal(buildActionMessageValues({ order: { projectProgress: 0, currentMonthUpdatesRemaining: 1 } }).workStatus, '1 update left');
-  assert.equal(buildActionMessageValues({ order: { projectProgress: 45, currentMonthUpdatesRemaining: 3 } }).workStatus, '45% (3 updates left)');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 0 } }).workStatus, '0% completed');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 60 } }).workStatus, '60% completed');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 100, currentMonthUpdatesRemaining: 5 } }).workStatus, '100% completed');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 45, currentMonthUpdatesRemaining: 3 } }).workStatus, '45% completed with 3 updates remaining');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 45, currentMonthUpdatesRemaining: 0 } }).workStatus, '45% completed (0 updates remaining)');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'active', servicePlanSnapshot: { portalAccessCount: 1 }, serviceAccessUsedInCycle: 0 } }).workStatus, 'active with 1 update remaining');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'active', servicePlanSnapshot: { portalAccessCount: 5 }, serviceAccessUsedInCycle: 0 } }).remainingLimit, '5');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'active', servicePlanSnapshot: { portalAccessCount: 5 }, serviceAccessUsedInCycle: 0 } }).workStatus, 'active with 5 updates remaining');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'active', servicePlanSnapshot: { portalAccessCount: 1 }, serviceAccessUsedInCycle: 1 } }).workStatus, 'all updates used (0 remaining)');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'expired', servicePlanSnapshot: { portalAccessCount: 3 }, serviceAccessUsedInCycle: 1 } }).workStatus, 'expired with 2 updates remaining');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'paused', servicePlanSnapshot: { portalAccessCount: 2 }, serviceAccessUsedInCycle: 0 } }).workStatus, 'paused with 2 updates remaining');
+  assert.equal(buildActionMessageValues({ order: { isServicePlan: true, servicePlanStatus: 'active', servicePlanSnapshot: { limitScope: 'unlimited' } } }).workStatus, 'active with unlimited updates available');
 });
 
 test('back-dated planStarted skips instant templates and schedules current eligible reminder + future repeat without burst', async () => {

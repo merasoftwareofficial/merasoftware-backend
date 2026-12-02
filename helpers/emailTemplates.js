@@ -31,7 +31,7 @@ const REMINDER_AUTOMATED_VARIABLES = {
   graceEndDate: { label: 'Grace end date', sample: '22 Dec 2026', hint: 'Due date plus grace days' },
   progress: { label: 'Progress %', sample: '60%' },
   remainingLimit: { label: 'Upload limit left', sample: '2' },
-  workStatus: { label: 'Work status (Progress / Limit)', sample: '60% (2 updates left)' },
+  workStatus: { label: 'Work status (Progress / Limit)', sample: '45% completed with 12 updates remaining' },
   rejectionReason: { label: 'Rejection reason', sample: 'UTR number did not match bank statement' },
   reason: { label: 'Reason', sample: 'UTR number did not match bank statement' },
   deactivationDays: { label: 'Deactivation days left', sample: '3' },
@@ -47,6 +47,10 @@ const REMINDER_AUTOMATED_VARIABLES = {
   phone: { label: 'Phone', sample: '+91 98765 43210' },
   customerName: { label: 'Customer name', sample: 'Rahul Sharma' },
   customerEmail: { label: 'Customer email', sample: 'rahul@example.com' },
+  clientCredentials: {
+    label: 'Client Credentials',
+    sample: '1. *Client Portal (Website)*\n   Username: rahul@example.com\n   Password: ••••••••',
+  },
 };
 
 function variablesFor(event) {

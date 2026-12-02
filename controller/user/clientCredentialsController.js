@@ -1,0 +1,497 @@
+const { randomUUID } = require('crypto');
+const userModel = require('../../models/userModel');
+const CredentialPlatform = require('../../models/credentialPlatformModel');
+const ClientCredential = require('../../models/clientCredentialModel');
+const ClientWorkHistory = require('../../models/clientWorkHistoryModel');
+const { encryptSecret, decryptSecret } = require('../../helpers/credentialCrypto');
+const { enqueueWhatsApp } = require('../../helpers/whatsappQueue');
+const { sendSystemMail } = require('../../helpers/emailController');
+const { compose } = require('../../helpers/emailMarkup');
+
+const DEFAULT_PLATFORMS = [
+  'Instagram',
+  'Facebook',
+  'Google / Gmail',
+  'YouTube',
+  'Website / WordPress',
+  'Hosting / cPanel',
+  'Domain Registrar',
+];
+
+function requireAdmin(req, res) {
+  if (req.userRole !== 'admin') {
+    res.status(403).json({ message: 'Forbidden', error: true, success: false });
+    return false;
+  }
+  return true;
+}
+
+async function ensureClient(customerId, res) {
+  const client = await userModel
+    .findOne({ _id: customerId, roles: 'customer' })
+    .select('_id name email phone')
+    .lean();
+  if (!client) {
+    res.status(404).json({ message: 'Client not found', error: true, success: false });
+    return null;
+  }
+  return client;
+}
+
+function toCredentialDto(doc) {
+  return {
+    id: String(doc._id),
+    platform: doc.platform,
+    username: doc.username,
+    password: decryptSecret(doc.encryptedPassword),
+    url: doc.url || '',
+    note: doc.note || '',
+    updatedAt: doc.updatedAt,
+  };
+}
+
+function toHistoryDto(doc) {
+  return {
+    id: String(doc._id),
+    date: doc.date,
+    summary: doc.summary,
+    createdAt: doc.createdAt,
+  };
+}
+
+async function ensureDefaultPlatformsSeeded() {
+  const count = await CredentialPlatform.countDocuments();
+  if (count > 0) return;
+  const ops = DEFAULT_PLATFORMS.map((name) => ({
+    updateOne: {
+      filter: { normalizedName: name.toLowerCase() },
+      update: {
+        $setOnInsert: {
+          name,
+          normalizedName: name.toLowerCase(),
+          isDefault: true,
+        },
+      },
+      upsert: true,
+    },
+  }));
+  await CredentialPlatform.bulkWrite(ops);
+}
+
+// ── Platforms ────────────────────────────────────────────────────────────────
+
+async function listPlatforms(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    await ensureDefaultPlatformsSeeded();
+    const rows = await CredentialPlatform.find().sort({ isDefault: -1, name: 1 }).lean();
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: rows.map((r) => ({ id: String(r._id), name: r.name, isDefault: Boolean(r.isDefault) })),
+    });
+  } catch (error) {
+    console.error('Error listing credential platforms:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function createPlatform(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const name = String(req.body?.name || '').trim();
+    if (!name) {
+      return res.status(400).json({ success: false, error: true, message: 'Platform name is required' });
+    }
+    const normalizedName = name.toLowerCase();
+    const existing = await CredentialPlatform.findOne({ normalizedName }).lean();
+    if (existing) {
+      return res.status(200).json({
+        success: true,
+        error: false,
+        duplicate: true,
+        data: { id: String(existing._id), name: existing.name, isDefault: Boolean(existing.isDefault) },
+      });
+    }
+    const created = await CredentialPlatform.create({
+      name,
+      normalizedName,
+      isDefault: false,
+      createdBy: req.userId || null,
+    });
+    return res.status(201).json({
+      success: true,
+      error: false,
+      data: { id: String(created._id), name: created.name, isDefault: false },
+    });
+  } catch (error) {
+    console.error('Error creating credential platform:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function renamePlatform(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const { id } = req.params;
+    const newName = String(req.body?.name || '').trim();
+    if (!newName) {
+      return res.status(400).json({ success: false, error: true, message: 'Platform name is required' });
+    }
+    const target = await CredentialPlatform.findById(id);
+    if (!target) {
+      return res.status(404).json({ success: false, error: true, message: 'Platform not found' });
+    }
+    const normalizedName = newName.toLowerCase();
+    const conflict = await CredentialPlatform.findOne({
+      _id: { $ne: target._id },
+      normalizedName,
+    }).lean();
+    if (conflict) {
+      return res.status(409).json({ success: false, error: true, message: `"${conflict.name}" already exists` });
+    }
+    const oldName = target.name;
+    target.name = newName;
+    target.normalizedName = normalizedName;
+    await target.save();
+
+    if (oldName !== newName) {
+      await ClientCredential.updateMany({ platform: oldName }, { $set: { platform: newName } });
+    }
+
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: { id: String(target._id), name: target.name, oldName },
+    });
+  } catch (error) {
+    console.error('Error renaming credential platform:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+// ── Client Vault Credentials ─────────────────────────────────────────────────
+
+async function listClientCredentials(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const rows = await ClientCredential.find({ customerId: client._id })
+      .sort({ updatedAt: -1 })
+      .lean();
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: rows.map(toCredentialDto),
+    });
+  } catch (error) {
+    console.error('Error listing client credentials:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function createClientCredential(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const platform = String(req.body?.platform || '').trim();
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '').trim();
+    const url = String(req.body?.url || '').trim();
+    const note = String(req.body?.note || '').trim();
+
+    if (!platform || !username || !password) {
+      return res.status(400).json({
+        success: false,
+        error: true,
+        message: 'Platform, username, and password are required',
+      });
+    }
+
+    const created = await ClientCredential.create({
+      customerId: client._id,
+      platform,
+      username,
+      encryptedPassword: encryptSecret(password),
+      url,
+      note,
+      updatedBy: req.userId || null,
+    });
+
+    return res.status(201).json({
+      success: true,
+      error: false,
+      data: toCredentialDto(created),
+    });
+  } catch (error) {
+    console.error('Error creating client credential:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function updateClientCredential(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const { credentialId } = req.params;
+    const platform = String(req.body?.platform || '').trim();
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '').trim();
+    const url = String(req.body?.url || '').trim();
+    const note = String(req.body?.note || '').trim();
+
+    if (!platform || !username || !password) {
+      return res.status(400).json({
+        success: false,
+        error: true,
+        message: 'Platform, username, and password are required',
+      });
+    }
+
+    const updated = await ClientCredential.findOneAndUpdate(
+      { _id: credentialId, customerId: client._id },
+      {
+        $set: {
+          platform,
+          username,
+          encryptedPassword: encryptSecret(password),
+          url,
+          note,
+          updatedBy: req.userId || null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ success: false, error: true, message: 'Credential not found' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: toCredentialDto(updated),
+    });
+  } catch (error) {
+    console.error('Error updating client credential:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function deleteClientCredential(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const deleted = await ClientCredential.findOneAndDelete({
+      _id: req.params.credentialId,
+      customerId: client._id,
+    });
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: true, message: 'Credential not found' });
+    }
+    return res.status(200).json({ success: true, error: false, message: 'Credential deleted' });
+  } catch (error) {
+    console.error('Error deleting client credential:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function sendClientCredentials(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const channel = ['whatsapp', 'email', 'both'].includes(req.body?.channel)
+      ? req.body.channel
+      : 'whatsapp';
+    const message = String(req.body?.message || '').trim();
+    const subject = String(req.body?.subject || '').trim() || 'Your Account Credentials';
+
+    if (!message) {
+      return res.status(400).json({ success: false, error: true, message: 'Message text is required' });
+    }
+
+    const wantWhatsApp = channel === 'whatsapp' || channel === 'both';
+    const wantEmail = channel === 'email' || channel === 'both';
+
+    if (wantWhatsApp && !client.phone && channel === 'whatsapp') {
+      return res.status(400).json({ success: false, error: true, message: 'Client phone number not available' });
+    }
+    if (wantEmail && !client.email && channel === 'email') {
+      return res.status(400).json({ success: false, error: true, message: 'Client email not available' });
+    }
+    if (channel === 'both' && !client.phone && !client.email) {
+      return res.status(400).json({ success: false, error: true, message: 'Client phone and email are both missing' });
+    }
+
+    const results = { whatsapp: null, email: null };
+
+    if (wantWhatsApp && client.phone) {
+      const q = await enqueueWhatsApp({
+        to: client.phone,
+        text: message,
+        source: 'admin',
+        event: 'reminder.automated',
+        clientId: client._id,
+      });
+      results.whatsapp = q ? 'queued' : 'skipped';
+    }
+
+    if (wantEmail && client.email) {
+      const dedupeKey = `admin-cred:${client._id}:${randomUUID()}`;
+      results.email = await sendSystemMail(
+        'reminder.automated',
+        {
+          to: client.email,
+          subject,
+          html: compose(message),
+          text: message,
+        },
+        dedupeKey,
+        'admin-credentials',
+        { channel: 'email' }
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      error: false,
+      message: 'Credentials message dispatched',
+      data: results,
+    });
+  } catch (error) {
+    console.error('Error sending client credentials:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+// ── Client Work History ──────────────────────────────────────────────────────
+
+async function listClientWorkHistory(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const rows = await ClientWorkHistory.find({ customerId: client._id })
+      .sort({ date: -1, createdAt: -1 })
+      .lean();
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: rows.map(toHistoryDto),
+    });
+  } catch (error) {
+    console.error('Error listing client work history:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function createClientWorkHistory(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const date = String(req.body?.date || '').trim() || new Date().toISOString().slice(0, 10);
+    const summary = String(req.body?.summary || '').trim();
+    if (!summary) {
+      return res.status(400).json({ success: false, error: true, message: 'Summary is required' });
+    }
+
+    const created = await ClientWorkHistory.create({
+      customerId: client._id,
+      date,
+      summary,
+      createdBy: req.userId || null,
+    });
+
+    return res.status(201).json({
+      success: true,
+      error: false,
+      data: toHistoryDto(created),
+    });
+  } catch (error) {
+    console.error('Error creating client work history:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function updateClientWorkHistory(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const summary = String(req.body?.summary || '').trim();
+    const date = req.body?.date ? String(req.body.date).trim() : undefined;
+    if (!summary) {
+      return res.status(400).json({ success: false, error: true, message: 'Summary is required' });
+    }
+
+    const patch = { summary };
+    if (date) patch.date = date;
+
+    const updated = await ClientWorkHistory.findOneAndUpdate(
+      { _id: req.params.entryId, customerId: client._id },
+      { $set: patch },
+      { new: true }
+    );
+    if (!updated) {
+      return res.status(404).json({ success: false, error: true, message: 'Entry not found' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: toHistoryDto(updated),
+    });
+  } catch (error) {
+    console.error('Error updating client work history:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function deleteClientWorkHistory(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await ensureClient(req.params.customerId, res);
+    if (!client) return;
+
+    const deleted = await ClientWorkHistory.findOneAndDelete({
+      _id: req.params.entryId,
+      customerId: client._id,
+    });
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: true, message: 'Entry not found' });
+    }
+    return res.status(200).json({ success: true, error: false, message: 'Entry deleted' });
+  } catch (error) {
+    console.error('Error deleting client work history:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+module.exports = {
+  listPlatforms,
+  createPlatform,
+  renamePlatform,
+  listClientCredentials,
+  createClientCredential,
+  updateClientCredential,
+  deleteClientCredential,
+  sendClientCredentials,
+  listClientWorkHistory,
+  createClientWorkHistory,
+  updateClientWorkHistory,
+  deleteClientWorkHistory,
+};
