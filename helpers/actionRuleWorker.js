@@ -387,17 +387,30 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
   } else {
     const isProjected = String(event.key || '').startsWith('projected:');
     const occurredMs = +new Date(event.occurredAt || Date.now());
+    const nowMs = Date.now();
+    const isBackdated = !isProjected && event.details?.isBackdated === true;
+    const stepBase = effectiveBase || ((event.details?.fromSync || isBackdated) ? event.occurredAt : null);
+    let latestBackdatedReminderStep = null;
     for (const step of rule.steps) {
-      const dueAt = stepDueAt(step, event.occurredAt, effectiveBase);
+      const dueAt = stepDueAt(step, event.occurredAt, stepBase);
       // Skip past before_due steps on real events (e.g. Month-1 unpaid buy when dueDate is today/tomorrow).
       if (!dueAt) continue;
       if (!isProjected && step.timingRef === 'before_due' && +dueAt < occurredMs) continue;
-      if (!isProjected && event.details?.isBackdated === true && ['before_due', 'on_due', 'after_due'].includes(step.timingRef) && +dueAt < Date.now()) continue;
+      if (isBackdated && +dueAt < nowMs) {
+        if (rule.kind === 'reminder' && step.timingRef !== 'before_due') {
+          latestBackdatedReminderStep = { ...step, dueAt: new Date(nowMs) };
+        }
+        continue;
+      }
       sends.push({ ...step, dueAt });
     }
+    if (!sends.length && latestBackdatedReminderStep) sends.push(latestBackdatedReminderStep);
   }
   if (!sends.length) return [];
   const last = sends[sends.length - 1];
+  const nowRepeatFloor = Date.now();
+  const isBackdatedRepeat = !String(event.key || '').startsWith('projected:') && event.details?.isBackdated === true;
+  const repeatAnchorMs = isBackdatedRepeat ? Math.max(+last.dueAt, nowRepeatFloor) : +last.dueAt;
   const repeatMode = rule.repeat?.mode === 'permanent'
     ? 'permanent'
     : rule.repeat?.mode === 'until_due'
@@ -409,7 +422,7 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
   const windowEnd = rule.repeat?.windowEnd || '';
   if (repeatMode !== 'off' && windowStart) {
     const tz = resolveTimeZoneForRule(rule, ctx?.client?.phone || '');
-    const lastMs = +last.dueAt;
+    const lastMs = repeatAnchorMs;
     const baseCal = getZonedParts(new Date(lastMs), tz);
     const todaySlots = everyDays === 1
       ? computeWindowSlotsForDay(baseCal.year, baseCal.month, baseCal.day, tz, windowStart, windowEnd, perDay).filter(d => +d > lastMs)
@@ -447,14 +460,14 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
     }
   } else if (repeatMode === 'permanent') {
     // Rolling permanent repeat: schedule only the first repeat cycle; dispatchRun schedules the next one on send.
-    const dayBase = +last.dueAt + everyDays * DAY;
+    const dayBase = repeatAnchorMs + everyDays * DAY;
     for (let slot = 0; slot < perDay; slot++) {
       const offsetMs = Math.round((slot * DAY) / perDay);
       sends.push({ ...last, dueAt: new Date(dayBase + offsetMs) });
     }
   } else if (repeatMode === 'until_due' && effectiveBase) {
     const endMs = +new Date(effectiveBase);
-    for (let dayBase = +last.dueAt + everyDays * DAY; dayBase <= endMs && sends.length < 60; dayBase += everyDays * DAY) {
+    for (let dayBase = repeatAnchorMs + everyDays * DAY; dayBase <= endMs && sends.length < 60; dayBase += everyDays * DAY) {
       for (let slot = 0; slot < perDay && sends.length < 60; slot++) {
         const offsetMs = Math.round((slot * DAY) / perDay);
         const at = dayBase + offsetMs;
@@ -464,7 +477,7 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
   } else if (repeatMode === 'limited') {
     const repeatTimes = Number(rule.repeat?.times || 0) || Math.min(60, Math.max(1, Math.floor(Number(rule.repeat?.forDays || 0) / everyDays)));
     for (let n = 1; n <= repeatTimes; n++) {
-      const dayBase = +last.dueAt + n * everyDays * DAY;
+      const dayBase = repeatAnchorMs + n * everyDays * DAY;
       for (let slot = 0; slot < perDay; slot++) {
         const offsetMs = Math.round((slot * DAY) / perDay);
         sends.push({ ...last, dueAt: new Date(dayBase + offsetMs) });
@@ -558,13 +571,14 @@ async function handleEvent(event) {
       );
     }
   }
+  const isBackdatedEvent = event.details?.isBackdated === true;
   const rules = await Rule.find({
     ...activeRuleFilter(),
     startMode: { $in: [null, 'event'] },
     $or: [{ action: event.action }, { actions: event.action }],
     enabled: true,
     control: { $in: ['auto', 'review'] },
-    activatedAt: { $lte: event.occurredAt },
+    ...(isBackdatedEvent ? {} : { activatedAt: { $lte: event.occurredAt } }),
   }).lean();
   if (!rules.length) return;
   const needsPendingCheck = rules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
@@ -574,6 +588,9 @@ async function handleEvent(event) {
   const syncReviewedTrails = Array.isArray(event.details?.syncReviewedTrails) ? event.details.syncReviewedTrails : [];
   const eligibleRules = [];
   for (const rule of rules) {
+    if (isBackdatedEvent && rule.activatedAt && new Date(rule.activatedAt) > new Date(event.occurredAt)) {
+      if (rule.kind === 'template') continue;
+    }
     if (DIRECT_TEMPLATE_MIGRATED.has(rule.migratedFrom)) continue;
     if (rule.migratedFrom && syncReviewed.includes(rule.migratedFrom)) continue;
     if (rule.trailId && rule.kind === 'template') {
@@ -1502,6 +1519,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
     scheduledCount: 0,
     alreadyScheduledCount: 0,
     byTrigger: [],
+    items: [],
   };
   if (!orderRules.length && !invoiceRules.length) return report;
 
@@ -1513,10 +1531,91 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
     byTrigMap.set(action, entry);
   };
 
-  const canEnrollOccurrence = async (rule, occurrenceKey) => {
-    const history = await Run.find({ source: 'action', occurrenceKey })
-      .select('ruleId status reason')
-      .lean();
+  const [orders, invoices] = await Promise.all([
+    orderRules.length
+      ? Order.find({
+          orderVisibility: { $ne: 'cancelled' },
+          status: { $ne: 'completed' },
+          servicePlanStatus: { $ne: 'cancelled' },
+        }).select(ORDER_CONTEXT_SELECT).sort({ updatedAt: -1 }).limit(500).lean()
+      : Promise.resolve([]),
+    invoiceRules.length
+      ? Invoice.find({ invoiceType: { $in: BILLED }, status: { $in: OPEN } })
+          .select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt')
+          .sort({ dueDate: 1 }).limit(500).lean()
+      : Promise.resolve([]),
+  ]);
+  report.checkedOrders = orders.length;
+  report.checkedInvoices = invoices.length;
+
+  const invOrderIds = invoices.map(i => i.orderId).filter(Boolean);
+  const allOrderIds = [...new Set([...orders.map(o => String(o._id)), ...invOrderIds.map(String)])].map(id => new mongoose.Types.ObjectId(id));
+  const invOrders = invOrderIds.length
+    ? await Order.find({ _id: { $in: invOrderIds } }).select(ORDER_CONTEXT_SELECT).lean()
+    : [];
+  const orderMap = new Map([...orders, ...invOrders].map(o => [String(o._id), o]));
+
+  const allUserIds = [...new Set([
+    ...orders.map(o => o.userId),
+    ...invoices.map(i => i.userId),
+  ].filter(Boolean).map(String))];
+
+  const needsUploadCheck = [...orderRules, ...invoiceRules].some(r => ruleConditionsOf(r).includes('upload_pending'));
+  const needsPendingCheck = [...orderRules, ...invoiceRules].some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
+
+  const UpdateRequest = require('../models/updateRequestModel');
+  const Transaction = require('../models/transactionModel');
+  const [users, openInvs, pendingTxns, updateReqs, existingRuns] = await Promise.all([
+    allUserIds.length ? User.find({ _id: { $in: allUserIds } }).select('name phone isActive isGuest deletedAt').lean() : Promise.resolve([]),
+    orders.length ? Invoice.find({ orderId: { $in: orders.map(o => o._id) }, invoiceType: { $in: BILLED }, status: { $in: OPEN } }).select('orderId').lean() : Promise.resolve([]),
+    (needsPendingCheck && allOrderIds.length) ? Transaction.find({ orderId: { $in: allOrderIds }, status: 'pending', paymentStatus: 'pending-approval' }).select('orderId').lean() : Promise.resolve([]),
+    (needsUploadCheck && (allOrderIds.length || allUserIds.length))
+      ? UpdateRequest.find({ $or: [...(allOrderIds.length ? [{ updatePlanId: { $in: allOrderIds } }] : []), ...(allUserIds.length ? [{ userId: { $in: allUserIds } }] : [])] }).select('updatePlanId userId createdAt').lean()
+      : Promise.resolve([]),
+    allUserIds.length ? Run.find({ source: 'action', clientId: { $in: allUserIds } }).select('ruleId occurrenceKey status reason').lean() : Promise.resolve([]),
+  ]);
+
+  const userMap = new Map(users.map(u => [String(u._id), u]));
+  const openOrderSet = new Set(openInvs.map(i => String(i.orderId)));
+  const pendingTxnOrderSet = new Set(pendingTxns.map(t => String(t.orderId)));
+  const runsByOccurrence = new Map();
+  for (const r of existingRuns) {
+    const arr = runsByOccurrence.get(r.occurrenceKey) || [];
+    arr.push(r);
+    runsByOccurrence.set(r.occurrenceKey, arr);
+  }
+  const updatesByPlan = new Map();
+  const updatesByUser = new Map();
+  for (const u of updateReqs) {
+    if (u.updatePlanId) {
+      const k = String(u.updatePlanId);
+      const arr = updatesByPlan.get(k) || [];
+      arr.push(u);
+      updatesByPlan.set(k, arr);
+    }
+    if (u.userId) {
+      const k = String(u.userId);
+      const arr = updatesByUser.get(k) || [];
+      arr.push(u);
+      updatesByUser.set(k, arr);
+    }
+  }
+
+  const isUserEligible = user => Boolean(user && user.isActive !== false && !user.isGuest && !user.deletedAt);
+  const checkHasUpload = order => {
+    if (!order?._id) return false;
+    const cycleStart = +(order.serviceCurrentCycleStartDate || order.createdAt || new Date(0));
+    const planMatches = (updatesByPlan.get(String(order._id)) || []).some(u => !order.isServicePlan || +new Date(u.createdAt) >= cycleStart);
+    if (planMatches) return true;
+    return Boolean(order.userId && (updatesByUser.get(String(order.userId)) || []).some(u => +new Date(u.createdAt) >= cycleStart));
+  };
+  const checkPendingApproval = order => {
+    if (!order?._id) return false;
+    if (Array.isArray(order.installments) && order.installments.some(inst => inst?.paymentStatus === 'pending-approval')) return true;
+    return pendingTxnOrderSet.has(String(order._id));
+  };
+  const canEnrollOccurrence = (rule, occurrenceKey) => {
+    const history = runsByOccurrence.get(occurrenceKey) || [];
     if (history.some(r => String(r.ruleId) === String(rule._id) && ['scheduled', 'queued'].includes(r.status))) {
       return { ok: false, alreadyScheduled: true };
     }
@@ -1528,33 +1627,29 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
     }
     return { ok: true, alreadyScheduled: false };
   };
+  const seenItemKeys = new Set();
+  const pushItem = item => {
+    const k = `${item.entityType}:${item.entityId}:${item.action}`;
+    if (seenItemKeys.has(k) || report.items.length >= 200) return;
+    seenItemKeys.add(k);
+    report.items.push(item);
+  };
+  const orderTitle = o => o?.orderItems?.[0]?.name || o?.servicePlanSnapshot?.serviceName || 'Project / Plan';
 
   if (orderRules.length) {
-    const orders = await Order.find({
-      orderVisibility: { $ne: 'cancelled' },
-      status: { $ne: 'completed' },
-      servicePlanStatus: { $ne: 'cancelled' },
-    }).select(ORDER_CONTEXT_SELECT).sort({ updatedAt: -1 }).limit(500).lean();
-    report.checkedOrders = orders.length;
-
-    const userIds = [...new Set(orders.map(o => o.userId).filter(Boolean).map(String))];
-    const users = userIds.length ? await User.find({ _id: { $in: userIds } }).select('phone').lean() : [];
-    const phoneByUser = new Map(users.map(u => [String(u._id), u.phone || '']));
-
-    const needsUploadCheck = orderRules.some(r => ruleConditionsOf(r).includes('upload_pending'));
-    const needsPendingCheck = orderRules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
     const { dueInstallment } = require('./projectDuePayment');
-
     for (const order of orders) {
-      const isPaid = await orderFullyPaid(order._id);
-      const hasUploaded = needsUploadCheck ? await orderHasUpload(order) : false;
-      const isPendingApproval = (!isPaid && needsPendingCheck) ? await orderHasPendingApproval(order) : false;
+      const user = userMap.get(String(order.userId));
+      if (!isUserEligible(user)) continue;
+      const isPaid = !openOrderSet.has(String(order._id));
+      const hasUploaded = needsUploadCheck ? checkHasUpload(order) : false;
+      const isPendingApproval = (!isPaid && needsPendingCheck) ? checkPendingApproval(order) : false;
       const dueInst = dueInstallment(order);
       const isInstallmentDue = !!dueInst;
       const ctx = {
         invoice: null,
         order,
-        client: { phone: phoneByUser.get(String(order.userId)) || '' },
+        client: { phone: user.phone || '' },
         isPaid,
         isPendingApproval,
         isInstallmentDue,
@@ -1590,7 +1685,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
 
       for (const rule of filterOverriddenRules(matchedRules)) {
         const occurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${order._id}` : `sync:${rule._id}:order:${order._id}`;
-        const gate = await canEnrollOccurrence(rule, occurrenceKey);
+        const gate = canEnrollOccurrence(rule, occurrenceKey);
         if (!gate.ok) {
           if (gate.alreadyScheduled) {
             report.alreadyScheduledCount++;
@@ -1598,6 +1693,10 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
           }
           continue;
         }
+        const isBackdated = Boolean(
+          (ctx.dueDate && +new Date(ctx.dueDate) < nowMs) ||
+          (order.createdAt && rule.activatedAt && +new Date(order.createdAt) < +new Date(rule.activatedAt)),
+        );
         const fakeEvent = {
           action: rule.action,
           key: occurrenceKey,
@@ -1607,9 +1706,9 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
           leadId: null,
           occurredAt: now,
           matchKeys: [`order:${order._id}`],
-          details: { dueDate: ctx.dueDate },
+          details: { dueDate: ctx.dueDate, isBackdated, fromSync: true },
         };
-        let planned = planRuns(rule, fakeEvent, ctx.dueDate, ctx);
+        const planned = planRuns(rule, fakeEvent, ctx.dueDate, ctx);
         if (!planned.length) continue;
         if (parseHHMM(rule.repeat?.windowStart) !== null && planned[0] && +planned[0].dueAt <= nowMs + 60000) {
           const tz = resolveTimeZoneForRule(rule, ctx.client.phone);
@@ -1624,6 +1723,15 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
         }
         report.matchedCount++;
         bumpTrig(rule.action, 'matched');
+        pushItem({
+          entityType: 'order',
+          entityId: String(order._id),
+          clientName: user.name || 'Customer',
+          projectName: orderTitle(order),
+          action: rule.action,
+          label: ACTIONS[rule.action]?.label || rule.action,
+          status: dryRun ? 'ready' : 'scheduled',
+        });
         if (!dryRun) {
           for (const run of planned) {
             const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
@@ -1637,21 +1745,9 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
   }
 
   if (invoiceRules.length) {
-    const invoices = await Invoice.find({ invoiceType: { $in: BILLED }, status: { $in: OPEN } })
-      .select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt')
-      .sort({ dueDate: 1 }).limit(500).lean();
-    report.checkedInvoices = invoices.length;
-
-    const invOrderIds = [...new Set(invoices.map(i => i.orderId).filter(Boolean).map(String))];
-    const invOrders = invOrderIds.length ? await Order.find({ _id: { $in: invOrderIds } }).select(ORDER_CONTEXT_SELECT).lean() : [];
-    const orderMap = new Map(invOrders.map(o => [String(o._id), o]));
-    const invUserIds = [...new Set(invoices.map(i => i.userId).filter(Boolean).map(String))];
-    const invUsers = invUserIds.length ? await User.find({ _id: { $in: invUserIds } }).select('phone').lean() : [];
-    const invPhoneByUser = new Map(invUsers.map(u => [String(u._id), u.phone || '']));
-    const needsUploadCheck = invoiceRules.some(r => ruleConditionsOf(r).includes('upload_pending'));
-    const needsPendingCheck = invoiceRules.some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
-
     for (const invoice of invoices) {
+      const user = userMap.get(String(invoice.userId));
+      if (!isUserEligible(user)) continue;
       const order = invoice.orderId ? orderMap.get(String(invoice.orderId)) || null : null;
       if (order?.orderVisibility === 'cancelled') continue;
       const dueDate = invoice.dueDate || order?.serviceNextBillingDate || invoice.createdAt;
@@ -1659,9 +1755,9 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
       const ctx = {
         invoice,
         order,
-        client: { phone: invPhoneByUser.get(String(invoice.userId)) || '' },
+        client: { phone: user.phone || '' },
         isPaid: false,
-        isPendingApproval: (needsPendingCheck && order) ? await orderHasPendingApproval(order) : false,
+        isPendingApproval: (needsPendingCheck && order) ? checkPendingApproval(order) : false,
         isInstallmentDue: Boolean(invoice.installmentNumber),
         progress: Number(order?.projectProgress || 0),
         remainingLimit: orderRemainingLimit(order),
@@ -1669,7 +1765,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
         isOfferPayment: !!order?.paymentPolicy,
         offerOffsets: Array.isArray(order?.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [],
         packageSlug: packageSlugOf(order),
-        hasUploaded: needsUploadCheck ? await orderHasUpload(order) : false,
+        hasUploaded: needsUploadCheck ? checkHasUpload(order) : false,
         originSurface: '',
         dueDate,
         expiryDate: order?.serviceNextBillingDate || null,
@@ -1678,7 +1774,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
       const matched = invoiceRules.filter(r => ruleMatchesContext(r, ctx));
       for (const rule of filterOverriddenRules(matched)) {
         const occurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${invoice._id}` : `sync:${rule._id}:invoice:${invoice._id}`;
-        const gate = await canEnrollOccurrence(rule, occurrenceKey);
+        const gate = canEnrollOccurrence(rule, occurrenceKey);
         if (!gate.ok) {
           if (gate.alreadyScheduled) {
             report.alreadyScheduledCount++;
@@ -1686,6 +1782,10 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
           }
           continue;
         }
+        const isBackdated = Boolean(
+          (dueDate && +new Date(dueDate) < nowMs) ||
+          (invoice.createdAt && rule.activatedAt && +new Date(invoice.createdAt) < +new Date(rule.activatedAt)),
+        );
         const fakeEvent = {
           action: 'invoice.created',
           key: occurrenceKey,
@@ -1695,12 +1795,21 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
           leadId: null,
           occurredAt: invoice.createdAt || now,
           matchKeys: [`invoice:${invoice._id}`, ...(invoice.orderId ? [`order:${invoice.orderId}`] : [])],
-          details: { dueDate },
+          details: { dueDate, isBackdated, fromSync: true },
         };
         const runs = planRuns(rule, fakeEvent, dueDate, ctx).filter(r => +new Date(r.dueAt) >= +todayStart);
         if (!runs.length) continue;
         report.matchedCount++;
         bumpTrig(rule.action, 'matched');
+        pushItem({
+          entityType: 'invoice',
+          entityId: String(invoice._id),
+          clientName: user.name || 'Customer',
+          projectName: invoice.invoiceNumber || orderTitle(order),
+          action: rule.action,
+          label: ACTIONS[rule.action]?.label || rule.action,
+          status: dryRun ? 'ready' : 'scheduled',
+        });
         if (!dryRun) {
           for (const run of runs) {
             const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };

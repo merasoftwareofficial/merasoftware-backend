@@ -1971,3 +1971,123 @@ test('buildActionMessageValues resolves {{workStatus}} smartly for limit-only, p
   assert.equal(buildActionMessageValues({ order: { projectProgress: 0, currentMonthUpdatesRemaining: 1 } }).workStatus, '1 update left');
   assert.equal(buildActionMessageValues({ order: { projectProgress: 45, currentMonthUpdatesRemaining: 3 } }).workStatus, '45% (3 updates left)');
 });
+
+test('back-dated planStarted skips instant templates and schedules current eligible reminder + future repeat without burst', async () => {
+  const Order = require('../models/orderProductModel');
+  const { planStarted } = require('../helpers/actionEvents');
+  const customer = await User.create({ name: 'Backdate Client', email: 'backdate@example.com', phone: '9876543210', isActive: true });
+  const trailId = new mongoose.Types.ObjectId();
+  const activatedAt = new Date('2026-11-29T00:00:00Z');
+
+  await Rule.create({
+    trailId,
+    name: 'Backdate template',
+    createdBy: admin._id,
+    action: 'plan.started',
+    actions: ['plan.started', 'package.purchased'],
+    kind: 'template',
+    enabled: true,
+    control: 'auto',
+    activatedAt,
+    steps: [{ afterDays: 0, timingRef: 'after_action', channel: 'email', subject: 'Started', text: 'Started {{name}}' }],
+    stopOn: [],
+    revision: 1,
+  });
+
+  await Rule.create({
+    trailId,
+    name: 'Backdate reminder',
+    createdBy: admin._id,
+    action: 'plan.started',
+    actions: ['plan.started', 'package.purchased'],
+    kind: 'reminder',
+    enabled: true,
+    control: 'auto',
+    activatedAt,
+    conditions: ['paid', 'upload_pending'],
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'email', subject: 'Upload needed', text: 'Hi {{name}}' }],
+    repeat: { mode: 'permanent', everyDays: 2, perDay: 1 },
+    stopOn: ['project.completed', 'upload.completed'],
+    revision: 1,
+  });
+
+  const backdatedAt = new Date('2026-11-12T10:00:00Z');
+  const order = await Order.create({
+    userId: customer._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    projectProgress: 0,
+    isServicePlan: false,
+    price: 2099,
+    orderItems: [{ name: 'Portfolio Website' }],
+    createdAt: backdatedAt,
+  });
+
+  await planStarted(order, { isBackdated: true });
+  await worker.processEvents();
+
+  const runs = await Run.find({ clientId: customer._id }).sort({ step: 1 }).lean();
+  assert.equal(runs.length, 2);
+  assert.equal(runs.every(r => r.action === 'plan.started' && r.subject === 'Upload needed'), true);
+  assert.ok(+new Date(runs[0].dueAt) >= Date.now() - 5000);
+  assert.ok(+new Date(runs[1].dueAt) >= +new Date(runs[0].dueAt) + 86400000);
+});
+
+test('syncActiveOrdersAndInvoices batches queries, excludes inactive users, and returns client items', async () => {
+  const Order = require('../models/orderProductModel');
+  const activeUser = await User.create({ name: 'Manveer Test', email: 'manveer@example.com', phone: '9988367500', isActive: true });
+  const inactiveUser = await User.create({ name: 'Deleted Test', email: 'deleted@example.com', phone: '9988367501', isActive: false });
+  const trailId = new mongoose.Types.ObjectId();
+
+  await Rule.create({
+    trailId,
+    name: 'Sync upload reminder',
+    createdBy: admin._id,
+    action: 'plan.started',
+    actions: ['plan.started', 'package.purchased'],
+    kind: 'reminder',
+    enabled: true,
+    control: 'auto',
+    activatedAt: new Date('2026-11-29T00:00:00Z'),
+    conditions: ['paid', 'upload_pending'],
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'email', subject: 'Upload reminder', text: 'Please upload {{name}}' }],
+    stopOn: ['project.completed'],
+    revision: 1,
+  });
+
+  const activeOrder = await Order.create({
+    userId: activeUser._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    projectProgress: 0,
+    isServicePlan: false,
+    price: 2099,
+    orderItems: [{ name: 'Standard Website (Base)' }],
+    createdAt: new Date('2026-11-12T10:00:00Z'),
+  });
+
+  await Order.create({
+    userId: inactiveUser._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    projectProgress: 0,
+    isServicePlan: false,
+    price: 2099,
+    orderItems: [{ name: 'Old Inactive Website' }],
+    createdAt: new Date('2026-10-12T10:00:00Z'),
+  });
+
+  const dry = await worker.syncActiveOrdersAndInvoices({ dryRun: true });
+  assert.equal(dry.matchedCount, 1);
+  assert.equal(dry.items.length, 1);
+  assert.equal(dry.items[0].clientName, 'Manveer Test');
+  assert.equal(dry.items[0].projectName, 'Standard Website (Base)');
+  assert.equal(dry.items[0].status, 'ready');
+
+  const applied = await worker.syncActiveOrdersAndInvoices({ dryRun: false });
+  assert.equal(applied.scheduledCount, 1);
+  assert.equal(applied.items[0].status, 'scheduled');
+
+  const runs = await Run.find({ entityId: activeOrder._id }).lean();
+  assert.equal(runs.length, 1);
+});
