@@ -2,6 +2,7 @@ const leadModel = require("../../models/leadModel");
 const { requireIntegration } = require("../../helpers/integrationAuth");
 const { parsePhone } = require("../../helpers/phoneNumber");
 const { findPersonLead, takeRequest } = require("../../helpers/leadPhone");
+const { OFFER_SUBSCRIPTION } = require("../../helpers/leadStatuses");
 
 const SOURCE = "Website – Offer Subscribe";
 const FOLLOW_UP_NOTE = "Subscribed for upcoming offers from the website";
@@ -51,9 +52,10 @@ async function integrationOfferSubscribe(req, res) {
       email,
       phone,
       source: SOURCE,
+      status: OFFER_SUBSCRIPTION,
       offerSubscribedAt: new Date(),
       notes: FOLLOW_UP_NOTE,
-      followUps: [{ note: FOLLOW_UP_NOTE }],
+      followUps: [{ note: FOLLOW_UP_NOTE, badge: OFFER_SUBSCRIPTION }],
     });
 
     return res.set("Cache-Control", "no-store").status(200).json({

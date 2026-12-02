@@ -1,5 +1,5 @@
 const Lead = require('../models/leadModel');
-const { CONTACTED, WON, PROPOSAL_SENT, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_BEHAVIOURS, LEAD_CATEGORIES, CLIENT_BEHAVIOURS, NO_MARKETING_STATUSES, leadStatusLabel } = require('./leadStatuses');
+const { CONTACTED, WON, PROPOSAL_SENT, OFFER_SUBSCRIPTION, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_BEHAVIOURS, LEAD_CATEGORIES, CLIENT_BEHAVIOURS, NO_MARKETING_STATUSES, leadStatusLabel } = require('./leadStatuses');
 const { normalizePhone } = require('./whatsappQueue');
 const { fail } = require('./broadcastContent');
 const { contactBlocks } = require('./leadContactBlock');
@@ -22,11 +22,13 @@ function singleGroupQuery(group) {
     const descriptor = CATALOG.find(row => row.id === group);
     if (!descriptor) fail('Choose a valid audience.');
     const value = group.slice(group.indexOf(':') + 1);
-    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { status: WON, convertedToUserId: { $ne: null }, clientBehaviour: value === CONTACTED ? { $in: MARKETABLE_CLIENT_BEHAVIOURS } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : { status: value }) }) };
+    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { status: WON, convertedToUserId: { $ne: null }, clientBehaviour: value === CONTACTED ? { $in: MARKETABLE_CLIENT_BEHAVIOURS } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : value === OFFER_SUBSCRIPTION ? { $or: [{ status: OFFER_SUBSCRIPTION }, { offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } }] } : { status: value }) }) };
   }
   if (!GROUPS.some(row => row.id === group)) fail('Choose a lead group.');
   return { deletedAt: null, ...(group === PROPOSAL_SENT
     ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } }
+    : group === OFFER_SUBSCRIPTION
+    ? { $or: [{ status: OFFER_SUBSCRIPTION }, { offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } }] }
     // Matured: only Neutral clients. Not Now, Unhappy, Negative and Dead clients are not marketed to (owner, 8 Nov 2026).
     : group === WON ? { status: WON, clientBehaviour: { $in: MARKETABLE_CLIENT_BEHAVIOURS } }
     : { status: group }) };

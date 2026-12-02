@@ -15,23 +15,25 @@ const WON = "Won"; // set only by a lead becoming a client (controller/lead/conv
 const INQUIRY = "Inquiry";
 // Set only by the system while the person's offer reservation runs (helpers/reservationStage.js); on expiry the lead is Not Now.
 const RESERVATION = "Reservation";
+// Set only by the system when a new visitor subscribes for upcoming offers on the website.
+const OFFER_SUBSCRIPTION = "OfferSubscription";
 const DEAD = "Dead"; // below Negative, kept for later: no reply to the final message (helpers/finalMessageJobs.js), or the admin's choice. Not a Broadcast group
 const WRONG = "Wrong"; // someone who can't be sold to at all. Leads only: a client has already been filtered in
 const PROPOSAL_SENT = "Proposal Sent"; // history only: old follow-ups keep this badge
 
 // Active, Lazy and Tough stay valid for stored data and old follow-up badges, but can't be chosen (Active is now Positive).
-const LEAD_STATUSES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG, WON];
+const LEAD_STATUSES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG, WON];
 const SELECTABLE_LEAD_STATUSES = [CONTACTED, POSITIVE, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG];
-const LEAD_CATEGORIES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, ...SELECTABLE_LEAD_STATUSES.filter(value => value !== CONTACTED && value !== POSITIVE)];
+const LEAD_CATEGORIES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, ...SELECTABLE_LEAD_STATUSES.filter(value => value !== CONTACTED && value !== POSITIVE)];
 const FOLLOW_UP_BADGES = [...LEAD_STATUSES, PROPOSAL_SENT];
 const DEFAULT_LEAD_STATUS = CONTACTED;
 // A new request is added to a lead in one of these instead of creating another lead.
-const OPEN_LEAD_STATUSES = [CONTACTED, POSITIVE, ACTIVE, LAZY, TOUGH, NOT_NOW, UNHAPPY];
+const OPEN_LEAD_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH, NOT_NOW, UNHAPPY];
 // A lead may have no name only here: an Inquiry has just a number, the admin can drop one as Negative or Wrong without finding its name, and such a lead can then go Dead.
 // A Reservation lead is a website account's, whose name may be empty (models/userModel.js).
 const NAME_OPTIONAL_STATUSES = [INQUIRY, RESERVATION, NOT_NOW, NEGATIVE, DEAD, WRONG];
 // Broadcast's Proposal Sent group: the badge plus one of these.
-const PROPOSAL_GROUP_STATUSES = [CONTACTED, POSITIVE, ACTIVE, LAZY, TOUGH];
+const PROPOSAL_GROUP_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH];
 // Never marketed to (helpers/leadContactBlock.js).
 const NO_MARKETING_STATUSES = [DEAD, WRONG];
 
@@ -52,7 +54,7 @@ const MARKETABLE_CLIENT_BEHAVIOURS = [null, DEFAULT_CLIENT_BEHAVIOUR];
 const OFFER_STAGES = [CONTACTED, POSITIVE, RESERVATION, NOT_NOW, NEGATIVE, WON];
 const SELECTABLE_OFFER_STAGES = [CONTACTED, POSITIVE, NEGATIVE];
 
-const leadStatusLabel = (status) => (status === CONTACTED ? "Neutral" : status === WON ? "Matured" : status === NOT_NOW ? "Not Now" : status);
+const leadStatusLabel = (status) => (status === CONTACTED ? "Neutral" : status === WON ? "Matured" : status === NOT_NOW ? "Not Now" : status === OFFER_SUBSCRIPTION ? "Offer Subscription" : status);
 const toOption = (value) => ({ value, label: leadStatusLabel(value) });
 /** The choices the website's offer people panel shows, from these lists (merasoftware offer-targets-panel.tsx).
  *  stages can be chosen, allStages are every stage a person can be in (filter and counts);
@@ -70,7 +72,7 @@ const offerPanelOptions = () => ({
 const referredLeadStatus = (status) => (status === WON ? "Matured" : [NEGATIVE, DEAD, WRONG].includes(status) ? "Closed" : "In progress");
 
 module.exports = {
-  INQUIRY, RESERVATION, CONTACTED, POSITIVE, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG, WON, PROPOSAL_SENT,
+  INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, CONTACTED, POSITIVE, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG, WON, PROPOSAL_SENT,
   LEAD_CATEGORIES, LEAD_STATUSES, SELECTABLE_LEAD_STATUSES, FOLLOW_UP_BADGES, DEFAULT_LEAD_STATUS, OPEN_LEAD_STATUSES, NAME_OPTIONAL_STATUSES,
   PROPOSAL_GROUP_STATUSES, NO_MARKETING_STATUSES, CLIENT_BEHAVIOURS, STORED_CLIENT_BEHAVIOURS, DEFAULT_CLIENT_BEHAVIOUR, behaviourFromStatus,
   MARKETABLE_CLIENT_BEHAVIOURS, OFFER_STAGES, SELECTABLE_OFFER_STAGES, leadStatusLabel, offerPanelOptions, referredLeadStatus,
