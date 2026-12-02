@@ -1904,3 +1904,59 @@ test('One-time package UPI approval and packageStart.closeOnProject fire Plan / 
   assert.equal(sent.length, 2);
   assert.equal(sent[1].mail.values.package, 'Starter Pack');
 });
+
+test('upload.completed resolves {{package}}, {{progress}}, {{remainingLimit}}, and {{planLink}} from linked Order', async () => {
+  const prevFrontend = process.env.FORNTEND_URL;
+  process.env.FORNTEND_URL = 'https://portal.example.com';
+  try {
+    const Order = require('../models/orderProductModel');
+    const UpdateRequest = require('../models/updateRequestModel');
+    const { uploadCompleted } = require('../helpers/actionEvents');
+    const { createTrail } = require('../helpers/communicationTrails');
+
+    await createTrail({
+      name: 'Upload Package Variable Test',
+      triggers: ['upload.completed'],
+      scope: 'all',
+      instant: {
+        audience: 'client',
+        client: {
+          channel: 'whatsapp',
+          subject: 'Data Submitted',
+          text: 'Your data for the {{package}} package has been submitted ({{progress}}, remaining {{remainingLimit}}).',
+        },
+        admin: { channel: 'whatsapp', subject: '', text: '' },
+      },
+      reminders: [],
+    }, admin._id);
+
+    const order = await Order.create({
+      userId: customer._id,
+      totalAmount: 1999,
+      price: 1999,
+      isServicePlan: true,
+      projectProgress: 45,
+      currentMonthUpdatesRemaining: 3,
+      salesPackage: { package: { id: 'digital-growth-package', name: 'Digital Growth Package' } },
+      orderItems: [{ name: 'Digital Growth Package', quantity: 1, originalPrice: 1999, finalPrice: 1999 }],
+    });
+
+    const upload = await UpdateRequest.create({
+      userId: customer._id,
+      updatePlanId: order._id,
+      title: 'Client assets',
+    });
+
+    await uploadCompleted(upload);
+    await worker.processActionRules(new Date(Date.now() + 60000));
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].mail.values.package, 'Digital Growth Package');
+    assert.equal(sent[0].mail.values.progress, '45%');
+    assert.equal(sent[0].mail.values.remainingLimit, '3');
+    assert.ok(sent[0].mail.values.planLink.includes(`/plan-details/${order._id}`));
+  } finally {
+    if (prevFrontend === undefined) delete process.env.FORNTEND_URL;
+    else process.env.FORNTEND_URL = prevFrontend;
+  }
+});

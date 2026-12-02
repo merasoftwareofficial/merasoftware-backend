@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const mongoose = require('mongoose');
 const Event = require('../models/communicationActionEventModel');
 const Rule = require('../models/communicationActionRuleModel');
 const Run = require('../models/communicationReminderRunModel');
@@ -648,6 +649,16 @@ async function stillValid(run) {
       const Transaction = require('../models/transactionModel');
       transaction = await Transaction.findById(run.entityId).select('amount paymentMethod status type').lean();
     }
+    const orderMatch = (run.matchKeys || []).find(key => String(key || '').startsWith('order:'));
+    let linkedOrderId = orderMatch ? String(orderMatch).slice('order:'.length).trim() : '';
+    if (!linkedOrderId && run.action === 'upload.completed' && run.entityId) {
+      const UpdateRequest = require('../models/updateRequestModel');
+      const reqDoc = await UpdateRequest.findById(run.entityId).select('updatePlanId').lean();
+      linkedOrderId = reqDoc?.updatePlanId ? String(reqDoc.updatePlanId) : '';
+    }
+    if (linkedOrderId && mongoose.Types.ObjectId.isValid(linkedOrderId)) {
+      order = await Order.findById(linkedOrderId).select(ORDER_CONTEXT_SELECT).lean();
+    }
   } else if (run.action === 'reservation.start_requested') {
     const Reservation = require('../models/offerReservationModel');
     const row = await Reservation.findById(run.entityId).select('projectId confirmedAt startRequestedAt startRequests teamRemindersPaused').lean();
@@ -1041,6 +1052,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
   const planName =
     order?.salesPackage?.packageName ||
     order?.salesPackage?.name ||
+    order?.salesPackage?.package?.name ||
     order?.projectSnapshot?.displayName ||
     order?.projectSnapshot?.salesAgreement?.package?.name ||
     order?.servicePlanSnapshot?.serviceName ||
