@@ -356,6 +356,9 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
     const repeatPerDay = Math.min(4, Math.max(1, Number(rem.repeatPerDay || 1)));
     const repeatWindowStart = normalizeTimeHHMM(rem.repeatWindowStart);
     const repeatWindowEnd = repeatPerDay > 1 ? normalizeTimeHHMM(rem.repeatWindowEnd) : '';
+    if (repeatMode !== 'off' && repeatPerDay > 1 && repeatWindowStart && (!repeatWindowEnd || repeatWindowEnd <= repeatWindowStart)) {
+      fail('Choose a valid end time after start time when sending multiple reminders per day.');
+    }
     const repeat = repeatMode === 'off'
       ? { mode: 'off', forDays: 0, times: 0, perDay: 1, windowStart: '', windowEnd: '', timezoneMode: 'ist' }
       : {
@@ -501,7 +504,8 @@ function validateAndCompileTrail(raw = {}) {
   // Scheduled Reminders always run `auto` while the Trail is enabled (never blocked by Instant `review` mode).
   const reminderControl = enabled ? 'auto' : 'off';
   const instant = normalizeInstantBlock(raw.instant);
-  const reminders = (Array.isArray(raw.reminders) ? raw.reminders : []).map((r, idx) => normalizeReminderBlock(r, idx + 1));
+  const topDefaultBase = ACTIONS[triggers[0]]?.baseDates?.[0] || 'due_date';
+  const reminders = (Array.isArray(raw.reminders) ? raw.reminders : []).map((r, idx) => normalizeReminderBlock(r, idx + 1, topDefaultBase));
   const rawStages = Array.isArray(raw.stages) ? raw.stages : [];
   if (rawStages.length > MAX_CHAIN_DEPTH) fail(`Maximum ${MAX_CHAIN_DEPTH} follow-up stages allowed.`);
 
@@ -540,7 +544,7 @@ function validateAndCompileTrail(raw = {}) {
     stageTriggersById.set(stageId, stageTriggers);
     const stageMeta = { stageId, startMode: source === 'previous_timeout' ? 'timeout_handoff' : 'event' };
     const stageInstant = normalizeInstantBlock(st.instant);
-    const defaultBase = source === 'previous_timeout' ? 'trigger_date' : 'due_date';
+    const defaultBase = source === 'previous_timeout' ? 'trigger_date' : (ACTIONS[stageTriggers[0]]?.baseDates?.[0] || 'due_date');
     const rawStageReminders = Array.isArray(st.reminders)
       ? st.reminders.filter(r => r && typeof r === 'object')
       : (st.reminder && typeof st.reminder === 'object' ? [st.reminder] : []);

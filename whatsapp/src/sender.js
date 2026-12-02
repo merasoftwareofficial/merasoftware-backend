@@ -155,7 +155,7 @@ export function createSender({
           cycleDraftId: item.finalMessageExpiryId || (item.event === 'lead.finalMessage' ? item.emailDraftId : undefined), phase: 'preparing' });
         await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: { source } });
         const reminderStillEligible = await reminderEligible(item) && await reservationReminderEligible(item, now()) && await packageStartReminderEligible(item) && await offerPaymentReminderEligible(item, now());
-        if (!reminderStillEligible || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item)) {
+        if (!reminderStillEligible || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item) || !await broadcastEligible(item)) {
           await Queue.updateOne({ _id: item._id, status: 'sending' }, { $set: { status: 'cancelled', lastError: reminderStillEligible ? expiry.CANCELLED : 'Reminder eligibility changed before sending.', expiresAt: finishedExpiry(now()) } });
           await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: 'cancelled' } });
           await releaseSlot();

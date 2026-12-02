@@ -2298,3 +2298,108 @@ test('syncActiveOrdersAndInvoices and stillValid block deleted-order and cancell
   assert.equal(check.ok, false);
   assert.equal(check.reason, 'Project or plan is unavailable.');
 });
+
+test('windowStart slot alignment prevents double-send on sync, supports everyDays>1 + perDay>1, and validates windowEnd', async () => {
+  const { createTrail } = require('../helpers/communicationTrails');
+  await assert.rejects(() => createTrail({
+    triggers: ['plan.started'],
+    scope: 'all',
+    enabled: true,
+    control: 'auto',
+    reminders: [{
+      audience: 'client',
+      repeatMode: 'permanent',
+      repeatEveryDays: 1,
+      repeatPerDay: 2,
+      repeatWindowStart: '17:00',
+      repeatWindowEnd: '10:00',
+      clientSteps: [{ pos: 'after', unit: 'days', amount: 0, channel: 'whatsapp', text: 'Hi {{name}}' }],
+      stopOn: ['project.completed'],
+    }],
+  }, admin._id), /valid end time after start time/i);
+
+  const rule = {
+    _id: new mongoose.Types.ObjectId(),
+    trailId: new mongoose.Types.ObjectId(),
+    revision: 1,
+    action: 'plan.started',
+    actions: ['plan.started'],
+    kind: 'reminder',
+    audience: 'customer',
+    baseDate: 'trigger_date',
+    steps: [{ timingRef: 'after_action', unit: 'days', days: 0, channel: 'whatsapp', subject: '', text: 'Hi {{name}}' }],
+    repeat: { mode: 'permanent', everyDays: 2, perDay: 2, windowStart: '10:00', windowEnd: '23:59', timezoneMode: 'ist' },
+    stopOn: ['project.completed'],
+  };
+  const runs = worker.planRuns(rule, {
+    action: 'plan.started',
+    key: `test:slot:${Date.now()}`,
+    entityId: new mongoose.Types.ObjectId(),
+    clientId: new mongoose.Types.ObjectId(),
+    occurredAt: new Date(Date.now() - 86400000),
+    matchKeys: [],
+    details: { isBackdated: true, fromSync: true },
+  }, null, { client: { phone: '919988367500' } });
+
+  assert.ok(runs.length >= 2);
+  const gapMs = +new Date(runs[1].dueAt) - +new Date(runs[0].dueAt);
+  assert.ok(gapMs > 0, 'step 1 must be strictly after step 0 (no duplicate slot)');
+  assert.ok(+new Date(runs[0].dueAt) > Date.now() - 5000, 'step 0 must snap to a future slot');
+});
+
+test('plan.started defaults to trigger_date so active monthly plans schedule immediately, and stillValid blocks cancelled/completed plans', async () => {
+  const Order = require('../models/orderProductModel');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const activeUser = await User.create({ name: 'SLN Monthly', email: 'sln-monthly@example.com', phone: '9463169689', isActive: true });
+
+  const monthlyOrder = await Order.create({
+    userId: activeUser._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    serviceNextBillingDate: new Date(Date.now() + 30 * 86400000),
+    price: 880,
+    orderItems: [{ name: 'Website Update Plan' }],
+    createdAt: new Date(Date.now() - 86400000),
+  });
+
+  const trail = await createTrail({
+    triggers: ['plan.started'],
+    scope: 'all',
+    enabled: true,
+    control: 'auto',
+    reminders: [{
+      audience: 'client',
+      condition: 'paid',
+      conditions: ['paid', 'upload_pending'],
+      repeatMode: 'permanent',
+      repeatEveryDays: 1,
+      repeatPerDay: 2,
+      repeatWindowStart: '10:00',
+      repeatWindowEnd: '23:59',
+      clientSteps: [{ pos: 'after', unit: 'days', amount: 0, channel: 'whatsapp', text: 'Upload {{name}}' }],
+      stopOn: ['project.completed'],
+    }],
+  }, admin._id);
+
+  const savedRule = await Rule.findOne({ trailId: trail._id, kind: 'reminder' }).lean();
+  assert.equal(savedRule.baseDate, 'trigger_date');
+
+  await worker.syncActiveOrdersAndInvoices({ dryRun: false, trailId: trail._id });
+  const runs = await Run.find({ entityId: monthlyOrder._id, status: 'scheduled' }).sort({ step: 1 }).lean();
+  assert.ok(runs.length >= 1);
+  assert.ok(+new Date(runs[0].dueAt) < Date.now() + 2 * 86400000, 'must schedule in current window, not 30 days later');
+
+  // Cancelled servicePlanStatus must be blocked by stillValid
+  await Order.updateOne({ _id: monthlyOrder._id }, { $set: { servicePlanStatus: 'cancelled' } });
+  let check = await worker.stillValid(runs[0]);
+  assert.equal(check.ok, false);
+  assert.equal(check.reason, 'Project or plan is unavailable.');
+
+  // Completed project with upload_pending/project.completed stop must be blocked by stillValid
+  await Order.updateOne({ _id: monthlyOrder._id }, { $set: { servicePlanStatus: 'active', status: 'completed' } });
+  check = await worker.stillValid(runs[0]);
+  assert.equal(check.ok, false);
+  assert.equal(check.reason, 'Project is already completed.');
+});

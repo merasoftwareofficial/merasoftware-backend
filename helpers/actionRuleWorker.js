@@ -376,6 +376,17 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
       status: 'scheduled',
     }];
   }
+  const repeatMode = rule.repeat?.mode === 'permanent'
+    ? 'permanent'
+    : rule.repeat?.mode === 'until_due'
+      ? 'until_due'
+      : ((rule.repeat?.mode === 'limited' || (rule.repeat?.times || 0) > 0) ? 'limited' : 'off');
+  const everyDays = Math.max(1, Number(rule.repeat?.everyDays || 1));
+  const perDay = Math.max(1, Number(rule.repeat?.perDay || 1));
+  const windowStart = parseHHMM(rule.repeat?.windowStart) !== null ? rule.repeat.windowStart : '';
+  const windowEnd = rule.repeat?.windowEnd || '';
+  const tz = windowStart ? resolveTimeZoneForRule(rule, ctx?.client?.phone || '') : 'Asia/Kolkata';
+
   const sends = [];
   if (rule.scope?.kind === 'offer_payment' && ctx?.offerOffsets?.length && effectiveBase && rule.steps?.length) {
     const baseStep = rule.steps[0];
@@ -392,15 +403,21 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
     const stepBase = effectiveBase || ((event.details?.fromSync || isBackdated) ? event.occurredAt : null);
     let latestBackdatedReminderStep = null;
     for (const step of rule.steps) {
-      const dueAt = stepDueAt(step, event.occurredAt, stepBase);
+      let dueAt = stepDueAt(step, event.occurredAt, stepBase);
       // Skip past before_due steps on real events (e.g. Month-1 unpaid buy when dueDate is today/tomorrow).
       if (!dueAt) continue;
       if (!isProjected && step.timingRef === 'before_due' && +dueAt < occurredMs) continue;
       if (isBackdated && +dueAt < nowMs) {
         if (rule.kind === 'reminder' && step.timingRef !== 'before_due') {
-          latestBackdatedReminderStep = { ...step, dueAt: new Date(nowMs) };
+          const snapped = (repeatMode !== 'off' && windowStart && step.unit !== 'hours')
+            ? nextWindowSlotAfter(nowMs, everyDays, perDay, windowStart, windowEnd, tz)
+            : new Date(nowMs);
+          latestBackdatedReminderStep = { ...step, dueAt: snapped };
         }
         continue;
+      }
+      if (rule.kind === 'reminder' && repeatMode !== 'off' && windowStart && step.unit !== 'hours' && +dueAt <= nowMs + 60000) {
+        dueAt = nextWindowSlotAfter(Math.max(+dueAt, nowMs), everyDays, perDay, windowStart, windowEnd, tz);
       }
       sends.push({ ...step, dueAt });
     }
@@ -411,20 +428,10 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
   const nowRepeatFloor = Date.now();
   const isBackdatedRepeat = !String(event.key || '').startsWith('projected:') && event.details?.isBackdated === true;
   const repeatAnchorMs = isBackdatedRepeat ? Math.max(+last.dueAt, nowRepeatFloor) : +last.dueAt;
-  const repeatMode = rule.repeat?.mode === 'permanent'
-    ? 'permanent'
-    : rule.repeat?.mode === 'until_due'
-      ? 'until_due'
-      : ((rule.repeat?.mode === 'limited' || (rule.repeat?.times || 0) > 0) ? 'limited' : 'off');
-  const everyDays = Math.max(1, Number(rule.repeat?.everyDays || 1));
-  const perDay = Math.max(1, Number(rule.repeat?.perDay || 1));
-  const windowStart = parseHHMM(rule.repeat?.windowStart) !== null ? rule.repeat.windowStart : '';
-  const windowEnd = rule.repeat?.windowEnd || '';
   if (repeatMode !== 'off' && windowStart) {
-    const tz = resolveTimeZoneForRule(rule, ctx?.client?.phone || '');
     const lastMs = repeatAnchorMs;
     const baseCal = getZonedParts(new Date(lastMs), tz);
-    const todaySlots = everyDays === 1
+    const todaySlots = (perDay > 1 || everyDays === 1)
       ? computeWindowSlotsForDay(baseCal.year, baseCal.month, baseCal.day, tz, windowStart, windowEnd, perDay).filter(d => +d > lastMs)
       : [];
     if (repeatMode === 'permanent') {
@@ -718,7 +725,7 @@ async function stillValid(run) {
       if (rule.scope?.kind === 'offer_payment' && invoice.offerRemindersPaused) return { ok: false, reason: 'Offer reminders are paused for this invoice.' };
       if (waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
       order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
-      if (order && (order.orderVisibility === 'cancelled' || order.status === 'cancelled')) {
+      if (order && (order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus === 'cancelled')) {
         return { ok: false, reason: 'Project or plan is unavailable.' };
       }
     }
@@ -736,7 +743,10 @@ async function stillValid(run) {
         return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice: null, order: null, transaction: rejectedTx };
       }
     }
-    if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled') return { ok: false, reason: 'Project or plan is unavailable.' };
+    if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus === 'cancelled') return { ok: false, reason: 'Project or plan is unavailable.' };
+    if (order.status === 'completed' && (conds.includes('upload_pending') || (run.stopOn || []).includes('project.completed'))) {
+      return { ok: false, reason: 'Project is already completed.' };
+    }
     if (conds.includes('installment_due')) {
       const dueInst = require('./projectDuePayment').dueInstallment(order);
       if (!dueInst) return { ok: false, reason: 'Installment is already paid or not due.' };
@@ -1703,6 +1713,8 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           (ctx.dueDate && +new Date(ctx.dueDate) < nowMs) ||
           (order.createdAt && rule.activatedAt && +new Date(order.createdAt) < +new Date(rule.activatedAt)),
         );
+        const isStartAction = ['plan.started', 'package.purchased', 'project.created'].includes(rule.action);
+        const startOccurredAt = isStartAction ? (order.serviceCurrentCycleStartDate || order.createdAt || now) : now;
         const fakeEvent = {
           action: rule.action,
           key: occurrenceKey,
@@ -1710,7 +1722,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           orderId: order._id,
           clientId: order.userId || null,
           leadId: null,
-          occurredAt: now,
+          occurredAt: startOccurredAt,
           matchKeys: [`order:${order._id}`],
           details: { dueDate: ctx.dueDate, isBackdated, fromSync: true },
         };
@@ -1718,17 +1730,6 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         if (!planned.length) continue;
         const itemKey = `order:${order._id}:${rule.action}`;
         if (selectedKeySet !== null && !selectedKeySet.has(itemKey)) continue;
-        if (parseHHMM(rule.repeat?.windowStart) !== null && planned[0] && +planned[0].dueAt <= nowMs + 60000) {
-          const tz = resolveTimeZoneForRule(rule, ctx.client.phone);
-          const everyDays = Math.max(1, Number(rule.repeat?.everyDays || 1));
-          const perDay = Math.max(1, Number(rule.repeat?.perDay || 1));
-          const cal = getZonedParts(now, tz);
-          const todaySlots = computeWindowSlotsForDay(cal.year, cal.month, cal.day, tz, rule.repeat.windowStart, rule.repeat.windowEnd, perDay);
-          const inWindow = todaySlots.length && (+now >= +todaySlots[0] && +now <= +todaySlots[todaySlots.length - 1]);
-          if (!inWindow) {
-            planned[0].dueAt = nextWindowSlotAfter(nowMs, everyDays, perDay, rule.repeat.windowStart, rule.repeat.windowEnd, tz);
-          }
-        }
         report.matchedCount++;
         bumpTrig(rule.action, 'matched');
         pushItem({
