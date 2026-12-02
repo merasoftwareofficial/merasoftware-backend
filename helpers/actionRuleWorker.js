@@ -717,7 +717,10 @@ async function stillValid(run) {
       if (!invoice || invoice.status === 'cancelled') return { ok: false, reason: 'Invoice is unavailable.' };
       if (rule.scope?.kind === 'offer_payment' && invoice.offerRemindersPaused) return { ok: false, reason: 'Offer reminders are paused for this invoice.' };
       if (waitsForPayment && !OPEN.includes(invoice.status)) return { ok: false, reason: 'Invoice is already paid.' };
-      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
+      order = invoice.orderId ? await Order.findById(invoice.orderId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean() : null;
+      if (order && (order.orderVisibility === 'cancelled' || order.status === 'cancelled')) {
+        return { ok: false, reason: 'Project or plan is unavailable.' };
+      }
     }
   } else {
     order = await Order.findById(run.entityId).select('userId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStartDate isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments deactivationCountdown automationPause rejectionReason').lean();
@@ -1538,7 +1541,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     orderRules.length
       ? Order.find({
           orderVisibility: { $ne: 'cancelled' },
-          status: { $ne: 'completed' },
+          status: { $nin: ['completed', 'cancelled'] },
           servicePlanStatus: { $ne: 'cancelled' },
         }).select(ORDER_CONTEXT_SELECT).sort({ updatedAt: -1 }).limit(500).lean()
       : Promise.resolve([]),
@@ -1754,7 +1757,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
       const user = userMap.get(String(invoice.userId));
       if (!isUserEligible(user)) continue;
       const order = invoice.orderId ? orderMap.get(String(invoice.orderId)) || null : null;
-      if (order?.orderVisibility === 'cancelled') continue;
+      if (invoice.orderId && (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled')) continue;
       const dueDate = invoice.dueDate || order?.serviceNextBillingDate || invoice.createdAt;
       if (!dueDate) continue;
       const ctx = {

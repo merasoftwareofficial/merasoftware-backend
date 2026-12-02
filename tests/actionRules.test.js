@@ -2224,3 +2224,77 @@ test('cleanRule preserves repeat windowStart/windowEnd/timezoneMode and updateTr
   assert.ok(activeRuns.length >= 1);
   assert.equal(activeRuns[0].subject, 'Upload Updated');
 });
+
+test('syncActiveOrdersAndInvoices and stillValid block deleted-order and cancelled-order invoices', async () => {
+  const Order = require('../models/orderProductModel');
+  const activeUser = await User.create({ name: 'Orphan Test', email: 'orphan@example.com', phone: '9988367503', isActive: true });
+  const trailId = new mongoose.Types.ObjectId();
+
+  const rule = await Rule.create({
+    trailId,
+    name: 'Invoice Due',
+    createdBy: admin._id,
+    action: 'invoice.created',
+    actions: ['invoice.created'],
+    kind: 'reminder',
+    enabled: true,
+    control: 'auto',
+    activatedAt: new Date('2026-11-28T00:00:00Z'),
+    conditions: ['unpaid'],
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'email', subject: 'Pay', text: 'Pay {{name}}' }],
+    stopOn: ['payment.received'],
+    revision: 1,
+  });
+
+  const cancelledOrder = await Order.create({
+    userId: activeUser._id,
+    orderVisibility: 'cancelled',
+    status: 'in_progress',
+    price: 2099,
+    orderItems: [{ name: 'Cancelled Website' }],
+  });
+
+  await Invoice.create({
+    userId: activeUser._id,
+    orderId: new mongoose.Types.ObjectId(), // deleted order
+    invoiceNumber: 'INV-DEL-001',
+    invoiceType: 'project',
+    status: 'unpaid',
+    amount: 2099,
+    dueDate: new Date(Date.now() + 86400000),
+  });
+
+  const cancelledInv = await Invoice.create({
+    userId: activeUser._id,
+    orderId: cancelledOrder._id,
+    invoiceNumber: 'INV-CAN-001',
+    invoiceType: 'project',
+    status: 'unpaid',
+    amount: 2099,
+    dueDate: new Date(Date.now() + 86400000),
+  });
+
+  const syncRes = await worker.syncActiveOrdersAndInvoices({ dryRun: true });
+  assert.equal(syncRes.matchedCount, 0);
+
+  const run = await Run.create({
+    ruleId: rule._id,
+    ruleRevision: 1,
+    source: 'action',
+    action: 'invoice.created',
+    occurrenceKey: `test:${cancelledInv._id}`,
+    step: 0,
+    entityId: cancelledInv._id,
+    clientId: activeUser._id,
+    dueAt: new Date(Date.now() - 1000),
+    channel: 'email',
+    subject: 'Pay',
+    text: 'Pay',
+    stopOn: ['payment.received'],
+    status: 'scheduled',
+  });
+
+  const check = await worker.stillValid(run);
+  assert.equal(check.ok, false);
+  assert.equal(check.reason, 'Project or plan is unavailable.');
+});
