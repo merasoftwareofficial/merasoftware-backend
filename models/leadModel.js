@@ -201,6 +201,11 @@ const leadSchema = new mongoose.Schema({
     type: Date,
     default: null,
   },
+  // When the person subscribed for upcoming offers from the website. Set once: the "Offer Subscribed" badge.
+  offerSubscribedAt: {
+    type: Date,
+    default: null,
+  },
   // Reserved for Phase 2 (follow-up log).
   followUps: {
     type: [followUpSchema],

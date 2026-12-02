@@ -235,6 +235,7 @@ router.get('/integration/plan-catalogue', require('../controller/order/servicePl
 router.patch('/integration/plan-catalogue/quote', require('../controller/order/servicePlanQuote').integrationQuote);
 router.patch('/integration/plan-request', require('../controller/lead/planRequest').integrationPlanRequest);
 router.patch('/integration/contact-request', require('../controller/lead/contactRequest').integrationContactRequest);
+router.patch('/integration/offer-subscribe', require('../controller/lead/offerSubscribe').integrationOfferSubscribe);
 router.post("/admin/clients/:customerId/documents", authToken, upload.any(), uploadClientDocumentController);
 router.get("/admin/clients/:customerId/documents", authToken, getAdminClientDocumentsController);
 router.get("/admin/clients/:customerId/credentials", authToken, getClientCredentialsController);
