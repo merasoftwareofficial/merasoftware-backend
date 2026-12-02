@@ -2092,6 +2092,62 @@ test('syncActiveOrdersAndInvoices batches queries, excludes inactive users, and 
   assert.equal(runs.length, 1);
 });
 
+test('syncActiveOrdersAndInvoices respects selectedKeys when provided', async () => {
+  const Order = require('../models/orderProductModel');
+  const userA = await User.create({ name: 'User A', email: 'usera@example.com', phone: '9988367510', isActive: true });
+  const userB = await User.create({ name: 'User B', email: 'userb@example.com', phone: '9988367511', isActive: true });
+  const trailId = new mongoose.Types.ObjectId();
+
+  await Rule.create({
+    trailId,
+    name: 'Selective sync test',
+    createdBy: admin._id,
+    action: 'plan.started',
+    actions: ['plan.started'],
+    kind: 'reminder',
+    enabled: true,
+    control: 'auto',
+    activatedAt: new Date('2026-11-29T00:00:00Z'),
+    conditions: ['paid'],
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'email', subject: 'Started', text: 'Hi {{name}}' }],
+    stopOn: ['project.completed'],
+    revision: 1,
+  });
+
+  const orderA = await Order.create({
+    userId: userA._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    projectProgress: 0,
+    isServicePlan: false,
+    price: 1000,
+    orderItems: [{ name: 'Plan A' }],
+    createdAt: new Date('2026-11-10T10:00:00Z'),
+  });
+  const orderB = await Order.create({
+    userId: userB._id,
+    orderVisibility: 'approved',
+    status: 'in_progress',
+    projectProgress: 0,
+    isServicePlan: false,
+    price: 1000,
+    orderItems: [{ name: 'Plan B' }],
+    createdAt: new Date('2026-11-11T10:00:00Z'),
+  });
+
+  const dry = await worker.syncActiveOrdersAndInvoices({ dryRun: true });
+  assert.equal(dry.matchedCount, 2);
+
+  const selectedKey = `order:${orderA._id}:plan.started`;
+  const applied = await worker.syncActiveOrdersAndInvoices({ dryRun: false, selectedKeys: [selectedKey] });
+  assert.equal(applied.scheduledCount, 1);
+  assert.equal(applied.items.length, 1);
+  assert.equal(applied.items[0].entityId, String(orderA._id));
+
+  assert.equal(await Run.countDocuments({ entityId: orderA._id }), 1);
+  assert.equal(await Run.countDocuments({ entityId: orderB._id }), 0);
+});
+
 test('cleanRule preserves repeat windowStart/windowEnd/timezoneMode and updateTrail auto-resyncs active orders', async () => {
   const Order = require('../models/orderProductModel');
   const { createTrail, updateTrail } = require('../helpers/communicationTrails');

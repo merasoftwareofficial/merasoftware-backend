@@ -1488,7 +1488,10 @@ const ORDER_SYNC_ACTIONS = new Set([
   'order.upi_pending', 'plan.payment_rejected', 'payment.received',
 ]);
 
-async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {}) {
+async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, selectedKeys = null } = {}) {
+  const selectedKeySet = Array.isArray(selectedKeys)
+    ? new Set(selectedKeys.map(k => String(k || '').trim()).filter(Boolean))
+    : null;
   const now = new Date();
   const nowMs = +now;
   const istToday = getZonedParts(now, 'Asia/Kolkata');
@@ -1710,6 +1713,8 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
         };
         const planned = planRuns(rule, fakeEvent, ctx.dueDate, ctx);
         if (!planned.length) continue;
+        const itemKey = `order:${order._id}:${rule.action}`;
+        if (selectedKeySet !== null && !selectedKeySet.has(itemKey)) continue;
         if (parseHHMM(rule.repeat?.windowStart) !== null && planned[0] && +planned[0].dueAt <= nowMs + 60000) {
           const tz = resolveTimeZoneForRule(rule, ctx.client.phone);
           const everyDays = Math.max(1, Number(rule.repeat?.everyDays || 1));
@@ -1799,6 +1804,8 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
         };
         const runs = planRuns(rule, fakeEvent, dueDate, ctx).filter(r => +new Date(r.dueAt) >= +todayStart);
         if (!runs.length) continue;
+        const itemKey = `invoice:${invoice._id}:${rule.action}`;
+        if (selectedKeySet !== null && !selectedKeySet.has(itemKey)) continue;
         report.matchedCount++;
         bumpTrig(rule.action, 'matched');
         pushItem({
@@ -1822,7 +1829,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null } = {
     }
   }
 
-  if (!dryRun) {
+  if (!dryRun && selectedKeySet === null) {
     const projectedCount = await planProjectedMonthlyRuns().catch(() => 0);
     if (projectedCount > 0) {
       report.scheduledCount += projectedCount;
