@@ -33,12 +33,13 @@ async function resolveClientCredentialsText(client) {
 
   const items = [];
   if (client.email && client.plainPassword) {
+    const websiteBase = String(process.env.WEBSITE_URL || 'https://merasoftware.com').replace(/\/$/, '');
     items.push({
-      platform: 'Client Portal (Website)',
+      platform: 'Mera Software Website',
       username: client.email,
       password: client.plainPassword,
-      url: String(process.env.FRONTEND_URL || '').trim(),
-      note: 'Website client portal login',
+      url: `${websiteBase}/login`,
+      note: 'Sign in on merasoftware.com',
     });
   }
 

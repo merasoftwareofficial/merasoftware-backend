@@ -49,7 +49,7 @@ const REMINDER_AUTOMATED_VARIABLES = {
   customerEmail: { label: 'Customer email', sample: 'rahul@example.com' },
   clientCredentials: {
     label: 'Client Credentials',
-    sample: '1. *Client Portal (Website)*\n   Username: rahul@example.com\n   Password: ••••••••',
+    sample: '1. *Mera Software Website*\n   Username: rahul@example.com\n   Password: ••••••••\n   Login URL: https://merasoftware.com/login',
   },
 };
 
