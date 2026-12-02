@@ -154,6 +154,7 @@ function validatePackage(raw) {
     linkedPlanIds: [...new Set(raw.linkedPlanIds)], order: raw.order, pages: [...new Set(pages)],
     ...(raw.paymentDueDays !== undefined && raw.paymentDueDays !== null && raw.paymentDueDays !== '' ? { paymentDueDays } : {}),
     ...(graceEndAction === 'auto_cancel' ? { graceEndAction } : {}),
+    ...(raw.includeUniversalTerms === false ? { includeUniversalTerms: false } : {}),
     ...(design ? { design } : {}),
     ...(purchase || {}),
   };
