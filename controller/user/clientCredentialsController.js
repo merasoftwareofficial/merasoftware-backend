@@ -4,7 +4,7 @@ const CredentialPlatform = require('../../models/credentialPlatformModel');
 const ClientCredential = require('../../models/clientCredentialModel');
 const ClientWorkHistory = require('../../models/clientWorkHistoryModel');
 const { encryptSecret, decryptSecret } = require('../../helpers/credentialCrypto');
-const { enqueueWhatsApp } = require('../../helpers/whatsappQueue');
+const { enqueueWhatsApp, normalizePhone } = require('../../helpers/whatsappQueue');
 const { sendSystemMail } = require('../../helpers/emailController');
 const { compose } = require('../../helpers/emailMarkup');
 
@@ -334,16 +334,26 @@ async function sendClientCredentials(req, res) {
     }
 
     const results = { whatsapp: null, email: null };
+    const normalizedPhone = client.phone ? normalizePhone(client.phone) : null;
+
+    if (wantWhatsApp && channel === 'whatsapp' && !normalizedPhone) {
+      return res.status(400).json({
+        success: false,
+        error: true,
+        message: 'The saved phone number is not a valid mobile number.',
+      });
+    }
 
     if (wantWhatsApp && client.phone) {
       const q = await enqueueWhatsApp({
-        to: client.phone,
+        to: normalizedPhone,
+        skipReason: normalizedPhone ? undefined : 'The saved phone number is not a valid mobile number.',
         text: message,
-        source: 'admin',
+        source: 'manual',
+        application: 'portal',
         event: 'reminder.automated',
-        clientId: client._id,
       });
-      results.whatsapp = q ? 'queued' : 'skipped';
+      results.whatsapp = q?.status === 'skipped' ? 'skipped' : q ? 'queued' : 'skipped';
     }
 
     if (wantEmail && client.email) {

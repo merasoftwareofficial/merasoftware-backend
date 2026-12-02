@@ -37,7 +37,11 @@ const msgValues = buildActionMessageValues({
 });
 assert.strictEqual(msgValues.clientCredentials, formatted, 'buildActionMessageValues passes clientCredentials');
 
-// 4. Controller & route syntax/require check
+// 4. Phone normalization for WhatsAppQueue (+12503098759 -> 12503098759)
+const { normalizePhone } = require('../helpers/whatsappQueue');
+assert.strictEqual(normalizePhone('+12503098759'), '12503098759', 'Must strip + and keep international digits');
+
+// 5. Controller & route syntax/require check
 const ctrl = require('../controller/user/clientCredentialsController');
 assert.strictEqual(typeof ctrl.listPlatforms, 'function');
 assert.strictEqual(typeof ctrl.createClientCredential, 'function');
