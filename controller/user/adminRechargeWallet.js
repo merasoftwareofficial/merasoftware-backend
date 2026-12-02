@@ -11,7 +11,7 @@ const { ADMIN_PAYMENT_METHODS } = require("../../helpers/paymentEvidence");
 // a 'completed' deposit transaction + an atomic balance credit — SSOT-safe, and it shows up in
 // the client's own wallet history like any other recharge. No parallel store, no direct set.
 
-const PAYMENT_METHODS = ADMIN_PAYMENT_METHODS;
+const PAYMENT_METHODS = [...ADMIN_PAYMENT_METHODS, "bonus"];
 
 const requireAdmin = async (req, res) => {
   const adminUser = await userModel.findById(req.userId).select("roles");
@@ -61,9 +61,10 @@ const adminRechargeWallet = async (req, res) => {
     }
 
     const transactionId = `ADMINRC${Date.now()}${Math.floor(Math.random() * 10000)}`;
+    const descriptionPrefix = method === "bonus" ? "Wallet bonus" : "Admin wallet recharge";
     const description = note?.trim()
-      ? `Admin wallet recharge — ${note.trim()}`
-      : "Admin wallet recharge";
+      ? `${descriptionPrefix} — ${note.trim()}`
+      : descriptionPrefix;
 
     const { transaction, newBalance } = await creditWalletInstant({
       userId: customerId,

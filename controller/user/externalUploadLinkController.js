@@ -19,6 +19,9 @@ const list = async (req, res) => { try {
   const limit = getExternalUploadHistoryLimit(req.query.limit);
   const cursor = req.query.cursor ? decodeExternalUploadHistoryCursor(req.query.cursor) : null;
   const filter = { customerId: req.params.customerId };
+  if (req.query.orderId && /^[a-f\d]{24}$/i.test(String(req.query.orderId))) {
+    filter.orderId = req.query.orderId;
+  }
   if (cursor) {
     filter.$or = [
       { createdAt: { $lt: cursor.createdAt } },

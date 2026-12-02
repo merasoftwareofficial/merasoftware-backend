@@ -812,7 +812,7 @@ const KNOWN_PLACEHOLDERS = new Set([
   'dueDate', 'graceDays', 'graceEndDate',
   'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink', 'link', 'orderLink',
   'project', 'plan', 'planName', 'package', 'packageName', 'duration', 'period',
-  'progress', 'remainingLimit',
+  'progress', 'remainingLimit', 'workStatus',
   'rejectionReason', 'reason',
   'deactivationDays', 'deactivationDate',
 ]);
@@ -1048,6 +1048,18 @@ async function executeSystemActions(run, check, values, render, now = new Date()
   return summary;
 }
 
+function resolveWorkStatus(order, remLimit) {
+  if (!order) return '';
+  const progressNum = Number(order.projectProgress || 0);
+  const hasProgress = Number.isFinite(progressNum) && progressNum > 0;
+  const hasLimit = remLimit !== null;
+  const limitText = hasLimit ? `${remLimit} update${remLimit === 1 ? '' : 's'} left` : '';
+  if (hasProgress && hasLimit) return `${progressNum}% (${limitText})`;
+  if (hasProgress) return `${progressNum}%`;
+  if (hasLimit) return limitText;
+  return '0%';
+}
+
 function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', now = new Date() } = {}) {
   const planName =
     order?.salesPackage?.packageName ||
@@ -1103,6 +1115,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     invoiceNumber: invoice?.invoiceNumber || event?.details?.invoiceNumber || '',
     progress: order ? `${Number(order.projectProgress || 0)}%` : '',
     remainingLimit: remLimit !== null ? String(remLimit) : '',
+    workStatus: resolveWorkStatus(order, remLimit),
     rejectionReason,
     reason: rejectionReason,
     deactivationDays,

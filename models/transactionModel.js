@@ -58,7 +58,7 @@ const transactionSchema = new mongoose.Schema(
             // reference), never a manually recorded payment method.
             // allocation is an internal receipt transfer between project invoices;
             // its paired entries never debit or credit a wallet.
-            enum: ["wallet", "upi", "combined", "cash", "bank_transfer", "cheque", "demo", "reward", "allocation"],
+            enum: ["wallet", "upi", "combined", "cash", "bank_transfer", "cheque", "bonus", "demo", "reward", "allocation"],
             default: "upi"
         },
          // Add parentTransactionId for combined payments

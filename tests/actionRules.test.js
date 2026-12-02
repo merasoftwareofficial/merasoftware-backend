@@ -1954,9 +1954,20 @@ test('upload.completed resolves {{package}}, {{progress}}, {{remainingLimit}}, a
     assert.equal(sent[0].mail.values.package, 'Digital Growth Package');
     assert.equal(sent[0].mail.values.progress, '45%');
     assert.equal(sent[0].mail.values.remainingLimit, '3');
+    assert.equal(sent[0].mail.values.workStatus, '45% (3 updates left)');
     assert.ok(sent[0].mail.values.planLink.includes(`/plan-details/${order._id}`));
   } finally {
     if (prevFrontend === undefined) delete process.env.FORNTEND_URL;
     else process.env.FORNTEND_URL = prevFrontend;
   }
+});
+
+test('buildActionMessageValues resolves {{workStatus}} smartly for limit-only, progress-only, both, and 0%', () => {
+  const { buildActionMessageValues } = worker;
+  assert.equal(buildActionMessageValues({ order: null }).workStatus, '');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 0 } }).workStatus, '0%');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 60 } }).workStatus, '60%');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 0, currentMonthUpdatesRemaining: 3 } }).workStatus, '3 updates left');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 0, currentMonthUpdatesRemaining: 1 } }).workStatus, '1 update left');
+  assert.equal(buildActionMessageValues({ order: { projectProgress: 45, currentMonthUpdatesRemaining: 3 } }).workStatus, '45% (3 updates left)');
 });

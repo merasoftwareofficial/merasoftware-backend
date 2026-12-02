@@ -31,6 +31,7 @@ const REMINDER_AUTOMATED_VARIABLES = {
   graceEndDate: { label: 'Grace end date', sample: '22 Dec 2026', hint: 'Due date plus grace days' },
   progress: { label: 'Progress %', sample: '60%' },
   remainingLimit: { label: 'Upload limit left', sample: '2' },
+  workStatus: { label: 'Work status (Progress / Limit)', sample: '60% (2 updates left)' },
   rejectionReason: { label: 'Rejection reason', sample: 'UTR number did not match bank statement' },
   reason: { label: 'Reason', sample: 'UTR number did not match bank statement' },
   deactivationDays: { label: 'Deactivation days left', sample: '3' },

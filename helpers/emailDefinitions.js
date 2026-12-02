@@ -24,7 +24,7 @@ const lines = (...rows) => rows.join('\n');
 const detail = (label, sample, hint) => ({ label, sample, ...(hint ? { hint } : {}) });
 const SIGN_OFF = ['Best regards,', 'Mera Software Team'];
 const SYSTEM_SIGN_OFF = ['Best regards,', 'System Notification'];
-const REFUND_METHODS = { wallet: 'Wallet', upi: 'UPI', cash: 'Cash', bank_transfer: 'Bank Transfer', cheque: 'Cheque', combined: 'Combined', demo: 'Demo Credit' };
+const REFUND_METHODS = { wallet: 'Wallet', upi: 'UPI', cash: 'Cash', bank_transfer: 'Bank Transfer', cheque: 'Cheque', bonus: 'Bonus', combined: 'Combined', demo: 'Demo Credit' };
 
 function refundTable(refunds) {
   const rows = refunds.map(entry => [
@@ -615,7 +615,7 @@ const definitions = {
       if (!user?.email) return null;
       return { to: [user.email], values: {
         name: text(user.name), transactionId: text(transaction.transactionId), amount: money(transaction.amount), paidOn: moment(transaction.date),
-        paymentMethod: text(transaction.paymentMethod || 'UPI'), upiReference: text(transaction.upiTransactionId),
+        paymentMethod: REFUND_METHODS[transaction.paymentMethod] || text(transaction.paymentMethod || 'UPI'), upiReference: text(transaction.upiTransactionId),
       } };
     },
   },
