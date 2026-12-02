@@ -1229,7 +1229,7 @@ async function dispatchRun(runId, now = new Date()) {
       await executeDoAlso(run, check, values, (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts));
       const { EmailDraft } = require('../models/emailControlModel');
       const draft = await EmailDraft.findOne({ dedupeKey: key }).select('_id delivery sentAt').lean();
-      const queued = draft?.delivery?.whatsappStatus === 'queued';
+      const queued = draft?.delivery?.whatsappStatus === 'queued' || draft?.delivery?.emailStatus === 'queued';
       await finish(queued ? 'queued' : 'sent', { ...(draft?._id ? { emailDraftId: draft._id } : {}), ...(!queued ? { sentAt: draft?.sentAt || new Date() } : {}) });
       // Rolling Permanent Repeat: schedule the next run only after this one succeeds, if no later step is already scheduled.
       if (check.repeat?.mode === 'permanent') {
@@ -1281,14 +1281,7 @@ async function dispatchRun(runId, now = new Date()) {
 // When the worker was down, several steps of one occurrence can be due at once: send only the
 // latest message step and mark older message steps skipped, so a customer never gets a burst.
 // Non-message runs (`system_action`, `stage_handoff`) always run in deterministic order after messages.
-async function isActionQueuePaused() {
-  const { State, STATE_ID } = require('../whatsapp/src/models');
-  const doc = await State.findById(STATE_ID).select('actionQueuePaused').lean();
-  return Boolean(doc?.actionQueuePaused);
-}
-
 async function dispatchDue(now = new Date(), limit = 100) {
-  if (await isActionQueuePaused()) return 0;
   const due = await Run.find({ source: 'action', status: 'scheduled', dueAt: { $lte: now } }).sort({ dueAt: 1 }).limit(limit).lean();
   const messageRuns = due.filter(r => !r.runKind || r.runKind === 'message');
   const systemActionRuns = due.filter(r => r.runKind === 'system_action');
@@ -1850,4 +1843,4 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   return report;
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, isActionQueuePaused };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };

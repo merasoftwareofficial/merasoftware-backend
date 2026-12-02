@@ -69,6 +69,7 @@ export function dayKey(date, timeZone) {
 export function createSender({
   Queue, State, transport, config, now = () => new Date(), random = Math.random,
   owner = `${os.hostname()}-${process.pid}-${randomBytes(4).toString('hex')}`, renewEveryMs = 20_000,
+  sendEmail = null,
 }) {
   const POLL_MS = 3_000;
   const slotFree = time => ({ $or: [{ sendingUntil: null }, { sendingUntil: { $lt: time } }] });
@@ -103,12 +104,15 @@ export function createSender({
     // Expire first, even while paused or offline, so the admin page never shows stale messages as waiting.
     await Queue.updateMany({ status: 'pending', createdAt: { $lt: new Date(time.getTime() - rules.maxAgeHours * 3_600_000) } },
       { $set: { status: 'expired', lastError: TOO_OLD, expiresAt: finishedExpiry(time) } });
-    if (state.paused || !transport.isConnected()) return { waitMs: POLL_MS, reason: state.paused ? 'paused' : 'offline' };
+    if (state.paused) return { waitMs: POLL_MS, reason: 'paused' };
+    const waConnected = transport.isConnected();
+    const channelFilter = waConnected ? {} : { channel: 'email' };
+    if (!waConnected && !sendEmail) return { waitMs: POLL_MS, reason: 'offline' };
     if (inQuietHours(rules, time, config.timeZone)) return { waitMs: 60_000, reason: 'quiet-hours' };
     const gapLeft = state.nextSendAt ? state.nextSendAt.getTime() - time.getTime() : 0;
     if (gapLeft > 0) return { waitMs: Math.min(gapLeft, POLL_MS), gapLeftMs: gapLeft, reason: 'gap' };
-    const nextPending = await Queue.findOne({ status: 'pending' }).sort({ nextAttemptAt: 1 }).select('nextAttemptAt').lean();
-    if (!nextPending) return { waitMs: POLL_MS, nextDueAt: null, reason: 'empty' };
+    const nextPending = await Queue.findOne({ status: 'pending', ...channelFilter }).sort({ nextAttemptAt: 1 }).select('nextAttemptAt').lean();
+    if (!nextPending) return { waitMs: POLL_MS, nextDueAt: null, reason: waConnected ? 'empty' : 'offline' };
     if (nextPending.nextAttemptAt && nextPending.nextAttemptAt > time) {
       return { waitMs: POLL_MS, nextDueAt: nextPending.nextAttemptAt, reason: 'empty' };
     }
@@ -117,7 +121,7 @@ export function createSender({
     const slot = await takeSlot(time, { paused: { $ne: true }, ...gapOver(time) });
     if (!slot) return { waitMs: POLL_MS, reason: 'busy' };
     await failInterrupted(time);
-    const item = await Queue.findOneAndUpdate({ status: 'pending', nextAttemptAt: { $lte: time } },
+    const item = await Queue.findOneAndUpdate({ status: 'pending', ...channelFilter, nextAttemptAt: { $lte: time } },
       { $set: { status: 'sending', sendPhase: 'preparing', attemptMessageId: generateMessageIDV2() }, $inc: { attempts: 1 } }, { sort: { createdAt: 1 }, new: true }).lean();
     if (!item) { await releaseSlot(); return { waitMs: POLL_MS, reason: 'empty' }; }
     // Book the shortest gap now, so even a lost final write cannot let the next message go sooner.
@@ -132,33 +136,49 @@ export function createSender({
     let handedOff = false;
     try {
       const source = await whatsappQueue.queueSource(item);
-      await OutgoingAttempt.create({ _id: item.attemptMessageId, queueId: item._id, to: item.to, source,
-        cycleDraftId: item.finalMessageExpiryId || (item.event === 'lead.finalMessage' ? item.emailDraftId : undefined), phase: 'preparing' });
-      await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: { source } });
-      const reminderStillEligible = await reminderEligible(item) && await reservationReminderEligible(item, now()) && await packageStartReminderEligible(item) && await offerPaymentReminderEligible(item, now());
-      if (!reminderStillEligible || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item)) {
-        await Queue.updateOne({ _id: item._id, status: 'sending' }, { $set: { status: 'cancelled', lastError: reminderStillEligible ? expiry.CANCELLED : 'Reminder eligibility changed before sending.', expiresAt: finishedExpiry(now()) } });
-        await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: 'cancelled' } });
-        await releaseSlot();
-        return { waitMs: POLL_MS, reason: 'cancelled', itemId: item._id };
-      }
-      const jid = await transport.resolve(item.to);
-      if (!jid) {
-        outcome = { status: 'failed', lastError: NOT_ON_WHATSAPP };
-      } else {
+      if (item.channel === 'email') {
+        await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: { source } });
+        const reminderStillEligible = await reminderEligible(item) && await reservationReminderEligible(item, now()) && await packageStartReminderEligible(item) && await offerPaymentReminderEligible(item, now());
+        if (!reminderStillEligible) {
+          await Queue.updateOne({ _id: item._id, status: 'sending' }, { $set: { status: 'cancelled', lastError: 'Reminder eligibility changed before sending.', expiresAt: finishedExpiry(now()) } });
+          await releaseSlot();
+          return { waitMs: POLL_MS, reason: 'cancelled', itemId: item._id };
+        }
+        if (!sendEmail) throw new Error('Email sender is not configured.');
         attempted = true;
-        const messageId = await transport.send(jid, item.text, typingTime(rules, item.text.length, random()), {
-          messageId: item.attemptMessageId,
-          ...(item.media?.url ? { media: item.media } : {}),
-          ...(item.finalMessageExpiryId ? { quoted: { key: { remoteJid: item.quotedMessage.chat, id: item.quotedMessage.id, fromMe: true }, message: { conversation: item.quotedMessage.text } } } : {}),
-          beforeSend: async () => {
-            if (!await reminderEligible(item) || !await reservationReminderEligible(item, now()) || !await packageStartReminderEligible(item) || !await offerPaymentReminderEligible(item, now()) || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item) || !await broadcastEligible(item) || !await stopFinalMessage.claimHandoff(item)) return false;
-            handedOff = true;
-            await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: 'handoff', handedOffAt: now() } });
-            return true;
-          },
-        });
-        outcome = { status: 'sent', messageId, messageChat: jid, sentAt: now(), lastError: null };
+        const emailResult = await sendEmail(item);
+        outcome = emailResult?.status === 'cancelled'
+          ? { status: 'cancelled', lastError: 'Email draft was cancelled.' }
+          : { status: 'sent', sentAt: emailResult?.sentAt || now(), lastError: null };
+      } else {
+        await OutgoingAttempt.create({ _id: item.attemptMessageId, queueId: item._id, to: item.to, source,
+          cycleDraftId: item.finalMessageExpiryId || (item.event === 'lead.finalMessage' ? item.emailDraftId : undefined), phase: 'preparing' });
+        await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: { source } });
+        const reminderStillEligible = await reminderEligible(item) && await reservationReminderEligible(item, now()) && await packageStartReminderEligible(item) && await offerPaymentReminderEligible(item, now());
+        if (!reminderStillEligible || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item)) {
+          await Queue.updateOne({ _id: item._id, status: 'sending' }, { $set: { status: 'cancelled', lastError: reminderStillEligible ? expiry.CANCELLED : 'Reminder eligibility changed before sending.', expiresAt: finishedExpiry(now()) } });
+          await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: 'cancelled' } });
+          await releaseSlot();
+          return { waitMs: POLL_MS, reason: 'cancelled', itemId: item._id };
+        }
+        const jid = await transport.resolve(item.to);
+        if (!jid) {
+          outcome = { status: 'failed', lastError: NOT_ON_WHATSAPP };
+        } else {
+          attempted = true;
+          const messageId = await transport.send(jid, item.text, typingTime(rules, item.text.length, random()), {
+            messageId: item.attemptMessageId,
+            ...(item.media?.url ? { media: item.media } : {}),
+            ...(item.finalMessageExpiryId ? { quoted: { key: { remoteJid: item.quotedMessage.chat, id: item.quotedMessage.id, fromMe: true }, message: { conversation: item.quotedMessage.text } } } : {}),
+            beforeSend: async () => {
+              if (!await reminderEligible(item) || !await reservationReminderEligible(item, now()) || !await packageStartReminderEligible(item) || !await offerPaymentReminderEligible(item, now()) || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item) || !await broadcastEligible(item) || !await stopFinalMessage.claimHandoff(item)) return false;
+              handedOff = true;
+              await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: 'handoff', handedOffAt: now() } });
+              return true;
+            },
+          });
+          outcome = { status: 'sent', messageId, messageChat: jid, sentAt: now(), lastError: null };
+        }
       }
     } catch (error) {
       const message = error?.message || 'Unknown sending error';
@@ -173,7 +193,9 @@ export function createSender({
     const done = now();
     if (outcome.status !== 'pending') outcome.expiresAt = finishedExpiry(done);
     await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: outcome });
-    await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: outcome.status === 'pending' ? 'failed' : outcome.status, ...(outcome.messageId ? { resultMessageId: outcome.messageId } : {}) } });
+    if (item.channel !== 'email') {
+      await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: outcome.status === 'pending' ? 'failed' : outcome.status, ...(outcome.messageId ? { resultMessageId: outcome.messageId } : {}) } });
+    }
     if (outcome.status === 'sent' && outcome.messageId) {
       await (await import('../../helpers/stopFinalMessage.js')).default.noteOutgoing(item.to, outcome.messageId, outcome.sentAt)
         .catch(error => console.error('[final message] could not record our outgoing message:', error.message));

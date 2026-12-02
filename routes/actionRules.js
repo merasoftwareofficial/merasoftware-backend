@@ -60,35 +60,9 @@ router.get('/runs', handle(async () => {
   });
 }));
 
-router.get('/queue-status', handle(async () => {
-  const { State, STATE_ID } = require('../whatsapp/src/models');
-  const doc = await State.findById(STATE_ID).select('actionQueuePaused').lean();
-  return { paused: Boolean(doc?.actionQueuePaused) };
-}));
-
-router.post('/queue-pause', handle(async req => {
-  const { State, STATE_ID } = require('../whatsapp/src/models');
-  const paused = Boolean(req.body?.paused);
-  await State.updateOne({ _id: STATE_ID }, { $set: { actionQueuePaused: paused } }, { upsert: true });
-  return { paused };
-}));
-
-router.post('/runs/cancel-bulk', handle(async req => {
-  const all = req.body?.all === true;
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(id => /^[a-f\d]{24}$/i.test(id)) : [];
-  if (!all && !ids.length) return { cancelled: 0 };
-  const filter = {
-    source: 'action',
-    status: { $in: ['scheduled', 'queued'] },
-    ...(all ? {} : { _id: { $in: ids } }),
-  };
-  const result = await Run.updateMany(filter, { $set: { status: 'cancelled', reason: 'Cancelled by admin.' } });
-  return { cancelled: Number(result.modifiedCount || 0) };
-}));
-
 router.post('/runs/:id/cancel', handle(async req => {
   const run = await Run.findOneAndUpdate(
-    { _id: req.params.id, source: 'action', status: { $in: ['scheduled', 'queued'] } },
+    { _id: req.params.id, source: 'action', status: 'scheduled' },
     { $set: { status: 'cancelled', reason: 'Cancelled by admin.' } },
     { new: true },
   ).lean();

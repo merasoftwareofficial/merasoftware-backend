@@ -8,6 +8,7 @@ bandwidthTracker.startChildReporter('WhatsApp Worker', 'worker');
 const { createCollectionWake } = collectionWakeModule;
 import { loadConfig } from './config.js';
 import { Auth, Inbox, Lock, Queue, Rule, State, STATE_ID } from './models.js';
+import emailController from '../../helpers/emailController.js';
 import { createInbound } from './inbound.js';
 import { createLease } from './lease.js';
 import { createSender } from './sender.js';
@@ -40,7 +41,13 @@ if (!config.senderEnabled) {
 } else {
   const inbound = createInbound({ Inbox, Queue, Rule, State, logger });
   const connection = createConnection({ Auth, State, logger, onMessages: inbound.handle });
-  const sender = createSender({ Queue, State, transport: connection.transport, config });
+  const sender = createSender({
+    Queue,
+    State,
+    transport: connection.transport,
+    config,
+    sendEmail: item => emailController.sendQueuedEmailDraft(item.emailDraftId),
+  });
   const lease = createLease(Lock, { renewEveryMs: 35_000 });
   const IDLE_SAFETY_MS = 300_000;
   const IGNORED_STATE_FIELDS = new Set(['heartbeatAt', 'updatedAt', 'sendingUntil']);

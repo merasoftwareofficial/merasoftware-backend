@@ -359,7 +359,7 @@ async function decideEmail(id, actor, decision, access = {}, options = {}) {
   if (!['send', 'skip'].includes(decision.choice)) throw new Error('Choose Send Mail or Don’t Send Mail');
   const query = { _id: id, ...draftAccess(actor, access), expiresAt: { $gt: new Date() } };
   if (decision.choice === 'skip') {
-    const draft = await EmailDraft.findOneAndUpdate({ ...query, status: { $in: ['pending', 'failed'] } }, { $set: { status: 'skipped' } }, { new: true });
+    const draft = await EmailDraft.findOneAndUpdate({ ...query, status: { $in: ['pending', 'queued', 'failed'] } }, { $set: { status: 'skipped' } }, { new: true });
     if (!draft) throw new Error('Draft is unavailable or has already been decided');
     await recordHistory(draft, actor);
     return { status: draft.status };
@@ -387,7 +387,7 @@ async function decideEmail(id, actor, decision, access = {}, options = {}) {
     : { status: 'sending', subject: decision.subject.trim(), text, ...reviewedMail(policyDraft, text), failure: '' };
   const attemptedAt = new Date();
   const sender = policyDraft.sender || `${process.env.FROM_NAME || 'Mera Software'} <${process.env.FROM_EMAIL}>`;
-  const draft = await EmailDraft.findOneAndUpdate({ ...query, status: { $in: ['pending', 'failed'] } }, {
+  const draft = await EmailDraft.findOneAndUpdate({ ...query, status: { $in: ['pending', 'queued', 'failed'] } }, {
     $set: { ...update, sender, templateName, lastAttemptAt: attemptedAt },
     $inc: { attemptCount: 1 }, $push: { attempts: { at: attemptedAt, status: 'sending' } },
   }, { new: true });
@@ -557,6 +557,28 @@ async function sendSystemMail(event, mail, dedupeKey, source, options = {}) {
   if (decision.status === 'failed') throw new Error(decision.delivery?.failure || 'Delivery failed');
   return DELIVERED.includes(decision.status) ? 'sent' : decision.notSent ? 'not-sent' : 'paused';
 }
+async function sendQueuedEmailDraft(emailDraftId) {
+  const draft = await EmailDraft.findById(emailDraftId).lean();
+  if (!draft) throw new Error('Email draft not found.');
+  if (draft.status === 'cancelled') return { status: 'cancelled' };
+  const decision = {
+    choice: 'send',
+    subject: draft.delivery?.subject || draft.subject,
+    text: draft.delivery?.text || draft.text,
+  };
+  await deliverEmail({ _id: draft._id, status: { $in: ['pending', 'queued', 'failed'] } }, null, decision, {}, { skipWhatsApp: true });
+  const updated = await EmailDraft.findById(draft._id).lean();
+  const waPending = updated?.delivery?.whatsappStatus === 'queued';
+  const nextStatus = waPending ? 'queued' : 'sent';
+  await EmailDraft.updateOne({ _id: draft._id }, { $set: { status: nextStatus, 'delivery.emailStatus': 'sent' } });
+  if (draft.reminderRunId && !waPending) {
+    await require('../models/actionRuleRunModel').updateOne(
+      { _id: draft.reminderRunId, status: { $in: ['scheduled', 'queued'] } },
+      { $set: { status: 'sent', sentAt: updated?.sentAt || new Date() } },
+    ).catch(() => {});
+  }
+  return { status: 'sent', sentAt: updated?.sentAt || new Date() };
+}
 const hasActiveRequestScope = () => { const scope = requestScope.getStore(); return !!scope && !scope.closed && !scope.system && !!scope.req.userId; };
 const getActiveRequestScope = () => requestScope.getStore() || null;
-module.exports = { recordHistory, registerReviewDraft, unregisterReviewDraft, queueMail, reviewTransport, withEvent, requestMiddleware, decide, applyDefault, reviewedMail, plainText, validateContent, applicationQuery, draftAccess, sendScheduledOfferReminder, sendReservationConfirmation, sendReservationMail, sendSystemMail, hasActiveRequestScope, getActiveRequestScope };
+module.exports = { recordHistory, registerReviewDraft, unregisterReviewDraft, queueMail, reviewTransport, withEvent, requestMiddleware, decide, applyDefault, reviewedMail, plainText, validateContent, applicationQuery, draftAccess, sendScheduledOfferReminder, sendReservationConfirmation, sendReservationMail, sendSystemMail, sendQueuedEmailDraft, hasActiveRequestScope, getActiveRequestScope };

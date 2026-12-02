@@ -13,7 +13,7 @@ const router = express.Router();
 const PAGE_SIZE = 20;
 const { workerAlive, stoppedReason } = require('../helpers/whatsappReadiness');
 const UPCOMING_MAX = 500; // the queue page shows this many waiting messages at most (100 a day is the expected load)
-const WAITING = ['pending', 'sending'];
+const WAITING = ['pending', 'paused', 'sending'];
 const NOT_SENT = ['failed', 'skipped', 'expired', 'cancelled'];
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 router.use(communicationAdmin);
@@ -81,7 +81,7 @@ router.get('/queue/upcoming', handle(async () => {
   const [state, rows, total] = await Promise.all([
     State.findById(STATE_ID).lean(),
     Queue.find({ status: { $in: WAITING } }).sort({ createdAt: 1 }).limit(UPCOMING_MAX)
-      .select('to email event application text media status attempts lastError createdAt nextAttemptAt').lean(),
+      .select('channel to email event application subject text media status attempts lastError createdAt nextAttemptAt').lean(),
     Queue.countDocuments({ status: { $in: WAITING } }),
   ]);
   const now = new Date();
@@ -90,7 +90,7 @@ router.get('/queue/upcoming', handle(async () => {
   const estimated = estimateQueue({ rows, nextSendAt: state?.nextSendAt, rules, now, timeZone: config.timeZone, stopped: !!stopped });
   return {
     rows: estimated.map((row, index) => ({ ...row, position: index + 1 })),
-    total, stopped, now,
+    total, stopped, paused: Boolean(state?.paused), now,
     quietUntil: inQuietHours(rules, now, config.timeZone) ? quietEnd(rules, now, config.timeZone) : null,
     sentToday: state?.day === dayKey(now, config.timeZone) ? state.sentToday : 0,
   };
@@ -98,6 +98,42 @@ router.get('/queue/upcoming', handle(async () => {
 
 router.post('/pause', handle(async () => { await setState({ paused: true }); return { paused: true }; }));
 router.post('/resume', handle(async () => { await setState({ paused: false }); return { paused: false }; }));
+router.post('/queue/pause-item', handle(async req => {
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [req.body?.id]).map(String).filter(id => mongoose.isValidObjectId(id));
+  if (!ids.length) return { updated: 0 };
+  const result = await Queue.updateMany({ _id: { $in: ids }, status: 'pending' }, { $set: { status: 'paused' } });
+  return { updated: Number(result.modifiedCount || 0) };
+}));
+router.post('/queue/resume-item', handle(async req => {
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [req.body?.id]).map(String).filter(id => mongoose.isValidObjectId(id));
+  if (!ids.length) return { updated: 0 };
+  const result = await Queue.updateMany({ _id: { $in: ids }, status: 'paused' }, { $set: { status: 'pending', nextAttemptAt: new Date() } });
+  return { updated: Number(result.modifiedCount || 0) };
+}));
+router.post('/queue/cancel', handle(async req => {
+  const all = req.body?.all === true;
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [req.body?.id]).map(String).filter(id => mongoose.isValidObjectId(id));
+  if (!all && !ids.length) return { cancelled: 0 };
+  const filter = { status: { $in: WAITING }, ...(all ? {} : { _id: { $in: ids } }) };
+  const targets = await Queue.find(filter).select('_id channel emailDraftId reminderRunId').lean();
+  if (!targets.length) return { cancelled: 0 };
+  const targetIds = targets.map(t => t._id);
+  const result = await Queue.updateMany(
+    { _id: { $in: targetIds }, status: { $in: WAITING } },
+    { $set: { status: 'cancelled', lastError: 'Stopped by admin.', expiresAt: new Date(Date.now() + 30 * 86_400_000) } },
+  );
+  const emailDraftIds = targets.filter(t => t.channel === 'email' && t.emailDraftId).map(t => t.emailDraftId);
+  const runIds = targets.map(t => t.reminderRunId).filter(Boolean);
+  if (emailDraftIds.length) {
+    const { EmailDraft } = require('../models/emailControlModel');
+    await EmailDraft.updateMany({ _id: { $in: emailDraftIds }, status: { $in: ['pending', 'queued'] } }, { $set: { status: 'cancelled', failure: 'Stopped by admin.' } }).catch(() => {});
+  }
+  if (runIds.length) {
+    const Run = require('../models/actionRuleRunModel');
+    await Run.updateMany({ _id: { $in: runIds }, status: { $in: ['scheduled', 'queued'] } }, { $set: { status: 'cancelled', reason: 'Stopped by admin.' } }).catch(() => {});
+  }
+  return { cancelled: Number(result.modifiedCount || 0) };
+}));
 // The worker sees this, unlinks the device and shows a new QR.
 router.post('/unlink', handle(async () => { await setState({ logoutRequested: true }); return { unlinkRequested: true }; }));
 // The worker sees this, resets backoff and reconnects (or shows a fresh QR) at once.

@@ -625,4 +625,56 @@ describe('queue estimate', () => {
     const result = estimateQueue({ rows: [row('a', at('09:00:00'))], rules: base, now: at('10:00:00'), timeZone: 'Asia/Kolkata', stopped: true });
     assert.deepEqual(result.map(item => [item.text, item.eta]), [['a', null]]);
   });
+
+  it('skips paused rows in ETA calculation while keeping pending rows scheduled', () => {
+    const now = at('10:00:00');
+    const rows = [row('paused-row', at('09:58:00'), { status: 'paused' }), row('active-row', at('09:59:00'))];
+    const result = estimateQueue({ rows, rules: base, now, timeZone: 'Asia/Kolkata' });
+    const byText = Object.fromEntries(result.map(r => [r.text, r]));
+    assert.equal(byText['paused-row'].eta, null);
+    assert.ok(byText['active-row'].eta instanceof Date);
+  });
+});
+
+describe('unified queue pause & email', () => {
+  it('skips paused rows and sends the next pending row; sends email even when WhatsApp is offline unless global paused', async () => {
+    await Queue.deleteMany({});
+    await State.deleteMany({});
+    let clock = new Date('2026-10-20T10:00:00+05:30').getTime();
+    const sentEmails = [];
+    const sentWa = [];
+    const transport = {
+      isConnected: () => false,
+      resolve: async n => `${n}@s.whatsapp.net`,
+      send: async (jid, text) => { sentWa.push({ jid, text }); return 'wa-1'; },
+    };
+    const sender = createSender({
+      Queue,
+      State,
+      transport,
+      config: { timeZone: 'Asia/Kolkata', minGapSec: 30, jitterSec: 0, maxAgeHours: 24, maxAttempts: 3, retryDelayMin: 5 },
+      now: () => new Date(clock),
+      random: () => 0,
+      sendEmail: async item => { sentEmails.push(item.email); return { status: 'sent', sentAt: new Date(clock) }; },
+    });
+
+    const pausedEmail = await Queue.create({ channel: 'email', email: 'paused@example.com', text: 'Paused', status: 'paused', nextAttemptAt: new Date(clock) });
+    const activeEmail = await Queue.create({ channel: 'email', email: 'active@example.com', text: 'Active', nextAttemptAt: new Date(clock) });
+    await Queue.create({ channel: 'whatsapp', to: '919876543210', text: 'WA while offline', nextAttemptAt: new Date(clock) });
+
+    const res = await sender.step();
+    assert.equal(res.reason, 'sent');
+    assert.deepEqual(sentEmails, ['active@example.com']);
+    assert.deepEqual(sentWa, []);
+    assert.equal((await Queue.findById(pausedEmail._id).lean()).status, 'paused');
+    assert.equal((await Queue.findById(activeEmail._id).lean()).status, 'sent');
+
+    // Global pause blocks email too
+    clock += 60_000;
+    await State.updateOne({ _id: STATE_ID }, { $set: { paused: true } }, { upsert: true });
+    await Queue.create({ channel: 'email', email: 'blocked@example.com', text: 'Blocked', nextAttemptAt: new Date(clock) });
+    const pausedRes = await sender.step();
+    assert.equal(pausedRes.reason, 'paused');
+    assert.deepEqual(sentEmails, ['active@example.com']);
+  });
 });

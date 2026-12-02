@@ -18,9 +18,10 @@ export function estimateQueue({ rows, nextSendAt, rules, now, timeZone, stopped 
   const maxAgeMs = rules.maxAgeHours * 3_600_000;
   const gapMs = rules.minGapSec * 1000 + rules.jitterSec * 500;
   const sending = rows.filter(row => row.status === 'sending');
+  const paused = rows.filter(row => row.status === 'paused').sort(byAge);
   const waiting = rows.filter(row => row.status === 'pending').sort(byAge);
   const result = sending.map(row => ({ ...row, eta: now, willExpire: false }));
-  if (stopped) return [...result, ...waiting.map(row => ({ ...row, eta: null, willExpire: false }))];
+  if (stopped) return [...result, ...paused.map(row => ({ ...row, eta: null, willExpire: false })), ...waiting.map(row => ({ ...row, eta: null, willExpire: false }))];
 
   let time = Math.max(now.getTime(), nextSendAt ? new Date(nextSendAt).getTime() : 0);
   if (sending.length) time = Math.max(time, now.getTime() + SEND_MS + gapMs); // the one going out now, then its gap
@@ -36,5 +37,5 @@ export function estimateQueue({ rows, nextSendAt, rules, now, timeZone, stopped 
     result.push({ ...next, eta: new Date(arrives), willExpire: false });
     time = arrives + gapMs;
   }
-  return result;
+  return [...result, ...paused.map(row => ({ ...row, eta: null, willExpire: false }))];
 }

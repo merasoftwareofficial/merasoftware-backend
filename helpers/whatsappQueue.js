@@ -126,7 +126,7 @@ async function enqueueWhatsAppForEmail(draft, { recipients, strict = false } = {
       const alreadyNormalized = Boolean(recipients || target.alt);
       const saved = alreadyNormalized ? target.phone : target.saved;
       // A retry may meet a changed saved number: this recipient's main (or alternate) copy is queued once.
-      const sameCopy = { emailDraftId: draft._id, email: email ? String(email).trim().toLowerCase() : null, alt: target.alt ? true : { $ne: true } };
+      const sameCopy = { channel: { $ne: 'email' }, emailDraftId: draft._id, email: email ? String(email).trim().toLowerCase() : null, alt: target.alt ? true : { $ne: true } };
       if (await Queue.exists(sameCopy)) continue;
       const to = alreadyNormalized ? normalizeStoredPhone(saved) : normalizePhone(saved);
       await enqueueWhatsApp({ to, skipReason: saved ? BAD_PHONE : NO_PHONE,
@@ -143,6 +143,27 @@ async function enqueueWhatsAppForEmail(draft, { recipients, strict = false } = {
   if (strict && failures.length) throw failures[0];
 }
 
+async function enqueueEmailForDraft(draft) {
+  const recipients = [...new Set((draft.to || []).map(e => String(e || '').trim().toLowerCase()).filter(Boolean))];
+  if (!recipients.length) throw new Error('No email recipient.');
+  const text = messageText(draft);
+  const subject = String(draft.delivery?.subject || draft.subject || '').trim();
+  const source = draft.leadId ? 'manual' : 'automated';
+  return Queue.create({
+    channel: 'email',
+    status: 'pending',
+    email: recipients[0],
+    emailDraftId: draft._id,
+    event: draft.event,
+    application: draft.application,
+    subject,
+    text: String(text || subject || 'Email').slice(0, MAX_TEXT),
+    source,
+    ...(draft.reminderRunId ? { reminderRunId: draft.reminderRunId } : {}),
+    ...(draft.offerReminderContext ? { offerReminderContext: draft.offerReminderContext } : {}),
+  });
+}
+
 // Compatibility for queues created before provenance was stored. Missing temporary lead drafts
 // are unknown, never silently reclassified as automatic. New queue rows need no draft lookup.
 async function queueSource(item) {
@@ -156,4 +177,4 @@ async function queueSource(item) {
   }
   return item.event && !item.event.startsWith('lead.') ? 'automated' : 'unknown';
 }
-module.exports = { enqueueWhatsApp, enqueueWhatsAppForEmail, normalizePhone, normalizeStoredPhone, savedPhoneFor, teamPhoneRows, messageText, queueSource };
+module.exports = { enqueueWhatsApp, enqueueWhatsAppForEmail, enqueueEmailForDraft, normalizePhone, normalizeStoredPhone, savedPhoneFor, teamPhoneRows, messageText, queueSource };

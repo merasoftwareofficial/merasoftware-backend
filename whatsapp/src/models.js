@@ -7,11 +7,13 @@ export const STATE_ID = 'main';
 export const KEEP_FINISHED_DAYS = 30;
 export const SLOT_MS = 60_000; // the sending slot lapses this long after its holder last renewed it
 
-export const QUEUE_STATUSES = ['pending', 'sending', 'sent', 'failed', 'skipped', 'expired', 'cancelled'];
+export const QUEUE_STATUSES = ['pending', 'paused', 'sending', 'sent', 'failed', 'skipped', 'expired', 'cancelled'];
 
 const queueSchema = new mongoose.Schema({
-  // Country code + number, digits only. A skipped row (no usable phone) has none.
-  to: { type: String, match: /^[1-9]\d{9,14}$/, required() { return this.status !== 'skipped'; } },
+  channel: { type: String, enum: ['whatsapp', 'email'], default: 'whatsapp' },
+  // Country code + number, digits only. A skipped row (no usable phone) or email row has none.
+  to: { type: String, match: /^[1-9]\d{9,14}$/, required() { return this.channel !== 'email' && this.status !== 'skipped'; } },
+  subject: { type: String, maxlength: 500 },
   text: { type: String, required() { return !this.media?.url; }, maxlength: 60_000 },
   media: { id: String, kind: String, url: String, bytes: Number, format: String, publicId: String, assetId: String },
   event: String, // email action key, e.g. sendProjectCreatedEmail
@@ -52,7 +54,6 @@ const stateSchema = new mongoose.Schema({
   qrAt: Date,
   phone: String, // linked WhatsApp account
   paused: { type: Boolean, default: false },
-  actionQueuePaused: { type: Boolean, default: false },
   logoutRequested: { type: Boolean, default: false },
   reconnectRequested: { type: Boolean, default: false },
   day: String, // YYYY-MM-DD in India time; sentToday belongs to this day (a count to show, not a limit)

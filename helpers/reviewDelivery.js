@@ -125,10 +125,18 @@ async function deliver({ draft, actor, decision, sendEmail, recordHistory, revie
     }
     const delivery = current.delivery;
     const errors = [];
-    if (delivery.channels.includes('email') && delivery.emailStatus !== 'sent') {
+    if (delivery.channels.includes('email') && !['sent', 'queued'].includes(delivery.emailStatus)) {
       const accepted = current.providerId || await EmailHistory.exists({ draftId: current._id, status: 'sent', providerId: { $nin: [null, ''] } });
       if (accepted) {
         delivery.emailStatus = 'sent';
+      } else if (current.fromActionRule) {
+        try {
+          await require('./whatsappQueue').enqueueEmailForDraft({ ...current, subject: delivery.subject });
+          delivery.emailStatus = 'queued';
+        } catch (error) {
+          delivery.emailStatus = 'failed';
+          errors.push(error.message);
+        }
       } else {
         try {
           await sendEmail({ choice: 'send', subject: delivery.subject, text: delivery.text });
@@ -154,7 +162,7 @@ async function deliver({ draft, actor, decision, sendEmail, recordHistory, revie
         delivery.whatsappStatus = 'queued';
       } catch (error) { delivery.whatsappStatus = 'failed'; errors.push(error.message); }
     }
-    const status = errors.length ? 'failed' : delivery.channels.includes('email') ? 'sent' : 'queued';
+    const status = errors.length ? 'failed' : (delivery.channels.includes('email') && delivery.emailStatus === 'sent') ? 'sent' : 'queued';
     // Same rule as the email path: once the provider accepted the mail, a failed result write is
     // logged and repaired from the audit row (emailOutbox.reconcileSent), never reported as a failed send.
     const accepted = delivery.emailStatus === 'sent';
