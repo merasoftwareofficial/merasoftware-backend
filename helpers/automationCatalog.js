@@ -69,7 +69,7 @@ const CONDITION_CATALOG = [
     ruleKey: 'upload_pending',
     label: 'Client data upload is pending',
     group: 'Data Uploads & Plans',
-    description: 'True when the client has not uploaded any data/files in the current plan cycle.',
+    description: 'True when the client still has remaining uploads available in the current project or plan cycle.',
     entityTypes: ['invoice', 'order'],
     usableIn: ['reminder', 'escalation'],
   },

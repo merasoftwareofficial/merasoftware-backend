@@ -127,9 +127,24 @@ function nextWindowSlotAfter(afterMs, everyDays, perDay, windowStart, windowEnd,
   return nextSlots[0] || new Date(afterMs + Math.max(1, everyDays) * DAY);
 }
 
-async function orderFullyPaid(orderId) {
+function orderHasUnpaidFields(order) {
+  if (!order) return false;
+  if (Array.isArray(order.installments) && order.installments.some(inst => !inst?.paid)) return true;
+  if (order.isPartialPayment && Number(order.remainingAmount || 0) > 0) return true;
+  if (order.orderVisibility === 'pending-approval') return true;
+  return false;
+}
+
+async function orderFullyPaid(orderOrId) {
+  const orderId = orderOrId?._id || orderOrId;
   if (!orderId) return false;
-  return !await Invoice.exists({ orderId, invoiceType: { $in: BILLED }, status: { $in: OPEN } });
+  const hasOpenInvoice = await Invoice.exists({ orderId, invoiceType: { $in: BILLED }, status: { $in: OPEN } });
+  if (hasOpenInvoice) return false;
+  const order = (orderOrId && typeof orderOrId === 'object' && 'isPartialPayment' in orderOrId)
+    ? orderOrId
+    : await Order.findById(orderId).select('isPartialPayment remainingAmount orderVisibility installments').lean();
+  if (!order) return false;
+  return !orderHasUnpaidFields(order);
 }
 
 function packageSlugOf(order) {
@@ -143,16 +158,57 @@ function packageSlugOf(order) {
   return '';
 }
 
-async function orderHasUpload(order) {
-  if (!order?._id) return false;
-  const UpdateRequest = require('../models/updateRequestModel');
-  const cycleStart = order.serviceCurrentCycleStartDate || order.createdAt || new Date(0);
-  return !!(await UpdateRequest.exists({
-    $or: [
-      { updatePlanId: order._id, ...(order.isServicePlan ? { createdAt: { $gte: cycleStart } } : {}) },
-      ...(order.userId ? [{ userId: order.userId, createdAt: { $gte: cycleStart } }] : []),
-    ],
-  }));
+// SSOT for whether an order can accept uploads and how many remain.
+// Reuses orderStatusEngine, uploadType, serviceAllowance, and projectUploadGate.
+function orderUploadStatus(order) {
+  const none = { allowsUploads: false, unlimited: false, remaining: 0, hasPendingUploads: false };
+  if (!order) return none;
+  const { getOrderState, STATUS } = require('./orderStatusEngine');
+  const state = getOrderState(order);
+  if (
+    state.code === STATUS.CANCELLED ||
+    state.code === STATUS.COMPLETED ||
+    order.orderVisibility === 'cancelled' ||
+    order.orderVisibility === 'payment-rejected' ||
+    order.servicePlanStatus === 'cancelled' ||
+    order.servicePlanStatus === 'expired' ||
+    order.planStatus === 'closed' ||
+    order.isActive === false
+  ) {
+    return none;
+  }
+  if (order.demoMode?.active && typeof order.demoMode.uploadsRemaining === 'number') {
+    const rem = Math.max(0, order.demoMode.uploadsRemaining);
+    return { allowsUploads: true, unlimited: false, remaining: rem, hasPendingUploads: rem > 0 };
+  }
+  const { getUploadKind, UPLOAD_KIND } = require('./uploadType');
+  const kind = getUploadKind(order);
+  if (kind === UPLOAD_KIND.SERVICE) {
+    const snap = order.servicePlanSnapshot || {};
+    if (snap.capability && snap.capability !== 'upload_data' && snap.serviceBehavior !== 'portal_access_control') {
+      return none;
+    }
+    if (snap.portalAccessCount != null || snap.limitScope) {
+      const allowance = require('./serviceAllowance').uploadAllowanceNow(order);
+      if (allowance.unlimited) return { allowsUploads: true, unlimited: true, remaining: null, hasPendingUploads: true };
+      return { allowsUploads: true, unlimited: false, remaining: allowance.remaining, hasPendingUploads: allowance.remaining > 0 };
+    }
+    return { allowsUploads: true, unlimited: true, remaining: null, hasPendingUploads: true };
+  }
+  if (kind === UPLOAD_KIND.PROJECT) {
+    const { projectAllowsUploads } = require('./projectUploadGate');
+    if (!projectAllowsUploads(order)) return none;
+    return { allowsUploads: true, unlimited: true, remaining: null, hasPendingUploads: true };
+  }
+  if (typeof order.currentMonthUpdatesRemaining === 'number' && Number.isFinite(order.currentMonthUpdatesRemaining)) {
+    const rem = Math.max(0, order.currentMonthUpdatesRemaining);
+    return { allowsUploads: true, unlimited: false, remaining: rem, hasPendingUploads: rem > 0 };
+  }
+  return { allowsUploads: true, unlimited: true, remaining: null, hasPendingUploads: true };
+}
+
+function orderHasUpload(order) {
+  return !orderUploadStatus(order).hasPendingUploads;
 }
 
 function orderRemainingLimit(order) {
@@ -169,7 +225,25 @@ function orderRemainingLimit(order) {
   return null;
 }
 
-const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
+function matchesRemainingLimit(order, remainingLimit, minLimit, maxLimit) {
+  const hasMin = minLimit !== null && minLimit !== undefined;
+  const hasMax = maxLimit !== null && maxLimit !== undefined;
+  if (!hasMin && !hasMax) return true;
+  const status = order ? orderUploadStatus(order) : null;
+  if (status) {
+    if (!status.allowsUploads) return false;
+    if (status.unlimited) return !hasMax;
+    if (hasMin && status.remaining < Number(minLimit)) return false;
+    if (hasMax && status.remaining > Number(maxLimit)) return false;
+    return true;
+  }
+  if (remainingLimit === null || remainingLimit === undefined) return false;
+  if (hasMin && remainingLimit < Number(minLimit)) return false;
+  if (hasMax && remainingLimit > Number(maxLimit)) return false;
+  return true;
+}
+
+const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject isActive planStatus createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment remainingAmount currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
 
 async function orderHasPendingApproval(order) {
   if (!order?._id) return false;
@@ -223,7 +297,7 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
         .sort({ createdAt: -1 }).lean();
     }
   }
-  const isPaid = invoice ? !OPEN.includes(invoice.status) : await orderFullyPaid(order?._id);
+  const isPaid = invoice ? !OPEN.includes(invoice.status) : await orderFullyPaid(order);
   const isPendingApproval = (!isPaid && needsPendingCheck && order) ? await orderHasPendingApproval(order) : false;
   const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
   const isInstallmentDue = !!dueInst || !!(invoice?.installmentNumber && OPEN.includes(invoice.status));
@@ -259,12 +333,7 @@ function ruleMatchesContext(rule, ctx) {
   if (conds.includes('upload_pending') && ctx.hasUploaded) return false;
   if (Number(rule.minProgress || 0) > 0 && Number(ctx.progress || 0) < Number(rule.minProgress)) return false;
   if (rule.maxProgress !== null && rule.maxProgress !== undefined && Number(ctx.progress || 0) > Number(rule.maxProgress)) return false;
-  if (rule.minRemainingLimit !== null && rule.minRemainingLimit !== undefined) {
-    if (ctx.remainingLimit === null || ctx.remainingLimit === undefined || ctx.remainingLimit < Number(rule.minRemainingLimit)) return false;
-  }
-  if (rule.maxRemainingLimit !== null && rule.maxRemainingLimit !== undefined) {
-    if (ctx.remainingLimit === null || ctx.remainingLimit === undefined || ctx.remainingLimit > Number(rule.maxRemainingLimit)) return false;
-  }
+  if (!matchesRemainingLimit(ctx.order, ctx.remainingLimit, rule.minRemainingLimit, rule.maxRemainingLimit)) return false;
   const scopeKind = rule.scope?.kind || 'all';
   if (scopeKind === 'offer_payment' && !ctx.isOfferPayment) return false;
   if (scopeKind === 'monthly' && !ctx.isMonthly) return false;
@@ -753,12 +822,12 @@ async function stillValid(run) {
     if (conds.includes('installment_due')) {
       const dueInst = require('./projectDuePayment').dueInstallment(order);
       if (!dueInst) return { ok: false, reason: 'Installment is already paid or not due.' };
-    } else if (waitsForPayment && await orderFullyPaid(order._id)) {
+    } else if (waitsForPayment && await orderFullyPaid(order)) {
       return { ok: false, reason: 'Payment is complete.' };
     }
     invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
   }
-  if (conds.includes('paid') && order && !(await orderFullyPaid(order._id))) {
+  if (conds.includes('paid') && order && !(await orderFullyPaid(order))) {
     return { ok: false, reason: 'Payment is not yet completed.' };
   }
   if (conds.includes('unpaid') && order && await orderHasPendingApproval(order)) {
@@ -767,8 +836,8 @@ async function stillValid(run) {
   if (conds.includes('pending_approval') && (!order || !(await orderHasPendingApproval(order)))) {
     return { ok: false, reason: 'No client-submitted payment is waiting for admin approval.' };
   }
-  if (conds.includes('upload_pending') && order && await orderHasUpload(order)) {
-    return { ok: false, reason: 'Customer already uploaded data.' };
+  if (conds.includes('upload_pending') && order && orderHasUpload(order)) {
+    return { ok: false, reason: 'No remaining uploads pending.' };
   }
   if (Number(rule.minProgress || 0) > 0 && order && Number(order.projectProgress || 0) < Number(rule.minProgress)) {
     return { ok: false, reason: 'Project progress is below rule threshold.' };
@@ -776,16 +845,16 @@ async function stillValid(run) {
   if (rule.maxProgress !== null && rule.maxProgress !== undefined && order && Number(order.projectProgress || 0) > Number(rule.maxProgress)) {
     return { ok: false, reason: 'Project progress is above rule threshold.' };
   }
-  if (rule.minRemainingLimit !== null && rule.minRemainingLimit !== undefined && order) {
-    const rem = orderRemainingLimit(order);
-    if (rem === null || rem < Number(rule.minRemainingLimit)) {
-      return { ok: false, reason: 'Remaining upload limit is below rule threshold.' };
-    }
-  }
-  if (rule.maxRemainingLimit !== null && rule.maxRemainingLimit !== undefined && order) {
-    const rem = orderRemainingLimit(order);
-    if (rem === null || rem > Number(rule.maxRemainingLimit)) {
-      return { ok: false, reason: 'Remaining upload limit is above rule threshold.' };
+  if ((rule.minRemainingLimit !== null && rule.minRemainingLimit !== undefined) || (rule.maxRemainingLimit !== null && rule.maxRemainingLimit !== undefined)) {
+    if (!order || !matchesRemainingLimit(order, null, rule.minRemainingLimit, rule.maxRemainingLimit)) {
+      const rem = orderRemainingLimit(order);
+      if (rule.minRemainingLimit !== null && rule.minRemainingLimit !== undefined && rem !== null && rem < Number(rule.minRemainingLimit)) {
+        return { ok: false, reason: 'Remaining upload limit is below rule threshold.' };
+      }
+      if (rule.maxRemainingLimit !== null && rule.maxRemainingLimit !== undefined) {
+        return { ok: false, reason: 'Remaining upload limit is above rule threshold.' };
+      }
+      return { ok: false, reason: 'Remaining upload limit does not match rule threshold.' };
     }
   }
   if (run.audience === 'admin') {
@@ -1371,7 +1440,7 @@ async function planProjectedMonthlyRuns() {
     const packageSlug = packageSlugOf(order);
     const hasUploaded = needsUploadCheck ? await orderHasUpload(order) : false;
     const isPendingApproval = needsPendingCheck ? await orderHasPendingApproval(order) : false;
-    const isPaid = needsPaidCheck ? await orderFullyPaid(order._id) : false;
+    const isPaid = needsPaidCheck ? await orderFullyPaid(order) : false;
     const remainingLimit = orderRemainingLimit(order);
     const progress = Number(order.projectProgress || 0);
     const ctx = {
@@ -1641,13 +1710,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   }
 
   const isUserEligible = user => Boolean(user && user.isActive !== false && !user.isGuest && !user.deletedAt);
-  const checkHasUpload = order => {
-    if (!order?._id) return false;
-    const cycleStart = +(order.serviceCurrentCycleStartDate || order.createdAt || new Date(0));
-    const planMatches = (updatesByPlan.get(String(order._id)) || []).some(u => !order.isServicePlan || +new Date(u.createdAt) >= cycleStart);
-    if (planMatches) return true;
-    return Boolean(order.userId && (updatesByUser.get(String(order.userId)) || []).some(u => +new Date(u.createdAt) >= cycleStart));
-  };
+  const checkHasUpload = order => orderHasUpload(order);
   const checkPendingApproval = order => {
     if (!order?._id) return false;
     if (Array.isArray(order.installments) && order.installments.some(inst => inst?.paymentStatus === 'pending-approval')) return true;
@@ -1680,7 +1743,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     for (const order of orders) {
       const user = userMap.get(String(order.userId));
       if (!isUserEligible(user)) continue;
-      const isPaid = !openOrderSet.has(String(order._id));
+      const isPaid = !openOrderSet.has(String(order._id)) && !orderHasUnpaidFields(order);
       const hasUploaded = needsUploadCheck ? checkHasUpload(order) : false;
       const isPendingApproval = (!isPaid && needsPendingCheck) ? checkPendingApproval(order) : false;
       const dueInst = dueInstallment(order);

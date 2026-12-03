@@ -334,3 +334,101 @@ test('setTrailEnabled toggles system_action and stage_handoff rules together wit
   rules = await Rule.find({ trailId: trail._id }).lean();
   assert.ok(rules.every(r => r.enabled === true && r.control === 'auto'));
 });
+
+test('SSOT conditions: upload_pending after uploads, limit_min/max on unlimited, and paid/unpaid with unbilled installments', async () => {
+  const UpdateRequest = require('../models/updateRequestModel');
+  const t0 = new Date('2026-11-01T10:00:00Z');
+
+  // 1. Active website project with 2 prior uploads still has upload_pending = true and passes limit_min
+  const projectOrder = await Order.create({
+    userId: customer._id,
+    price: 2099,
+    totalAmount: 2099,
+    paidAmount: 2099,
+    remainingAmount: 0,
+    status: 'in_progress',
+    projectProgress: 90,
+    isWebsiteProject: true,
+    isServicePlan: false,
+    orderVisibility: 'approved',
+    orderItems: [{ name: 'Portfolio Website', quantity: 1, originalPrice: 2099, finalPrice: 2099 }],
+  });
+  await UpdateRequest.create({ userId: customer._id, updatePlanId: projectOrder._id, title: 'Upload 1' });
+  await UpdateRequest.create({ userId: customer._id, updatePlanId: projectOrder._id, title: 'Upload 2' });
+
+  const uploadRule = await Rule.create({
+    trailId: new mongoose.Types.ObjectId(),
+    name: 'Project Upload & Limit Min',
+    kind: 'reminder',
+    action: 'plan.started',
+    audience: 'customer',
+    conditions: ['paid', 'upload_pending'],
+    minRemainingLimit: 1,
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'whatsapp', text: 'Hi {{name}}' }],
+    control: 'auto',
+    enabled: true,
+    createdBy: admin._id,
+    activatedAt: new Date(+t0 - 1000),
+  });
+  const limitMaxRule = await Rule.create({
+    trailId: new mongoose.Types.ObjectId(),
+    name: 'Limit Max Rule',
+    kind: 'reminder',
+    action: 'plan.started',
+    audience: 'customer',
+    conditions: ['anytime'],
+    maxRemainingLimit: 5,
+    steps: [{ afterDays: 0, timingRef: 'on_due', channel: 'whatsapp', text: 'Hi {{name}}' }],
+    control: 'auto',
+    enabled: true,
+    createdBy: admin._id,
+    activatedAt: new Date(+t0 - 1000),
+  });
+
+  const projCtx = await worker.resolveEventContext({ action: 'plan.started', entityId: projectOrder._id, orderId: projectOrder._id, clientId: customer._id });
+  assert.equal(worker.ruleMatchesContext(uploadRule, projCtx), true);
+  assert.equal(worker.ruleMatchesContext(limitMaxRule, projCtx), false);
+
+  // Completed project has no pending uploads
+  await Order.updateOne({ _id: projectOrder._id }, { $set: { status: 'completed', projectProgress: 100 } });
+  const completedCtx = await worker.resolveEventContext({ action: 'plan.started', entityId: projectOrder._id, orderId: projectOrder._id, clientId: customer._id });
+  assert.equal(worker.ruleMatchesContext(uploadRule, completedCtx), false);
+
+  // 2. Limited service plan: remaining > 0 -> upload_pending true; remaining === 0 -> false
+  const limitedPlan = await Order.create({
+    userId: customer._id,
+    price: 1000,
+    totalAmount: 1000,
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    serviceAccessUsedInCycle: 1,
+    servicePlanSnapshot: { serviceName: 'Limited Plan', portalAccessCount: 3, limitScope: 'limited', capability: 'upload_data' },
+  });
+  const limitedCtx = await worker.resolveEventContext({ action: 'plan.started', entityId: limitedPlan._id, orderId: limitedPlan._id, clientId: customer._id });
+  assert.equal(worker.ruleMatchesContext(uploadRule, limitedCtx), true);
+  assert.equal(worker.ruleMatchesContext(limitMaxRule, limitedCtx), true);
+
+  await Order.updateOne({ _id: limitedPlan._id }, { $set: { serviceAccessUsedInCycle: 3 } });
+  const exhaustedCtx = await worker.resolveEventContext({ action: 'plan.started', entityId: limitedPlan._id, orderId: limitedPlan._id, clientId: customer._id });
+  assert.equal(worker.ruleMatchesContext(uploadRule, exhaustedCtx), false);
+
+  // 3. Unbilled second installment: order is NOT fully paid (unpaid = true, paid = false)
+  const instOrder = await Order.create({
+    userId: customer._id,
+    price: 5000,
+    totalAmount: 5000,
+    paidAmount: 2500,
+    remainingAmount: 2500,
+    isPartialPayment: true,
+    currentInstallment: 2,
+    installments: [
+      { installmentNumber: 1, percentage: 50, amount: 2500, paid: true },
+      { installmentNumber: 2, percentage: 50, amount: 2500, paid: false, progressThreshold: 40 },
+    ],
+  });
+  const paidRule = { conditions: ['paid'] };
+  const unpaidRule = { conditions: ['unpaid'] };
+  const instCtx = await worker.resolveEventContext({ action: 'plan.started', entityId: instOrder._id, orderId: instOrder._id, clientId: customer._id });
+  assert.equal(worker.ruleMatchesContext(paidRule, instCtx), false);
+  assert.equal(worker.ruleMatchesContext(unpaidRule, instCtx), true);
+});
