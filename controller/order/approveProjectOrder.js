@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const userModel = require("../../models/userModel");
 const orderModel = require("../../models/orderProductModel");
 const transactionModel = require("../../models/transactionModel");
-const { recordAdminProjectPayment, rejectAdminProject } = require('../../helpers/projectPaymentSettlement');
+const { recordAdminProjectPayment } = require('../../helpers/projectPaymentSettlement');
 const { ADMIN_PAYMENT_METHODS, preparePaymentEvidence } = require("../../helpers/paymentEvidence");
 
 // Admin approval for a customer-initiated project order that is waiting on approval.
@@ -19,11 +19,12 @@ const { ADMIN_PAYMENT_METHODS, preparePaymentEvidence } = require("../../helpers
 // as every other path. It never invents a parallel record.
 //
 // A project order must NEVER become `orderVisibility: 'approved'` without a real payment
-// recorded (transaction + invoice settlement) — there is no "approve without payment" mode. The
-// only outcomes here are: record a payment and approve, or reject.
+// recorded (transaction + invoice settlement) — there is no "approve without payment" mode.
+// Rejecting an unpaid project is also disallowed here (no payment was submitted to reject;
+// use Cancel Project instead). The only outcome here is: record a payment and approve.
 
 const PAYMENT_METHODS = ADMIN_PAYMENT_METHODS;
-const APPROVAL_MODES = ["approve_with_payment", "reject"];
+const APPROVAL_MODES = ["approve_with_payment"];
 
 const requireAdmin = async (req, res) => {
   const adminUser = await userModel.findById(req.userId).select("roles");
@@ -47,7 +48,7 @@ const approveProjectOrder = async (req, res) => {
       });
     }
 
-    const { mode, paymentMethod, transactionReference, paymentDetails, notes, rejectionReason } = req.body;
+    const { mode, paymentMethod, transactionReference, paymentDetails, notes } = req.body;
     if (!APPROVAL_MODES.includes(mode)) {
       return res.status(400).json({
         message: "Invalid approval mode",
@@ -72,26 +73,6 @@ const approveProjectOrder = async (req, res) => {
         message: `Order is already ${order.orderVisibility}`,
         error: true,
         success: false,
-      });
-    }
-
-    // ---------- REJECT ----------
-    if (mode === "reject") {
-      const reason = (rejectionReason || "").trim();
-      if (!reason) {
-        return res.status(400).json({
-          message: "Rejection reason is required",
-          error: true,
-          success: false,
-        });
-      }
-      const rejectedOrder = await rejectAdminProject({ orderId: order._id, actorId: req.userId, reason });
-      await require('../../helpers/actionEvents').planPaymentRejected(rejectedOrder, reason).catch(err => console.error('[action plan.payment_rejected]', err.message));
-      return res.status(200).json({
-        message: "Project rejected",
-        success: true,
-        error: false,
-        data: rejectedOrder,
       });
     }
 

@@ -134,6 +134,16 @@ const isServiceOrder = (order) => Boolean(order?.isServicePlan);
 const isApprovedVisibility = (order) =>
   order?.orderVisibility === "approved" || order?.orderVisibility === "visible";
 
+// An order created without any payment recorded (e.g. admin "pay later" / advance-policy project)
+// carries orderVisibility === "pending-approval" even though no payment has been submitted yet.
+// When the caller explicitly provides hasPendingPayment === false, it is awaiting payment from the
+// client ("Payment Pending"), not waiting for admin approval ("Approval Pending").
+const isAwaitingPaymentApproval = (order) =>
+  order?.orderVisibility === "pending-approval" && order?.hasPendingPayment !== false;
+
+const isUnpaidPendingOrder = (order) =>
+  order?.orderVisibility === "pending-approval" && order?.hasPendingPayment === false;
+
 const getProgress = (order) => {
   const raw = Number(order?.projectProgress);
   if (!Number.isFinite(raw)) return 0;
@@ -175,13 +185,13 @@ const deriveProjectStatus = (order) => {
   if (order?.orderVisibility === "payment-rejected") {
     return { code: STATUS.REJECTED, label: "Payment Rejected", tone: TONE.DANGER };
   }
-  if (order?.orderVisibility === "pending-approval") {
+  if (isAwaitingPaymentApproval(order)) {
     return { code: STATUS.PENDING_APPROVAL, label: "Approval Pending", tone: TONE.WARNING };
   }
   if (isWorkComplete(order)) {
     return { code: STATUS.COMPLETED, label: "Completed", tone: TONE.POSITIVE };
   }
-  if (order?.hasUnpaidInvoice) {
+  if (order?.hasUnpaidInvoice || isUnpaidPendingOrder(order)) {
     return { code: STATUS.PAYMENT_DUE, label: "Payment Pending", tone: TONE.WARNING };
   }
   if (isApprovedVisibility(order)) {
@@ -215,11 +225,14 @@ const derivePlanStatus = (order) => {
   if (order?.orderVisibility === "payment-rejected") {
     return { code: STATUS.REJECTED, label: "Payment Rejected", tone: TONE.DANGER };
   }
-  if (order?.orderVisibility === "pending-approval") {
+  if (isAwaitingPaymentApproval(order)) {
     return { code: STATUS.PENDING_APPROVAL, label: "Approval Pending", tone: TONE.WARNING };
   }
   if (isPlanClosed(order)) {
     return { code: STATUS.PLAN_CLOSED, label: "Closed", tone: TONE.NEUTRAL };
+  }
+  if (isUnpaidPendingOrder(order)) {
+    return { code: STATUS.PAYMENT_DUE, label: "Payment Pending", tone: TONE.WARNING };
   }
   if (isApprovedVisibility(order)) {
     return { code: STATUS.PLAN_ACTIVE, label: "Active plan", tone: TONE.POSITIVE };
@@ -238,7 +251,7 @@ const deriveServiceStatus = (order, now = Date.now()) => {
   if (order?.orderVisibility === "payment-rejected") {
     return { code: STATUS.REJECTED, label: "Payment Rejected", tone: TONE.DANGER };
   }
-  if (order?.orderVisibility === "pending-approval") {
+  if (isAwaitingPaymentApproval(order)) {
     return { code: STATUS.PENDING_APPROVAL, label: "Approval Pending", tone: TONE.WARNING };
   }
   if (order?.servicePlanStatus === "expired" || order?.servicePlanStatus === "inactive") {
@@ -246,6 +259,9 @@ const deriveServiceStatus = (order, now = Date.now()) => {
   }
   if (order?.servicePlanStatus === "paused") {
     return { code: STATUS.PLAN_CLOSED, label: "Paused", tone: TONE.WARNING };
+  }
+  if (isUnpaidPendingOrder(order)) {
+    return { code: STATUS.PAYMENT_DUE, label: "Payment Pending", tone: TONE.WARNING };
   }
   if (isApprovedVisibility(order)) {
     const cd = order?.deactivationCountdown;

@@ -247,23 +247,5 @@ async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEv
   });
 }
 
-async function rejectAdminProject({ orderId, actorId, reason }) {
-  return mongoose.connection.transaction(async session => {
-    const actor = await User.findById(actorId).session(session);
-    if (!actor?.roles?.includes('admin') || actor.isActive === false || actor.deletedAt) fail('Current portal admin access required', 403);
-    const order = await Order.findById(orderId).session(session);
-    if (!order?.isWebsiteProject || order.isServicePlan) fail('Project not found', 404);
-    if (order.orderVisibility !== 'pending-approval') fail(`Order is already ${order.orderVisibility}`);
-    // A competing receipt must never be overwritten by an approval-screen rejection.
-    if (await Transaction.exists({ orderId: order._id, type: 'payment', status: 'completed' }).session(session)) fail('This project has received payment. Use the payment ledger.');
-    const fromVisibility = order.orderVisibility;
-    order.orderVisibility = 'payment-rejected'; order.rejectionReason = reason;
-    logRejected(order, { actorId, actorType: ACTOR_TYPE.ADMIN, reason, fromVisibility });
-    order.uploadRevision = Number(order.uploadRevision || 0) + 1;
-    await order.save({ session });
-    return order;
-  });
-}
-
 module.exports = { projectForTransaction, approveProjectPayment, payProjectWallet, rejectProjectPayment, receiveFirstPaymentInSession,
-  recordAdminProjectPayment, recordAdminProjectPaymentInSession, rejectAdminProject };
+  recordAdminProjectPayment, recordAdminProjectPaymentInSession };

@@ -1,5 +1,6 @@
 const orderProductModel = require("../../models/orderProductModel")
 const invoiceModel = require("../../models/invoiceModel");
+const transactionModel = require("../../models/transactionModel");
 const mongoose = require('mongoose');
 const { applyOrderSummary, ORDER_SUMMARY_FIELDS, attachOrderState } = require("../../helpers/orderSummary");
 const { getDueUnpaidInvoiceFilter, dueInstallment } = require("../../helpers/projectDuePayment");
@@ -49,7 +50,10 @@ const getUserOrders = async (req, res) => {
                 }]
                 : []),
         ];
-        const [unpaidInvoices, beforeDueRules] = await Promise.all([
+        const pendingApprovalOrderIds = orders
+            .filter((o) => o.orderVisibility === 'pending-approval')
+            .map((o) => o._id);
+        const [unpaidInvoices, beforeDueRules, pendingPaymentTxns] = await Promise.all([
             invoiceFilters.length
                 ? invoiceModel
                     .find({ $or: invoiceFilters })
@@ -58,7 +62,14 @@ const getUserOrders = async (req, res) => {
                     .lean()
                 : [],
             orders.length ? loadBeforeDueRules() : [],
+            pendingApprovalOrderIds.length
+                ? transactionModel
+                    .find({ orderId: { $in: pendingApprovalOrderIds }, status: 'pending', type: 'payment' })
+                    .select('orderId')
+                    .lean()
+                : [],
         ]);
+        const pendingPaymentOrderIds = new Set(pendingPaymentTxns.map((t) => String(t.orderId)));
         const projectOrderIdSet = new Set(projectOrders.map((o) => String(o._id)));
         const unpaidOrderIds = new Set(
             unpaidInvoices
@@ -75,14 +86,17 @@ const getUserOrders = async (req, res) => {
         orders.forEach((order) => {
             // A due, unpaid installment counts even before its invoice exists (projectDuePayment.js).
             order.hasUnpaidInvoice = unpaidOrderIds.has(String(order._id)) || (order.isWebsiteProject && Boolean(dueInstallment(order)));
+            order.hasPendingPayment = pendingPaymentOrderIds.has(String(order._id)) || (
+                Array.isArray(order.installments) && order.installments.some((inst) => inst?.paymentStatus === 'pending-approval')
+            );
             // applyOrderSummary already attached orderState, but it ran before hasUnpaidInvoice
-            // existed — and "Payment Pending" is derived from that flag. Recompute now that the
-            // real value is known, so the badge this endpoint feeds is not one state behind.
+            // and hasPendingPayment existed — recompute now so the badge is accurate.
             attachOrderState(order);
             order.paymentDueAlert = buildPaymentDueAlert({
                 order,
                 invoice: earliestOpenInvoiceByOrder.get(String(order._id)) || null,
                 rules: beforeDueRules,
+                hasPendingPayment: order.hasPendingPayment,
             });
         });
 

@@ -6,7 +6,8 @@ const updateRequestModel = require("../../models/updateRequestModel");
 const monthlyInvoiceModel = require("../../models/monthlyInvoiceModel");
 const invoiceModel = require("../../models/invoiceModel");
 const transactionModel = require("../../models/transactionModel");
-const { applyOrderSummary } = require("../../helpers/orderSummary");
+const { applyOrderSummary, attachOrderState } = require("../../helpers/orderSummary");
+const { dueInstallment } = require("../../helpers/projectDuePayment");
 
 const getAdminUserWorkspace = async (req, res) => {
   try {
@@ -118,6 +119,26 @@ const getAdminUserWorkspace = async (req, res) => {
     const transactionsWithDeletedFlag = transactions.map(markOrderDeleted);
     const monthlyInvoicesWithDeletedFlag = monthlyInvoices.map(markOrderDeleted);
     const projectInvoicesWithDeletedFlag = projectInvoices.map(markOrderDeleted);
+
+    const pendingPaymentOrderIds = new Set(
+      transactionsWithDeletedFlag
+        .filter((t) => t.status === "pending" && t.type === "payment" && t.orderId && !t.orderDeleted)
+        .map((t) => String(t.orderId._id || t.orderId))
+    );
+    const unpaidProjectOrderIds = new Set(
+      projectInvoicesWithDeletedFlag
+        .filter((inv) => ["unpaid", "partially_paid", "overdue"].includes(inv.status) && inv.orderId && !inv.orderDeleted)
+        .map((inv) => String(inv.orderId._id || inv.orderId))
+    );
+    orders.forEach((order) => {
+      order.hasPendingPayment =
+        pendingPaymentOrderIds.has(String(order._id)) ||
+        (Array.isArray(order.installments) && order.installments.some((inst) => inst?.paymentStatus === "pending-approval"));
+      order.hasUnpaidInvoice =
+        unpaidProjectOrderIds.has(String(order._id)) ||
+        (order.isWebsiteProject && Boolean(dueInstallment(order)));
+      attachOrderState(order);
+    });
 
     const invoices = [...monthlyInvoicesWithDeletedFlag, ...projectInvoicesWithDeletedFlag].sort(
       (a, b) => new Date(b.invoiceDate) - new Date(a.invoiceDate)

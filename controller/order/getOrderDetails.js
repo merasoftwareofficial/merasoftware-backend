@@ -212,6 +212,7 @@ const getOrderDetails = async (req, res) => {
         const orderState = getOrderState({
             ...orderData,
             hasUnpaidInvoice: paymentDue,
+            hasPendingPayment: Boolean(pendingPaymentTransaction),
         });
 
         // Lifecycle history — when this order was approved / started / finished / cancelled, and

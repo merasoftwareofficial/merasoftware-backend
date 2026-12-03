@@ -84,7 +84,7 @@ function orderDisplayTitle(order) {
  */
 function buildPaymentDueAlert({ order, invoice, rules = [], hasPendingPayment = false, now = new Date() }) {
   if (!order || !invoice) return null;
-  if (['cancelled', 'payment-rejected', 'pending-approval'].includes(order.orderVisibility)) return null;
+  if (['cancelled', 'payment-rejected'].includes(order.orderVisibility)) return null;
   if (order.servicePlanStatus === 'cancelled') return null;
   if (hasPendingPayment) return null;
   if (!OPEN_INVOICE_STATUSES.includes(invoice.status)) return null;

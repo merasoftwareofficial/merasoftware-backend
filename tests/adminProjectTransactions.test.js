@@ -94,25 +94,15 @@ test('concurrent manual approvals collect one first payment', async () => {
   assert.equal(order.remainingAmount, 500);
   assert.equal(order.currentInstallment, 2);
 });
-test('concurrent approve/reject cannot leave a received project rejected', async () => {
+test('reject mode is refused on an unpaid project', async () => {
   const created = await create();
-  const base = { userId: admin._id, userRole: 'admin', params: { orderId: String(created.body.data._id) } };
-  const yes = response(), no = response();
-  await Promise.all([
-    approveProject({ ...base, body: { mode: 'approve_with_payment', paymentMethod: 'cash' } }, yes),
-    approveProject({ ...base, body: { mode: 'reject', rejectionReason: 'Not proceeding' } }, no),
-  ]);
-  assert.deepEqual([yes.statusCode, no.statusCode].sort(), [200, 400]);
+  const res = response();
+  await approveProject({ userId: admin._id, userRole: 'admin', params: { orderId: String(created.body.data._id) }, body: { mode: 'reject', rejectionReason: 'Not proceeding' } }, res);
+  assert.equal(res.statusCode, 400);
   const order = await Order.findById(created.body.data._id);
-  if (yes.statusCode === 200) {
-    assert.equal(order.orderVisibility, 'approved');
-    assert.equal(order.paidAmount, 1000);
-    assert.equal(await Transaction.countDocuments(), 1);
-  } else {
-    assert.equal(order.orderVisibility, 'payment-rejected');
-    assert.equal(order.paidAmount, 0);
-    assert.equal(await Transaction.countDocuments(), 0);
-  }
+  assert.equal(order.orderVisibility, 'pending-approval');
+  assert.equal(order.paidAmount, 0);
+  assert.equal(await Transaction.countDocuments({ orderId: order._id }), 0);
 });
 test('simultaneous create requests with one key leave one complete project and invoice', async () => {
   const body = { creationKey: 'simultaneous-creation-01', recordPayment: { paymentMethod: 'cash' } };
