@@ -74,6 +74,8 @@ async function userSignInController (req,res) {
 
             const token = issueSession(res, tokenData);
 
+            await require('../../helpers/actionEvents').userSignedIn(user, { originSurface: 'Client', role: userRole }).catch(err => console.error('[action user.signed_in]', err.message));
+
             res.status(200).json({
                 message: "Login Successfully",
                 data: {

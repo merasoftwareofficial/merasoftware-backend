@@ -12,6 +12,7 @@ async function userSignUpController (req,res) {
         // The person's one lead (merasoftware/src/docs/signup.md §3.6). The account is saved
         // whatever happens here: a miss is logged, and the person-lead backfill can fix it later.
         await linkPersonLead(saveUser).catch((error) => console.error('Signup: could not link the lead for', saveUser.email, '-', error.message))
+        await require('../../helpers/actionEvents').userSignedUp(saveUser, { stage: 'signup', originSurface: 'Website' }).catch((err) => console.error('[action user.signed_up]', err.message))
 
         res.status(201).json({
             data: publicAccount(saveUser),

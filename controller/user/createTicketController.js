@@ -49,6 +49,7 @@ const createTicketController = async (req, res) => {
     });
     
     await newTicket.save();
+    await require('../../helpers/actionEvents').ticketUpdated(newTicket, { eventType: 'created', originSurface: 'Client' }).catch(err => console.error('[action ticket.updated]', err.message));
     
     res.status(201).json({
       message: "Ticket created successfully",

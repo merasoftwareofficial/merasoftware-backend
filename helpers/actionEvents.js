@@ -335,6 +335,7 @@ const ACTIONS = {
     when: 'When an admin creates, edits, pauses, links, retires, or deletes a plan or sales package.',
     entityType: 'none',
     trigger: true,
+    hidden: true,
     supportsScope: false,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
@@ -467,6 +468,7 @@ const ACTIONS = {
     when: 'When an admin adds people to an offer, updates their offer stage/behaviour, or marks them bought.',
     entityType: 'none',
     trigger: true,
+    hidden: true,
     supportsScope: false,
     conditions: ALWAYS_ONLY,
   },
@@ -525,6 +527,7 @@ const ACTIONS = {
     when: 'When an admin uploads, edits, or deletes a website banner, advertisement, guest slide, or welcome popup.',
     entityType: 'none',
     trigger: true,
+    hidden: true,
     supportsScope: false,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
@@ -536,6 +539,7 @@ const ACTIONS = {
     when: 'When an admin adds, updates, deletes, hides, unhides a product/category or changes base prices.',
     entityType: 'none',
     trigger: true,
+    hidden: true,
     supportsScope: false,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
@@ -582,6 +586,7 @@ const ACTIONS = {
     when: 'When an admin deletes an order, moves a client to Trash, restores from Trash, or purges permanently.',
     entityType: 'none',
     trigger: true,
+    hidden: true,
     supportsScope: false,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
@@ -593,6 +598,7 @@ const ACTIONS = {
     when: 'When an admin updates portal/invoice settings, templates, email policies, auto-reply, WhatsApp, or reminder controls.',
     entityType: 'none',
     trigger: true,
+    hidden: true,
     supportsScope: false,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
@@ -1154,6 +1160,96 @@ const walletRecharged = (transaction, { originSurface = null } = {}) => {
   });
 };
 
+const planClosed = (order, { reason = '', originSurface = '' } = {}) => {
+  if (!order?._id) return Promise.resolve(false);
+  return emitAction('plan.closed', {
+    key: `plan.closed:${id(order._id)}:${Date.now()}`,
+    entityId: order._id,
+    orderId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    matchKeys: [`order:${id(order._id)}`],
+    details: { reason, ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const userSignedIn = (user, { originSurface = 'Client', role = '' } = {}) => {
+  if (!user?._id) return Promise.resolve(false);
+  return emitAction('user.signed_in', {
+    key: `user.signed_in:${id(user._id)}:${Date.now()}`,
+    entityId: user._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: { role: role || user.role || '', ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const userSignedUp = (user, { stage = 'signup', originSurface = 'Website' } = {}) => {
+  if (!user?._id) return Promise.resolve(false);
+  return emitAction('user.signed_up', {
+    key: `user.signed_up:${id(user._id)}:${stage}:${Date.now()}`,
+    entityId: user._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: { stage, ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const accountUpdated = (user, { changeType = 'updated', originSurface = 'Admin' } = {}) => {
+  if (!user?._id) return Promise.resolve(false);
+  return emitAction('account.updated', {
+    key: `account.updated:${id(user._id)}:${changeType}:${Date.now()}`,
+    entityId: user._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: { changeType, ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const ticketUpdated = (ticket, { eventType = 'replied', originSurface = 'Client' } = {}) => {
+  if (!ticket?._id) return Promise.resolve(false);
+  return emitAction('ticket.updated', {
+    key: `ticket.updated:${id(ticket._id)}:${eventType}:${Date.now()}`,
+    entityId: ticket._id,
+    clientId: ticket.userId?._id || ticket.userId || null,
+    matchKeys: [`ticket:${id(ticket._id)}`],
+    details: { ticketNumber: ticket.ticketNumber || '', status: ticket.status || '', eventType, ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const previewUpdated = (order, { previewUrl = '', originSurface = 'Admin' } = {}) => {
+  if (!order?._id) return Promise.resolve(false);
+  return emitAction('preview.updated', {
+    key: `preview.updated:${id(order._id)}:${Date.now()}`,
+    entityId: order._id,
+    orderId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    matchKeys: [`order:${id(order._id)}`],
+    details: { previewUrl, ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const subscriptionUpdated = (lead, { created = true, originSurface = 'Website' } = {}) => {
+  if (!lead?._id) return Promise.resolve(false);
+  return emitAction('subscription.updated', {
+    key: `subscription.updated:${id(lead._id)}:${Date.now()}`,
+    entityId: lead._id,
+    leadId: lead._id,
+    matchKeys: [`lead:${id(lead._id)}`],
+    details: { created: Boolean(created), ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const bankAccountUpdated = (user, { action = 'updated', accountId = '', originSurface = 'Client' } = {}) => {
+  if (!user?._id) return Promise.resolve(false);
+  return emitAction('bank.account_updated', {
+    key: `bank.account_updated:${id(user._id)}:${action}:${Date.now()}`,
+    entityId: user._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: { action, accountId: accountId ? String(accountId) : '', ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
 const STOP_CHOICES = Object.entries(ACTIONS)
   .filter(([, meta]) => meta.canStop && !meta.aliasOf && !meta.hidden)
   .map(([key, meta]) => ({ key, label: meta.label }));
@@ -1203,4 +1299,12 @@ module.exports = {
   commentPosted,
   commentApproved,
   walletRecharged,
+  planClosed,
+  userSignedIn,
+  userSignedUp,
+  accountUpdated,
+  ticketUpdated,
+  previewUpdated,
+  subscriptionUpdated,
+  bankAccountUpdated,
 };

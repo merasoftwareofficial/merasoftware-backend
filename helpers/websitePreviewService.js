@@ -127,18 +127,27 @@ async function freeze(body) {
 async function finish(body) {
   const { versionId, leaseId } = body;
   let idempotent = false;
+  let publishedOrder = null;
+  let previewHost = '';
   await tx(async session => {
     const v = await Version.findById(versionId).session(session);
     if (!v) fail('Upload not found', 404);
     if (v.state === 'ready' && v.leaseId === leaseId) { idempotent = true; return; }
     if (v.state !== 'verifying' || v.leaseId !== leaseId || v.leaseUntil <= new Date()) fail('Verification lease expired', 409);
-    await access(String(v.projectId), String(v.adminId), 'admin', true, session);
+    publishedOrder = await access(String(v.projectId), String(v.adminId), 'admin', true, session);
     const p = await Preview.findById(v.projectId).session(session);
     if (!p || p.currentVersion !== v.expectedVersion) fail('Another website version was activated first', 409);
     p.previousVersion = p.currentVersion; p.currentVersion = v._id; p.revision++;
     v.state = 'ready'; v.readyAt = new Date();
+    previewHost = p.hostname || '';
     await p.save({ session }); await v.save({ session });
   });
+  if (!idempotent && publishedOrder?._id) {
+    await require('./actionEvents').previewUpdated(publishedOrder, {
+      previewUrl: previewHost ? `https://${previewHost}` : '',
+      originSurface: 'Admin',
+    }).catch(err => console.error('[action preview.updated]', err.message));
+  }
   return { ready: true, idempotent };
 }
 async function failed(body) {

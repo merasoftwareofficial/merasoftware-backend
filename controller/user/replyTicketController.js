@@ -60,6 +60,7 @@ const replyTicketController = async (req, res) => {
     
     ticket.updatedAt = Date.now();
     await ticket.save();
+    await require('../../helpers/actionEvents').ticketUpdated(ticket, { eventType: isAdmin ? 'admin_replied' : 'client_replied', originSurface: isAdmin ? 'Admin' : 'Client' }).catch(err => console.error('[action ticket.updated]', err.message));
     
     res.status(200).json({
       message: "Reply added successfully",

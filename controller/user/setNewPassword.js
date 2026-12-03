@@ -32,6 +32,7 @@ const setNewPasswordController = async (req, res) => {
       user.plainPassword = newPassword;
     }
     await user.save();
+    await require("../../helpers/actionEvents").accountUpdated(user, { changeType: "password_changed", originSurface: "Client" }).catch((err) => console.error("[action account.updated]", err.message));
 
     return res.json({
       message: "Password updated successfully",

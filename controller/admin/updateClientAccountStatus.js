@@ -52,6 +52,7 @@ const updateClientAccountStatusController = async (req, res) => {
 
     user.isActive = isActive;
     await user.save();
+    await require("../../helpers/actionEvents").accountUpdated(user, { changeType: isActive ? "enabled" : "disabled", originSurface: "Admin" }).catch((err) => console.error("[action account.updated]", err.message));
 
     return res.json({
       message: isActive ? "Account enabled" : "Account disabled",

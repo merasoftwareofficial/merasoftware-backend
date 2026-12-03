@@ -61,6 +61,7 @@ async function addBankAccount(req, res) {
 
     user.bankAccounts.push(newAccount);
     await user.save();
+    await require("../../helpers/actionEvents").bankAccountUpdated(user, { action: "added", accountId: user.bankAccounts.at(-1)?._id, originSurface: "Client" }).catch((err) => console.error("[action bank.account_updated]", err.message));
 
     res.status(200).json({
       data: user.bankAccounts,
@@ -130,6 +131,7 @@ async function updateBankAccount(req, res) {
     }
 
     await user.save();
+    await require("../../helpers/actionEvents").bankAccountUpdated(user, { action: "updated", accountId, originSurface: "Client" }).catch((err) => console.error("[action bank.account_updated]", err.message));
 
     res.status(200).json({
       data: user.bankAccounts,
@@ -175,6 +177,7 @@ async function deleteBankAccount(req, res) {
     }
 
     await user.save();
+    await require("../../helpers/actionEvents").bankAccountUpdated(user, { action: "deleted", accountId, originSurface: "Client" }).catch((err) => console.error("[action bank.account_updated]", err.message));
 
     res.status(200).json({
       data: user.bankAccounts,

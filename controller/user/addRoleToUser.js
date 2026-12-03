@@ -39,6 +39,7 @@ async function addRoleToUserController(req, res) {
     await user.save();
     // The role is granted whatever happens here; the backfill script can add a missing lead later.
     await ensureWonLead(user, req.userId).catch((error) => console.error("Could not add the client's Won lead:", error.message));
+    await require("../../helpers/actionEvents").accountUpdated(user, { changeType: `role_${roleLower}`, originSurface: "Admin" }).catch((err) => console.error("[action account.updated]", err.message));
 
     res.status(200).json({
       success: true,

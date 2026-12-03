@@ -36,6 +36,8 @@ async function verifyOtpController(req, res) {
         
         const token = issueSession(res, tokenData);
 
+        await require('../../helpers/actionEvents').userSignedUp(user, { stage: 'otp_verified', originSurface: 'Client' }).catch(err => console.error('[action user.signed_up]', err.message));
+
         res.status(200).json({
             message: "OTP verified successfully",
             data: {

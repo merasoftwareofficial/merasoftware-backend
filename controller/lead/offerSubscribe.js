@@ -39,6 +39,7 @@ async function integrationOfferSubscribe(req, res) {
       if (!known.offerSubscribedAt) known.offerSubscribedAt = new Date();
       known.followUps.push({ note: FOLLOW_UP_NOTE, badge: known.status });
       await known.save();
+      await require("../../helpers/actionEvents").subscriptionUpdated(known, { created: false, originSurface: "Website" }).catch((err) => console.error("[action subscription.updated]", err.message));
       return res.set("Cache-Control", "no-store").status(200).json({
         success: true,
         error: false,
@@ -47,7 +48,7 @@ async function integrationOfferSubscribe(req, res) {
       });
     }
 
-    await leadModel.create({
+    const createdLead = await leadModel.create({
       name,
       email,
       phone,
@@ -57,6 +58,7 @@ async function integrationOfferSubscribe(req, res) {
       notes: FOLLOW_UP_NOTE,
       followUps: [{ note: FOLLOW_UP_NOTE, badge: OFFER_SUBSCRIPTION }],
     });
+    await require("../../helpers/actionEvents").subscriptionUpdated(createdLead, { created: true, originSurface: "Website" }).catch((err) => console.error("[action subscription.updated]", err.message));
 
     return res.set("Cache-Control", "no-store").status(200).json({
       success: true,

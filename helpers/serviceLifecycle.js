@@ -44,6 +44,7 @@ const stopServiceRenewal = async ({ serviceOrderId, userId, now = new Date() }) 
   service.serviceAutoRenew = false;
   service.serviceAutoRenewalStoppedAt = now;
   await service.save();
+  await require('./actionEvents').planClosed(service, { reason: 'auto_renewal_stopped' }).catch(err => console.error('[action plan.closed]', err.message));
   return service;
 };
 

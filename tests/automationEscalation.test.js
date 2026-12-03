@@ -432,3 +432,98 @@ test('SSOT conditions: upload_pending after uploads, limit_min/max on unlimited,
   assert.equal(worker.ruleMatchesContext(paidRule, instCtx), false);
   assert.equal(worker.ruleMatchesContext(unpaidRule, instCtx), true);
 });
+
+test('TriggerPoints SSOT: 8 wired triggers (plan.closed start+stop, repeatable user.signed_in, suspended account.updated) & 6 internal hidden', async () => {
+  const communicationActions = require('../helpers/communicationActions');
+  const { planClosed, userSignedIn, accountUpdated } = require('../helpers/actionEvents');
+
+  // 1. UI catalog exposes the 8 wired triggers and hides the 6 internal ones
+  const catalog = await communicationActions.list();
+  const visibleKeys = new Set(catalog.triggers.map(t => t.triggerKey));
+  for (const k of ['plan.closed', 'user.signed_in', 'user.signed_up', 'account.updated', 'ticket.updated', 'preview.updated', 'subscription.updated', 'bank.account_updated']) {
+    assert.ok(visibleKeys.has(k), `Expected ${k} to be visible`);
+  }
+  for (const k of ['catalogue.plan_updated', 'offer.target_updated', 'website.content_updated', 'product.updated', 'trash.updated', 'settings.updated']) {
+    assert.ok(!visibleKeys.has(k), `Expected ${k} to be hidden`);
+  }
+
+  // 2. plan.closed stops a running plan.started reminder and fires a plan.closed rule
+  const { order } = await makeServiceOrderAndInvoice(new Date());
+  const startRule = await Rule.create({
+    trailId: new mongoose.Types.ObjectId(),
+    name: 'Active Plan Reminder',
+    kind: 'reminder',
+    action: 'plan.started',
+    audience: 'customer',
+    condition: 'anytime',
+    steps: [{ afterDays: 2, timingRef: 'after_action', channel: 'whatsapp', text: 'Reminder {{name}}' }],
+    stopOn: ['plan.closed'],
+    control: 'auto',
+    enabled: true,
+    createdBy: admin._id,
+    activatedAt: new Date(Date.now() - 1000),
+  });
+  const closedRule = await Rule.create({
+    trailId: new mongoose.Types.ObjectId(),
+    name: 'Plan Closed Alert',
+    kind: 'template',
+    action: 'plan.closed',
+    audience: 'customer',
+    condition: 'anytime',
+    steps: [{ afterDays: 0, timingRef: 'after_action', channel: 'whatsapp', text: 'Closed {{name}}' }],
+    control: 'auto',
+    enabled: true,
+    createdBy: admin._id,
+    activatedAt: new Date(Date.now() - 1000),
+  });
+  await emitAction('plan.started', { key: `plan.started:${order._id}:t1`, entityId: order._id, orderId: order._id, clientId: customer._id, matchKeys: [`order:${order._id}`] });
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ ruleId: startRule._id, entityId: order._id, status: 'scheduled' }), 1);
+
+  await planClosed(order, { reason: 'auto_renewal_stopped' });
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ ruleId: startRule._id, entityId: order._id, status: 'cancelled' }), 1);
+  assert.equal(await Run.countDocuments({ ruleId: closedRule._id, entityId: order._id }), 1);
+
+  // 3. user.signed_in is repeatable across multiple logins
+  const loginRule = await Rule.create({
+    trailId: new mongoose.Types.ObjectId(),
+    name: 'Login Alert',
+    kind: 'template',
+    action: 'user.signed_in',
+    audience: 'customer',
+    condition: 'anytime',
+    steps: [{ afterDays: 0, timingRef: 'after_action', channel: 'whatsapp', text: 'Signed in {{name}}' }],
+    control: 'auto',
+    enabled: true,
+    createdBy: admin._id,
+    activatedAt: new Date(Date.now() - 1000),
+  });
+  await userSignedIn(customer, { originSurface: 'Client', role: 'general' });
+  await new Promise(r => setTimeout(r, 10));
+  await userSignedIn(customer, { originSurface: 'Client', role: 'general' });
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ ruleId: loginRule._id, clientId: customer._id }), 2);
+
+  // 4. account.updated stillValid allows suspended user (isActive: false)
+  const suspended = await User.create({ name: 'Susp User', email: 'susp@test.com', password: 'pw', phone: '9876543219', isActive: false });
+  const acctRule = await Rule.create({
+    trailId: new mongoose.Types.ObjectId(),
+    name: 'Account Status Alert',
+    kind: 'template',
+    action: 'account.updated',
+    audience: 'customer',
+    condition: 'anytime',
+    steps: [{ afterDays: 0, timingRef: 'after_action', channel: 'whatsapp', text: 'Account updated' }],
+    control: 'auto',
+    enabled: true,
+    createdBy: admin._id,
+    activatedAt: new Date(Date.now() - 1000),
+  });
+  await accountUpdated(suspended, { changeType: 'disabled', originSurface: 'Admin' });
+  await worker.processEvents();
+  const acctRun = await Run.findOne({ ruleId: acctRule._id, clientId: suspended._id }).lean();
+  assert.ok(acctRun);
+  const check = await worker.stillValid(acctRun);
+  assert.equal(check.ok, true);
+});

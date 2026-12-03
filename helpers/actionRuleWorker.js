@@ -719,7 +719,7 @@ async function stillValid(run) {
   let lead = run.leadId ? await Lead.findById(run.leadId).select('name email phone status convertedToUserId deletedAt').lean() : null;
   if (run.clientId) {
     client = await User.findById(run.clientId).select('name email phone isActive isGuest deletedAt').lean();
-    if (!client || client.isActive === false || client.isGuest || client.deletedAt) return { ok: false, reason: 'Customer is unavailable.' };
+    if (!client || (client.isActive === false && run.action !== 'account.updated') || client.isGuest || client.deletedAt) return { ok: false, reason: 'Customer is unavailable.' };
   } else if (lead && !lead.deletedAt && !lead.convertedToUserId) {
     if (run.action === 'broadcast.sent') {
       const blocks = await require('./leadContactBlock').contactBlocks();

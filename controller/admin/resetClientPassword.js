@@ -43,6 +43,7 @@ const resetClientPasswordController = async (req, res) => {
       user.plainPassword = newPassword;
     }
     await user.save();
+    await require("../../helpers/actionEvents").accountUpdated(user, { changeType: "password_reset", originSurface: "Admin" }).catch((err) => console.error("[action account.updated]", err.message));
 
     return res.json({
       message: "Password reset successfully",

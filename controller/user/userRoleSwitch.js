@@ -43,6 +43,8 @@ async function userRoleSwitchController(req, res) {
 
     const token = issueSession(res, tokenData);
 
+    await require('../../helpers/actionEvents').userSignedIn(user, { originSurface: 'Client', role: newRole.toLowerCase() }).catch(err => console.error('[action user.signed_in]', err.message));
+
     res.status(200).json({
       message: "Role switched successfully",
       success: true,
