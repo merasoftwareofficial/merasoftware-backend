@@ -112,8 +112,21 @@ const expireUnpaidOneTimeProjects = async (now = new Date()) => {
 const processServicePlanRenewals = async (now = new Date()) => {
   await pauseOverdueServicePlans(now);
   await expireUnpaidOneTimeProjects(now);
-  const dueServices = await orderModel.find({ isServicePlan: true, servicePlanStatus: 'active', serviceNextBillingDate: { $lte: now } });
+  const dueServices = await orderModel.find({
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    $or: [{ serviceNextBillingDate: { $lte: now } }, { servicePlanEndDate: { $lte: now } }],
+  });
   for (const service of dueServices) {
+    // End-date expiry takes precedence over cycle billing so expired plans never linger as active.
+    if (service.servicePlanEndDate && new Date(service.servicePlanEndDate).getTime() <= new Date(now).getTime()) {
+      service.servicePlanStatus = 'expired';
+      service.serviceNextBillingDate = null;
+      await service.save();
+      await syncServiceBillingStatement(service);
+      await planExpired(service).catch(() => {});
+      continue;
+    }
     // The client stopped it (serviceLifecycle.js stopServiceRenewal, like a subscription): the paid cycle runs to
     // its end, then the plan ends with no further bill, whatever length was bought (src/docs/monthlypackage.md).
     if (service.serviceAutoRenewalStoppedAt) {

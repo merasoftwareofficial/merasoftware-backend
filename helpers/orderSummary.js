@@ -21,7 +21,7 @@ const ORDER_SUMMARY_FIELDS = [
   // service whose allowance was sitting right here. Verified before adding: all 8 live service
   // orders carry a populated snapshot. Nothing is computed differently — the figure is only
   // being sent to the surfaces that already claim to show it.
-  "servicePlanSnapshot serviceAccessUsedInCycle servicePlanEndDate serviceCurrentCycleNumber serviceCurrentCycleEnd serviceTotalCycles serviceNextBillingDate",
+  "servicePlanSnapshot serviceAccessUsedInCycle servicePlanEndDate serviceCurrentCycleNumber serviceCurrentCycleEnd serviceTotalCycles serviceNextBillingDate serviceAutoRenew serviceAutoRenewalStoppedAt",
   // Needed by helpers/serviceAllowance.js for monthly release (uploadAllowance below).
   "serviceCurrentCycleStart serviceBillingCycleMonths",
 ].join(" ");

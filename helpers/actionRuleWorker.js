@@ -172,6 +172,7 @@ function orderUploadStatus(order) {
     order.orderVisibility === 'payment-rejected' ||
     order.servicePlanStatus === 'cancelled' ||
     order.servicePlanStatus === 'expired' ||
+    (order.isServicePlan && order.servicePlanEndDate && new Date(order.servicePlanEndDate).getTime() <= Date.now()) ||
     order.planStatus === 'closed' ||
     order.isActive === false
   ) {
@@ -243,7 +244,7 @@ function matchesRemainingLimit(order, remainingLimit, minLimit, maxLimit) {
   return true;
 }
 
-const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenewalStoppedAt serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject isActive planStatus createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment remainingAmount currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
+const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenew serviceAutoRenewalStoppedAt servicePlanEndDate serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject isActive planStatus createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment remainingAmount currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown automationPause rejectionReason';
 
 async function orderHasPendingApproval(order) {
   if (!order?._id) return false;

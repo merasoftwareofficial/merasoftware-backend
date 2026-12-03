@@ -244,7 +244,10 @@ const derivePlanStatus = (order) => {
 // serviceLifecycle.js / cancelProjectOrder.js / the renewal cron. Unlike `status` and
 // `currentPhase`, that column IS maintained by every path that changes a service, so it is read
 // rather than re-derived — but only after the order-level terminal states, which outrank it.
+const { uploadAllowanceNow } = require("./serviceAllowance");
+
 const deriveServiceStatus = (order, now = Date.now()) => {
+  const nowMs = +new Date(now);
   if (order?.orderVisibility === "cancelled" || order?.servicePlanStatus === "cancelled") {
     return { code: STATUS.CANCELLED, label: "Cancelled", tone: TONE.NEUTRAL };
   }
@@ -266,7 +269,7 @@ const deriveServiceStatus = (order, now = Date.now()) => {
   if (isApprovedVisibility(order)) {
     const cd = order?.deactivationCountdown;
     if (cd?.active && cd?.endsAt) {
-      const msLeft = new Date(cd.endsAt).getTime() - (+new Date(now));
+      const msLeft = new Date(cd.endsAt).getTime() - nowMs;
       const daysRemaining = Math.max(0, Math.ceil(msLeft / 86400000));
       return {
         code: STATUS.PLAN_ACTIVE,
@@ -277,6 +280,24 @@ const deriveServiceStatus = (order, now = Date.now()) => {
         deactivationFinalStatus: cd.finalStatus || "expired",
         showDeactivationBanner: cd.showPortalBanner !== false,
       };
+    }
+    const isFixedTenure = Number(order?.serviceTotalCycles || 0) > 0;
+    const endPassed = Boolean(order?.servicePlanEndDate && new Date(order.servicePlanEndDate).getTime() <= nowMs);
+    const nonRenewEnded = Boolean(
+      !isFixedTenure &&
+      (order?.serviceAutoRenew === false || order?.serviceAutoRenewalStoppedAt) &&
+      order?.serviceNextBillingDate &&
+      new Date(order.serviceNextBillingDate).getTime() <= nowMs
+    );
+    if (endPassed || nonRenewEnded) {
+      return { code: STATUS.PLAN_CLOSED, label: "Expired", tone: TONE.NEUTRAL };
+    }
+    const snap = order?.servicePlanSnapshot || {};
+    if (snap.portalAccessCount != null || snap.limitScope) {
+      const allowance = uploadAllowanceNow(order, new Date(nowMs));
+      if (!allowance.unlimited && allowance.remaining <= 0) {
+        return { code: STATUS.PLAN_ACTIVE, label: "Consumed", tone: TONE.NEUTRAL };
+      }
     }
     return { code: STATUS.PLAN_ACTIVE, label: "Active", tone: TONE.POSITIVE };
   }

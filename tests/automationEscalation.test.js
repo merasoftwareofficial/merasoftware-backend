@@ -527,3 +527,45 @@ test('TriggerPoints SSOT: 8 wired triggers (plan.closed start+stop, repeatable u
   const check = await worker.stillValid(acctRun);
   assert.equal(check.ok, true);
 });
+
+test('Service plan SSOT status: Active -> Consumed (remaining 0) -> Expired (endDate passed, even if consumed)', async () => {
+  const { getOrderState } = require('../helpers/orderStatusEngine');
+  const { processServicePlanRenewals } = require('../cron/servicePlanRenewalCron');
+  const now = new Date('2026-12-03T12:00:00Z');
+  const futureEnd = new Date('2026-12-20T12:00:00Z');
+  const pastEnd = new Date('2026-11-11T12:00:00Z');
+
+  // 1. Valid date + remaining > 0 -> Active
+  const plan = await Order.create({
+    userId: customer._id,
+    price: 1490,
+    totalAmount: 1490,
+    isServicePlan: true,
+    orderVisibility: 'approved',
+    servicePlanStatus: 'active',
+    servicePlanEndDate: futureEnd,
+    serviceNextBillingDate: futureEnd,
+    serviceTotalCycles: 1,
+    serviceCurrentCycleNumber: 1,
+    serviceAccessUsedInCycle: 0,
+    servicePlanSnapshot: { serviceName: 'Starter Update Plan', portalAccessCount: 1, limitScope: 'per_month', capability: 'upload_data' },
+  });
+  assert.equal(getOrderState(plan, now).label, 'Active');
+
+  // 2. Valid date + remaining === 0 -> Consumed
+  plan.serviceAccessUsedInCycle = 1;
+  await plan.save();
+  assert.equal(getOrderState(plan, now).label, 'Consumed');
+
+  // 3. Date expired + remaining === 0 -> Expired (expiry beats Consumed)
+  plan.servicePlanEndDate = pastEnd;
+  plan.serviceNextBillingDate = pastEnd;
+  await plan.save();
+  assert.equal(getOrderState(plan, now).label, 'Expired');
+
+  // 4. processServicePlanRenewals marks date-expired servicePlanStatus='expired' in DB
+  await processServicePlanRenewals(now);
+  const fresh = await Order.findById(plan._id).lean();
+  assert.equal(fresh.servicePlanStatus, 'expired');
+  assert.equal(fresh.serviceNextBillingDate, null);
+});
