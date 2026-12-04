@@ -61,6 +61,7 @@ const ensureCompletedInvoiceTransaction = async ({
   markedPaidBy,
   transaction = null,
   session = null,
+  paidAt = null,
 }) => {
   if (transaction) {
     transaction.invoiceId = transaction.invoiceId || invoice._id;
@@ -103,7 +104,7 @@ const ensureCompletedInvoiceTransaction = async ({
     paymentMethod: paymentMethod || "upi",
     verifiedBy: markedPaidBy || null,
     verificationDate: new Date(),
-    date: new Date(),
+    date: paidAt ? new Date(paidAt) : new Date(),
     renewalNumber: invoice.renewalMonth || null,
     renewalPeriodStart: invoice.renewalPeriodStart || null,
     renewalPeriodEnd: invoice.renewalPeriodEnd || null,
@@ -123,6 +124,7 @@ const markInvoicePaidAndResumePlan = async ({
   internalNote,
   transaction = null,
   session = null,
+  paidAt = null,
 }) => {
   const invoice = await monthlyInvoiceModel.findById(invoiceId).session(session);
   if (!invoice) {
@@ -151,10 +153,11 @@ const markInvoicePaidAndResumePlan = async ({
     markedPaidBy,
     transaction,
     session,
+    paidAt,
   });
 
   invoice.status = "paid";
-  invoice.paidDate = new Date();
+  invoice.paidDate = paidAt ? new Date(paidAt) : new Date();
   invoice.paymentMethod = completedTransaction.paymentMethod || paymentMethod || invoice.paymentMethod || null;
   invoice.transactionReference =
     completedTransaction.upiTransactionId ||

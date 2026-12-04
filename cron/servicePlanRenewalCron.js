@@ -6,6 +6,7 @@ const { getNextCycleNumber, isFinalCycle, isFixedTenureService, getCycleDates, r
 const { syncServiceBillingStatement } = require('../helpers/serviceBillingStatement');
 const { planExpired } = require('../helpers/actionEvents');
 const { resolvePaymentDueDate, resolveGraceCutoff, resolveDueDaysFromOrder, resolveGraceEndAction } = require('../helpers/paymentDueDate');
+const { hasForceTrailForOrder } = require('../helpers/actionRuleWorker');
 
 // Hard system rule: once a service plan's unpaid invoice passes its dueDate, mark it overdue.
 // Pause the plan once dueDate + unpaid grace days (graceCutoff) passes.
@@ -45,6 +46,7 @@ const pauseOverdueServicePlans = async (now = new Date()) => {
 
   let pausedCount = 0;
   for (const plan of activePlans) {
+    if (await hasForceTrailForOrder(plan)) continue;
     const inv = invByOrder.get(String(plan._id));
     const cutoff = resolveGraceCutoff({ order: plan, invoice: inv });
     if (cutoff && cutoff.getTime() > nowMs) continue;
@@ -90,6 +92,7 @@ const expireUnpaidOneTimeProjects = async (now = new Date()) => {
   let cancelledCount = 0;
   for (const order of candidates) {
     if (Number(order.paidAmount || 0) > 0) continue;
+    if (await hasForceTrailForOrder(order)) continue;
     const graceDays = resolveDueDaysFromOrder(order);
     if (!(graceDays > 0) || resolveGraceEndAction(order) !== 'auto_cancel') continue;
     const inv = invByOrder.get(String(order._id));

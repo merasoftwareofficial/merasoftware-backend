@@ -2,8 +2,9 @@ const mongoose = require("mongoose");
 const userModel = require("../../models/userModel");
 const orderModel = require("../../models/orderProductModel");
 const transactionModel = require("../../models/transactionModel");
-const { recordAdminProjectPayment } = require('../../helpers/projectPaymentSettlement');
+const { recordAdminProjectPayment, recordAdminInstallmentPayment } = require('../../helpers/projectPaymentSettlement');
 const { ADMIN_PAYMENT_METHODS, preparePaymentEvidence } = require("../../helpers/paymentEvidence");
+const { parseAdminPaymentDate } = require("../../helpers/paymentDueDate");
 
 // Admin approval for a customer-initiated project order that is waiting on approval.
 //
@@ -48,7 +49,7 @@ const approveProjectOrder = async (req, res) => {
       });
     }
 
-    const { mode, paymentMethod, transactionReference, paymentDetails, notes } = req.body;
+    const { mode, paymentMethod, transactionReference, paymentDetails, notes, paymentDate } = req.body;
     if (!APPROVAL_MODES.includes(mode)) {
       return res.status(400).json({
         message: "Invalid approval mode",
@@ -103,6 +104,8 @@ const approveProjectOrder = async (req, res) => {
       });
     }
 
+    const paidAt = parseAdminPaymentDate(paymentDate, { minDate: order.createdAt });
+
     // Validate the method-specific reference before anything is written — a refused reference
     // must not leave a half-made invoice behind.
     const preparedEvidence = await preparePaymentEvidence({
@@ -117,6 +120,7 @@ const approveProjectOrder = async (req, res) => {
       orderId: order._id, actorId: req.userId,
       payment: { paymentMethod, transactionReference, paymentDetails: paymentDetails || {}, notes },
       preparedEvidence,
+      paidAt,
     });
     return res.status(200).json({
       message: "Payment recorded and project approved",
@@ -134,4 +138,50 @@ const approveProjectOrder = async (req, res) => {
   }
 };
 
+const recordInstallmentOrder = async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const { orderId } = req.params;
+    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({ message: "Valid orderId is required", error: true, success: false });
+    }
+    const { paymentMethod, transactionReference, paymentDetails, notes, paymentDate, installmentNumber } = req.body || {};
+    if (!paymentMethod || !PAYMENT_METHODS.includes(paymentMethod)) {
+      return res.status(400).json({ message: "Valid payment method is required to record payment", error: true, success: false });
+    }
+    const order = await orderModel.findById(orderId).select("_id createdAt");
+    if (!order) return res.status(404).json({ message: "Order not found", error: true, success: false });
+    const paidAt = parseAdminPaymentDate(paymentDate, { minDate: order.createdAt });
+    const preparedEvidence = await preparePaymentEvidence({
+      paymentMethod,
+      reference: transactionReference,
+      details: paymentDetails || {},
+      capturedVia: "admin",
+    });
+    await require('../../helpers/reservationRepricing').ensureReservationPriceCurrent(order._id);
+    const result = await recordAdminInstallmentPayment({
+      orderId: order._id,
+      actorId: req.userId,
+      payment: { paymentMethod, transactionReference, paymentDetails: paymentDetails || {}, notes },
+      preparedEvidence,
+      paidAt,
+      installmentNumber: installmentNumber != null ? Number(installmentNumber) : null,
+    });
+    return res.status(200).json({
+      message: "Installment payment recorded",
+      success: true,
+      error: false,
+      data: result.order,
+    });
+  } catch (error) {
+    console.error("Error recording installment payment:", error);
+    return res.status(error.statusCode || 500).json({
+      message: error.message || "Failed to record installment payment",
+      error: true,
+      success: false,
+    });
+  }
+};
+
 module.exports = approveProjectOrder;
+module.exports.recordInstallmentOrder = recordInstallmentOrder;

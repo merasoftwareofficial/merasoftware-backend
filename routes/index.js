@@ -256,6 +256,7 @@ router.delete("/admin/clients/:customerId/work-history/:entryId", authToken, cli
 router.post("/admin/clients/:customerId/reset-password", authToken, resetClientPasswordController);
 router.post("/admin/clients/:customerId/account-status", authToken, updateClientAccountStatusController);
 router.post("/admin/projects/:orderId/approval", authToken, approveProjectOrderController);
+router.post("/admin/projects/:orderId/record-installment", authToken, approveProjectOrderController.recordInstallmentOrder);
 // Cancellation runs before deletion so the money is settled while the payment records still
 // exist. The preview is read-only — it tells the admin what will be refunded and which methods
 // need a reference id before anything is written.

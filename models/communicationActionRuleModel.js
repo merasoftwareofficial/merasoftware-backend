@@ -62,6 +62,7 @@ const rule = new Schema({
     excludedPackages: { type: [String], default: [] },
     overrideUniversal: { type: Boolean, default: true },
   },
+  conditionPolicy: { type: String, enum: ['package_default', 'force_trail'], default: 'package_default' },
   steps: { type: [step], default: [] },
   repeat: {
     mode: { type: String, enum: ['off', 'permanent', 'limited', 'until_due'], default: 'off' },

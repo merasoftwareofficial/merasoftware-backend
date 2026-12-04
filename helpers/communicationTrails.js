@@ -498,6 +498,7 @@ function validateAndCompileTrail(raw = {}) {
     ? [...new Set((Array.isArray(raw.selectedPackages) ? raw.selectedPackages : []).map(s => String(s || '').trim()).filter(Boolean))]
     : [];
   const overrideUniversal = raw.overrideUniversal !== false;
+  const conditionPolicy = raw.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
   const actionControls = resolveActionControls(raw);
   const { enabled, rawAdmin: adminActionControl, rawUser: userActionControl } = actionControls;
   const control = !enabled ? 'off' : ((adminActionControl === 'review' || userActionControl === 'review') ? 'review' : 'auto');
@@ -581,7 +582,7 @@ function validateAndCompileTrail(raw = {}) {
   }
 
   return {
-    trailFields: { triggers, scope, selectedPackages, overrideUniversal, instant, reminders, stages, control, adminActionControl, userActionControl, enabled },
+    trailFields: { triggers, scope, selectedPackages, overrideUniversal, conditionPolicy, instant, reminders, stages, control, adminActionControl, userActionControl, enabled },
     compiled,
   };
 }
@@ -610,6 +611,7 @@ async function syncCompiledRules(trail, compiled, actorId) {
   const docs = compiled.map((fields, idx) => ({
     ...fields,
     trailId: trail._id,
+    conditionPolicy: trail.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     name: `${ACTIONS[fields.action]?.label || fields.action} · Trail #${idx + 1}`.slice(0, 200),
     enabled: Boolean(trail.enabled),
     activatedAt: trail.enabled ? (trail.activatedAt || new Date()) : null,
@@ -644,6 +646,7 @@ async function updateTrail(id, raw, actorId) {
   existing.scope = trailFields.scope;
   existing.selectedPackages = trailFields.selectedPackages;
   existing.overrideUniversal = trailFields.overrideUniversal;
+  existing.conditionPolicy = trailFields.conditionPolicy;
   existing.instant = trailFields.instant;
   existing.reminders = trailFields.reminders;
   existing.stages = trailFields.stages;

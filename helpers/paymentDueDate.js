@@ -40,6 +40,26 @@ function parseGraceEndAction(value) {
   return value === 'auto_cancel' ? 'auto_cancel' : 'keep_open';
 }
 
+/**
+ * Single Source of Truth (SSOT) for admin-supplied backdated payment date validation.
+ * Returns null when omitted; throws 400 when invalid, in the future, > 5 years old, or before minDate.
+ */
+function parseAdminPaymentDate(value, { minDate = null, label = 'payment date' } = {}) {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = new Date(value);
+  const now = Date.now();
+  if (!Number.isFinite(parsed.getTime())) fail(`Enter a valid ${label}`);
+  if (parsed.getTime() > now + 2 * 60 * 1000) fail(`The ${label} cannot be in the future`);
+  if (parsed.getTime() < now - 5 * 365 * 24 * 60 * 60 * 1000) fail(`The ${label} is more than 5 years ago. Check the year.`);
+  if (minDate) {
+    const min = new Date(minDate);
+    if (Number.isFinite(min.getTime()) && parsed.getTime() < min.getTime() - 60 * 1000) {
+      fail(`The ${label} cannot be earlier than the project start date`);
+    }
+  }
+  return parsed;
+}
+
 function resolveGraceEndAction(order) {
   const raw =
     order?.salesPackage?.package?.graceEndAction ??
@@ -144,6 +164,7 @@ module.exports = {
   DAY,
   parsePaymentDueDays,
   parseGraceEndAction,
+  parseAdminPaymentDate,
   offerPolicyAppliesToCycle,
   resolveDueDaysFromOrder,
   resolveGraceEndAction,

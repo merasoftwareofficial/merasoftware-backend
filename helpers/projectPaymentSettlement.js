@@ -234,7 +234,7 @@ async function recordAdminProjectPaymentInSession({ order, actorId, payment, pre
   return applyReceived(order, result.invoice, installment, result.transaction, session, ACTOR_TYPE.ADMIN, true, preparedPrice);
 }
 
-async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEvidence }) {
+async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEvidence, paidAt = null }) {
   return require('./reservationRepricing').withCurrentReservationPrice(orderId, async (session, prepared) => {
     const actor = await User.findById(actorId).session(session);
     if (!actor?.roles?.includes('admin') || actor.isActive === false || actor.deletedAt) fail('Current portal admin access required', 403);
@@ -243,9 +243,33 @@ async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEv
     if (order.orderVisibility !== 'pending-approval') fail(`Order is already ${order.orderVisibility}`);
     if (await Transaction.exists({ orderId: order._id, type: 'payment', status: 'completed' }).session(session)) fail('This project already has a recorded payment. Use the payment ledger.');
     await require('./reservationRepricing').guardReservationPayment(order, session, prepared);
-    return recordAdminProjectPaymentInSession({ order, actorId, payment, preparedEvidence, session, preparedPrice: prepared });
+    return recordAdminProjectPaymentInSession({ order, actorId, payment, preparedEvidence, session, preparedPrice: prepared, paidAt });
+  });
+}
+
+/**
+ * Admin-only: records payment for the current due installment (#2, #3, etc.) on an approved project,
+ * optionally with a backdated `paidAt`. Reuses `dueInvoice`, `markProjectInvoicePaid`, and `applyReceived`.
+ */
+async function recordAdminInstallmentPayment({ orderId, actorId, payment, preparedEvidence, paidAt = null, installmentNumber = null }) {
+  return require('./reservationRepricing').withCurrentReservationPrice(orderId, async (session, prepared) => {
+    const actor = await User.findById(actorId).session(session);
+    if (!actor?.roles?.includes('admin') || actor.isActive === false || actor.deletedAt) fail('Current portal admin access required', 403);
+    const order = await Order.findById(orderId).session(session);
+    if (!order?.isWebsiteProject || order.isServicePlan) fail('Project not found', 404);
+    if (order.orderVisibility !== 'approved') fail('Project must be approved before recording installment payments');
+    if (order.paymentComplete) fail('This project is already fully paid');
+    await require('./reservationRepricing').guardReservationPayment(order, session, prepared);
+    const { invoice, installment } = await dueInvoice(order, installmentNumber != null ? { installmentNumber } : {}, session);
+    const amount = (cents(invoice.amount) - cents(invoice.amountPaid)) / 100;
+    validAmount(amount);
+    const result = await markProjectInvoicePaid({ invoice, customerId: order.userId,
+      paymentMethod: payment.paymentMethod, transactionReference: payment.transactionReference,
+      paymentDetails: payment.paymentDetails || {}, preparedEvidence,
+      notes: payment.notes, actorId, amount, session, paidAt });
+    return applyReceived(order, result.invoice, installment, result.transaction, session, ACTOR_TYPE.ADMIN, true, prepared);
   });
 }
 
 module.exports = { projectForTransaction, approveProjectPayment, payProjectWallet, rejectProjectPayment, receiveFirstPaymentInSession,
-  recordAdminProjectPayment, recordAdminProjectPaymentInSession };
+  recordAdminProjectPayment, recordAdminProjectPaymentInSession, recordAdminInstallmentPayment };

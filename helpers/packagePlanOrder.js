@@ -97,7 +97,7 @@ async function persistPackagePlanOrder({ orderData, actorId, clientPurchase = fa
         upiPending = upiPart / 100;
       }
     } else if (payment?.kind === 'admin') {
-      ({ invoice } = await markProjectInvoicePaid({ invoice, customerId: order.userId, actorId, amount: due / 100, session, paidAt: startDate,
+      ({ invoice } = await markProjectInvoicePaid({ invoice, customerId: order.userId, actorId, amount: due / 100, session, paidAt: payment.paidAt || startDate,
         paymentMethod: payment.recordPayment.paymentMethod, transactionReference: payment.recordPayment.transactionReference,
         paymentDetails: payment.recordPayment.paymentDetails || {}, preparedEvidence: payment.preparedEvidence }));
     }

@@ -714,7 +714,7 @@ async function processEvents(limit = 200) {
 // stop action came through a path that records no event.
 async function stillValid(run) {
   const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
-    .select('_id trailId kind startMode stageId nextStageId condition conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
+    .select('_id trailId kind startMode stageId nextStageId condition conditionPolicy conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
   let client = null;
   let lead = run.leadId ? await Lead.findById(run.leadId).select('name email phone status convertedToUserId deletedAt').lean() : null;
@@ -861,9 +861,9 @@ async function stillValid(run) {
   if (run.audience === 'admin') {
     const contacts = await teamContacts();
     if (!contacts.length) return { ok: false, reason: 'No admin contact configured.' };
-    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, contacts };
+    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, contacts };
   }
-  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction };
+  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction };
 }
 
 // Same check for the email provider and WhatsApp handoff (communicationReminderEligibility.js),
@@ -971,9 +971,42 @@ async function executeDoAlso(run, check, values, render) {
   }
 }
 
+const LIFECYCLE_OVERRIDE_ACTIONS = new Set([
+  'plan.deactivation_countdown',
+  'plan.pause',
+  'plan.expire',
+  'plan.stop_renewal',
+]);
+
+async function hasForceTrailForOrder(order) {
+  if (!order) return false;
+  const rules = await Rule.find({
+    ...activeRuleFilter(),
+    enabled: true,
+    control: { $in: ['auto', 'review'] },
+    conditionPolicy: 'force_trail',
+    kind: 'system_action',
+    'systemActions.0': { $exists: true },
+  })
+    .select('scope systemActions')
+    .lean();
+  if (!rules.length) return false;
+  const ctx = {
+    order,
+    isMonthly: Boolean(order?.isServicePlan || order?.salesPackage),
+    packageSlug: packageSlugOf(order),
+  };
+  return rules.some(rule =>
+    ruleMatchesContext(rule, ctx)
+    && Array.isArray(rule.systemActions)
+    && rule.systemActions.some(a => LIFECYCLE_OVERRIDE_ACTIONS.has(a?.key)),
+  );
+}
+
 async function executeSystemActions(run, check, values, render, now = new Date()) {
   const actions = Array.isArray(run.systemActions) ? run.systemActions : [];
   if (!actions.length) return [];
+  const conditionPolicy = check.conditionPolicy || 'package_default';
   const summary = [];
   const order = check.order || null;
   let lead = check.lead && !check.lead.deletedAt ? check.lead : null;
@@ -985,6 +1018,10 @@ async function executeSystemActions(run, check, values, render, now = new Date()
   for (const item of actions) {
     const key = item?.key;
     const cfg = item?.config && typeof item.config === 'object' ? item.config : {};
+    if (LIFECYCLE_OVERRIDE_ACTIONS.has(key) && conditionPolicy !== 'force_trail') {
+      summary.push(`Skipped ${key} (using package default conditions)`);
+      continue;
+    }
     if (key === 'plan.deactivation_countdown') {
       if (!order?._id || order.orderVisibility === 'cancelled' || order.servicePlanStatus === 'cancelled' || order.servicePlanStatus === 'expired') continue;
       const graceDays = Math.max(1, Math.min(90, Math.round(Number(cfg.graceDays || 3))));
@@ -1934,4 +1971,4 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   return report;
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };

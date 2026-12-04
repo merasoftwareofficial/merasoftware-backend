@@ -13,6 +13,7 @@ const communicationTrailSchema = new Schema({
   scope: { type: String, enum: ['all', 'monthly', 'onetime', 'include', 'exclude'], default: 'all' },
   selectedPackages: { type: [String], default: [] },
   overrideUniversal: { type: Boolean, default: true },
+  conditionPolicy: { type: String, enum: ['package_default', 'force_trail'], default: 'package_default' },
   // Instant message supports Multiple Templates on client/admin (`templates: [{ id (24-hex ObjectId), name, channel, subject, text, isDefault }]`)
   // while keeping top-level channel/subject/text synced to the default template for backward compatibility.
   instant: {

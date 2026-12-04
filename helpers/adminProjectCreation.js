@@ -16,7 +16,7 @@ const { recordAdminProjectPaymentInSession } = require('./projectPaymentSettleme
 // `startDate` (optional): an admin's back-dated project (adminCreateProjectOrder.js billingDate). The order's
 // createdAt, its first timeline step, the first invoice's date and due date, and a payment recorded with it
 // are all set to that date; omitted = now, as before.
-async function persistAdminProject({ orderData, startingNodeTitle, actorId, recordPayment, preparedEvidence, sourceOffer, sourceReservationId, clientPurchase = false, purchasePayment = null, beforeCreate = null, startDate = null, explicitDueDate = null }) {
+async function persistAdminProject({ orderData, startingNodeTitle, actorId, recordPayment, preparedEvidence, sourceOffer, sourceReservationId, clientPurchase = false, purchasePayment = null, beforeCreate = null, startDate = null, explicitDueDate = null, paymentDate = null }) {
   const projectId = new mongoose.Types.ObjectId();
   return mongoose.connection.transaction(async session => {
     const actor = await User.findById(actorId).session(session);
@@ -56,7 +56,7 @@ async function persistAdminProject({ orderData, startingNodeTitle, actorId, reco
     if (purchasePayment) {
       purchase = await purchasePayment({ order, invoice, client, session });
     } else if (recordPayment) {
-      await recordAdminProjectPaymentInSession({ order, actorId, payment: recordPayment, preparedEvidence, session, paidAt: startDate });
+      await recordAdminProjectPaymentInSession({ order, actorId, payment: recordPayment, preparedEvidence, session, paidAt: paymentDate || startDate });
     } else {
       await order.save({ session });
       await syncProjectFinalInvoice(order, { session });

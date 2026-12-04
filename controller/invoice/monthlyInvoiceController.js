@@ -26,15 +26,18 @@ const requireAdmin = (req, res) => {
   return true;
 };
 
+const { parseAdminPaymentDate } = require("../../helpers/paymentDueDate");
+
 const markInvoiceAsPaid = async (req, res) => {
   try {
     if (!requireAdmin(req, res)) return;
 
     const { invoiceId } = req.params;
-    const { paymentMethod, transactionReference, paymentDetails, internalNote } = req.body || {};
+    const { paymentMethod, transactionReference, paymentDetails, internalNote, paymentDate } = req.body || {};
     if (!ADMIN_PAYMENT_METHODS.includes(paymentMethod)) {
       return res.status(400).json({ message: "Valid payment method is required", success: false, error: true });
     }
+    const paidAt = parseAdminPaymentDate(paymentDate);
 
     const result = await markInvoicePaidAndResumePlan({
       invoiceId,
@@ -43,6 +46,7 @@ const markInvoiceAsPaid = async (req, res) => {
       paymentDetails: paymentDetails || {},
       markedPaidBy: req.userId,
       internalNote: typeof internalNote === "string" ? internalNote.trim() : internalNote,
+      paidAt,
     });
 
     return res.status(200).json({

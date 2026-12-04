@@ -8,7 +8,9 @@ const { sellableFeatureFilter, featureLines } = require("../../helpers/featureCa
 const { ADMIN_PAYMENT_METHODS, preparePaymentEvidence } = require("../../helpers/paymentEvidence");
 const { sendProjectCreatedEmail } = require("../../helpers/emailService");
 const { resolveProjectPricing } = require('../../helpers/projectPricing');
-const { buildInstallments } = require('../../helpers/projectInstallments');
+const { buildInstallments, buildAdvanceInstallments } = require('../../helpers/projectInstallments');
+const { minimumAdvanceAmount, allowsDeferredPayment } = require('../../helpers/offerPaymentPolicy');
+const { parseAdminPaymentDate } = require('../../helpers/paymentDueDate');
 const { createHash } = require('node:crypto');
 
 const PAYMENT_METHODS = ADMIN_PAYMENT_METHODS;
@@ -130,6 +132,9 @@ const adminCreateProjectOrderController = async (req, res) => {
         success: false,
       });
     }
+    const paymentDate = shouldRecordPayment
+      ? parseAdminPaymentDate(recordPayment.paymentDate, { minDate: startDate })
+      : null;
 
     // Everything that can be refused is checked before anything is written, so a bad payment
     // reference or a stale offer never leaves a half-created project behind.
@@ -198,7 +203,7 @@ const adminCreateProjectOrderController = async (req, res) => {
       if (!shouldRecordPayment && require('../../helpers/offerPaymentPolicy').allowsDeferredPayment(commercial.paymentPolicy)) orderData.orderVisibility = 'approved';
       const { order, invoice, reused } = await persistPackagePlanOrder({
         orderData, actorId: req.userId, sourceOffer: commercial.sourceOffer, sourceReservationId: commercial.sourceReservationId,
-        payment: shouldRecordPayment ? { kind: 'admin', recordPayment, preparedEvidence } : null, startDate, explicitDueDate,
+        payment: shouldRecordPayment ? { kind: 'admin', recordPayment, preparedEvidence, paidAt: paymentDate } : null, startDate, explicitDueDate,
       });
       const reviewStart = !reused && require('../../helpers/emailController').hasActiveRequestScope();
       const saved = reused ? order : await startPaidPackagePlan({ order, invoice, reviewStart });
@@ -209,14 +214,31 @@ const adminCreateProjectOrderController = async (req, res) => {
       }
       return res.status(reused ? 200 : 201).json({ message: "Monthly package started as a plan", success: true, error: false, data: saved });
     }
-    const isPartialPayment = !isFree && paymentType === "partial";
+    const minAdvance = !isFree && offer ? minimumAdvanceAmount(offer, finalPrice) : null;
+    let selectedAdvance = null;
+    if (minAdvance != null && req.body.advanceAmount !== undefined && req.body.advanceAmount !== null && req.body.advanceAmount !== "") {
+      const rawAdvance = Number(req.body.advanceAmount);
+      const rounded = Math.round(rawAdvance * 100) / 100;
+      if (!Number.isFinite(rawAdvance) || Math.abs(rawAdvance * 100 - Math.round(rawAdvance * 100)) > 0.00001
+        || rounded < minAdvance || rounded > finalPrice) {
+        return res.status(400).json({
+          message: `Advance payment must be between ₹${minAdvance} and ₹${finalPrice}`,
+          error: true,
+          success: false,
+        });
+      }
+      selectedAdvance = rounded;
+    } else if (minAdvance != null && paymentType === "partial") {
+      selectedAdvance = minAdvance;
+    }
+    const isPartialPayment = !isFree && (paymentType === "partial" || (selectedAdvance != null && selectedAdvance < finalPrice));
     // A project order must never be born `approved` without a real payment recorded. When admin
     // defers payment ("Just Add Project, Let Client Pay the Bill"), the order stays
     // `pending-approval`; the same approveProjectOrder.js "record payment to approve" flow closes it out
     // later. Only when a payment IS recorded at creation time (shouldRecordPayment) is the order
     // born approved, right below where that payment actually gets settled. The one exception is a
     // FREE project: there is nothing to pay, so it is fully settled and approved from birth.
-    const startsApproved = shouldRecordPayment || isFree || require('../../helpers/offerPaymentPolicy').allowsDeferredPayment(commercial?.paymentPolicy);
+    const startsApproved = shouldRecordPayment || isFree || allowsDeferredPayment(commercial?.paymentPolicy);
     const orderData = {
       paymentPolicy: commercial?.paymentPolicy || null,
       ...(creationKey ? { projectCreationKey: creationKey, projectCreationHash: creationHash } : {}),
@@ -255,13 +277,18 @@ const adminCreateProjectOrderController = async (req, res) => {
     };
 
     if (isPartialPayment) {
-      orderData.installments = buildInstallments(finalPrice, installmentCount);
+      if (minAdvance != null && selectedAdvance != null && selectedAdvance < finalPrice) {
+        const count = Number(installmentCount) === 3 ? 3 : 2;
+        orderData.installments = buildAdvanceInstallments(finalPrice, count, selectedAdvance);
+      } else {
+        orderData.installments = buildInstallments(finalPrice, installmentCount);
+      }
     }
 
     const { order, invoice, reused } = await persistAdminProject({
       orderData, startingNodeTitle: resolvedStartingNodeTitle, actorId: req.userId,
       recordPayment: shouldRecordPayment ? recordPayment : null, preparedEvidence,
-      sourceOffer: commercial?.sourceOffer, sourceReservationId: commercial?.sourceReservationId, startDate, explicitDueDate,
+      sourceOffer: commercial?.sourceOffer, sourceReservationId: commercial?.sourceReservationId, startDate, explicitDueDate, paymentDate,
     });
     // Keep request-scoped review drafts outside the retryable financial transaction.
     if (!reused) {
