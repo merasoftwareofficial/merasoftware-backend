@@ -158,7 +158,7 @@ async function attachProjectReservation({ order, offer, reservationId = null, st
   if (reservationId && !row) fail('This customer reservation is unavailable', 409);
   if (row) {
     if (row.projectId && String(row.projectId) !== String(order._id)) fail('This reservation is already attached to a project', 409);
-    if (deadlineOf(row) <= now && !row.confirmedAt && !isPaused(row)) fail('This reservation expired. Historical application requires the admin force protocol.', 409);
+    if (deadlineOf(row) <= now && !row.confirmedAt && !isPaused(row) && (reservationId || row.origin !== 'admin_project')) fail('This reservation expired. Historical application requires the admin force protocol.', 409);
     if (row.offerSnapshot.quoteKey !== offer.quoteKey) fail('Select the saved reservation to keep its original price and terms', 409);
     // The customer asked to start: the clock resumes now, with the time that was left for the first payment.
     if (isPaused(row)) {

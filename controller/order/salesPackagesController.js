@@ -2,7 +2,7 @@ const User = require('../../models/userModel');
 const { requireIntegration } = require('../../helpers/integrationAuth');
 const Product = require('../../models/productModel');
 const { fetchWebsiteCatalogue } = require('../../helpers/websiteOffers');
-const { catalogueWithQuotes, readPackages, quotePackageChoice, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, fail } = require('../../helpers/salesPackages');
+const { catalogueWithQuotes, readPackages, quotePackageChoice, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, reservationMatchesPackage, fail } = require('../../helpers/salesPackages');
 const { listProjectCategories, categoryUsage } = require('../../helpers/projectCategories');
 const { FEATURE_UPGRADE_CATEGORY } = require('../../helpers/featureCatalogue');
 const drafts = require('../../helpers/packageDrafts');
@@ -117,7 +117,7 @@ const adminQuote = handle(async (req, res) => {
     const mongoose = require('mongoose');
     if (!mongoose.isValidObjectId(req.body.offerReservationId) || !mongoose.isValidObjectId(req.body.customerId)) fail('Select a reserved offer for this customer');
     reserved = await require('../../models/offerReservationModel').findOne({ _id: req.body.offerReservationId, userId: req.body.customerId }).lean();
-    if (!reserved || reserved.offerSnapshot?.packageId !== item.id) fail('This reservation belongs to another package', 409);
+    if (!reserved || !reservationMatchesPackage(reserved, item)) fail('This reservation belongs to another package', 409);
   }
   const offers = reserved ? [] : (await fetchWebsiteCatalogue()).offers;
   let endedOffer = null;

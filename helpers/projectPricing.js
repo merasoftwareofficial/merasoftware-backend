@@ -1,5 +1,5 @@
 const { fetchWebsiteCatalogue } = require('./websiteOffers');
-const { readPackages, quotePackage, quoteChoice, offerEligible, calculateBenefit, money, fail } = require('./salesPackages');
+const { readPackages, quotePackage, quoteChoice, offerEligible, calculateBenefit, reservationMatchesPackage, money, fail } = require('./salesPackages');
 const { addMonths } = require('./projectInstallments');
 const { freezePaymentPolicy } = require('./offerPaymentPolicy');
 
@@ -33,8 +33,6 @@ async function resolveProjectPricing({ body, category, basePrice, features, refe
     if (process.env.OFFER_RESERVATIONS_ENABLED !== 'true') fail('Offer reservations are not enabled yet', 503);
     if (!require('mongoose').isValidObjectId(body.offerReservationId) || !userId) fail('Select a reserved offer for this customer');
     reserved = await require('../models/offerReservationModel').findOne({ _id: body.offerReservationId, userId }).lean();
-    // A reservation goes only with its own package (package.md §5 item 7), whose offer it froze.
-    if (reserved && body.packageId && reserved.offerSnapshot?.packageId !== body.packageId) fail('This reservation belongs to another package', 409);
     const { deadlineOf, isPaused } = require('./offerReservations');
     // A paused reservation (the customer asked to start) is still open whatever its old deadline says.
     if (!reserved || reserved.offerSlug !== body.offerSlug || reserved.projectId || (!isPaused(reserved) && deadlineOf(reserved) <= new Date())) fail('This customer reservation is unavailable or expired', 409);
@@ -55,6 +53,7 @@ async function resolveProjectPricing({ body, category, basePrice, features, refe
   if (body.packageId) {
     packageItem = (await readPackages()).find(item => item.id === body.packageId && item.status === 'published');
     if (!packageItem || packageItem.category !== category) fail('This package is unavailable for the selected project category');
+    if (reserved && !reservationMatchesPackage(reserved, packageItem)) fail('This reservation belongs to another package', 409);
     if (body.endedOfferSlug) {
       endedOffer = endedOfferFor(packageItem, offers);
       if (!endedOffer || endedOffer.slug !== body.endedOfferSlug) fail('This package has no ended offer to apply. Refresh packages.', 409);

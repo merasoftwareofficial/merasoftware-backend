@@ -564,3 +564,51 @@ test('a reused reservation still reprices the new project after its original dea
     else process.env.OFFER_RESERVATION_REPRICING_ENABLED = enabled;
   }
 });
+
+test('cancelling and refunding a paid or free project releases its offer so the same offer can be used again', async () => {
+  const admin = await User.findOneAndUpdate({ email: 'admin@example.test' }, { $setOnInsert: { name: 'Admin', roles: ['admin'] } }, { upsert: true, new: true });
+  const paidRes = await project({
+    recordPayment: { paymentMethod: 'cash', paymentDate: new Date().toISOString() },
+  });
+  assert.equal(paidRes.statusCode, 201, JSON.stringify(paidRes.body));
+  const firstOrderId = String(paidRes.body.data._id);
+  const cancelRes = response();
+  await require('../controller/order/cancelProjectOrder').cancelProjectOrder({
+    userId: admin._id, userRole: 'admin',
+    params: { orderId: firstOrderId },
+    body: { reason: 'Wrong package selected', refundMode: 'source', referenceIds: { cash: 'REF-CASH-001' } },
+  }, cancelRes);
+  assert.equal(cancelRes.statusCode, 200, JSON.stringify(cancelRes.body));
+
+  const recreated = await project();
+  assert.equal(recreated.statusCode, 201, JSON.stringify(recreated.body));
+  assert.notEqual(String(recreated.body.data._id), firstOrderId);
+
+  // Also verify ₹0 free project cancellation + recreation with the same offer.
+  const freeOffer = { ...offer, slug: 'free-offer', offerPrice: 0, quoteKey: 'free-quote' };
+  offer = freeOffer;
+  const freeRes = await project({ sellingPrice: 0 });
+  assert.equal(freeRes.statusCode, 201, JSON.stringify(freeRes.body));
+  const freeOrderId = String(freeRes.body.data._id);
+  const cancelFreeRes = response();
+  await require('../controller/order/cancelProjectOrder').cancelProjectOrder({
+    userId: admin._id, userRole: 'admin',
+    params: { orderId: freeOrderId },
+    body: { reason: 'Recreating free package' },
+  }, cancelFreeRes);
+  assert.equal(cancelFreeRes.statusCode, 200, JSON.stringify(cancelFreeRes.body));
+  const freeRecreated = await project({ sellingPrice: 0 });
+  assert.equal(freeRecreated.statusCode, 201, JSON.stringify(freeRecreated.body));
+  assert.notEqual(String(freeRecreated.body.data._id), freeOrderId);
+});
+
+test('reservationMatchesPackage matches packageId, packageIds, and offerSlug consistently', () => {
+  const { reservationMatchesPackage } = require('../helpers/salesPackages');
+  const pkg = { id: 'starter-pkg', category: 'standard_websites', offerSlug: 'diwali-offer' };
+  assert.equal(reservationMatchesPackage({ offerSlug: 'x', offerSnapshot: { packageId: 'starter-pkg' } }, pkg), true);
+  assert.equal(reservationMatchesPackage({ offerSlug: 'x', offerSnapshot: { packageId: 'other-pkg' } }, pkg), false);
+  assert.equal(reservationMatchesPackage({ offerSlug: 'x', offerSnapshot: { packageIds: ['starter-pkg', 'pro'] } }, pkg), true);
+  assert.equal(reservationMatchesPackage({ offerSlug: 'x', offerSnapshot: { packageIds: ['pro'] } }, pkg), false);
+  assert.equal(reservationMatchesPackage({ offerSlug: 'diwali-offer', offerSnapshot: { applicableCategories: ['standard_websites'] } }, pkg), true);
+  assert.equal(reservationMatchesPackage({ offerSlug: 'other-offer', offerSnapshot: { applicableCategories: ['standard_websites'] } }, pkg), false);
+});

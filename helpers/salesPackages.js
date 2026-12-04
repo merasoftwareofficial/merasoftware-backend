@@ -544,4 +544,13 @@ async function removeAddOnFromPackages(addOnId, offers = []) {
   await Product.findByIdAndDelete(addOnId);
   return { id: addOnId, updatedPackages };
 }
-module.exports = { money, fail, readPackages, reservedPackageIds, monthlyPlanShape, validatePackage, validateDesign, packageIdBase, offerEligible, calculateBenefit, quotePackage, quoteChoice, quotePackageChoice, catalogueWithQuotes, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, INSTALLMENT_COUNT };
+function reservationMatchesPackage(reservation, packageItem) {
+  if (!reservation || !packageItem) return false;
+  const snap = reservation.offerSnapshot;
+  if (snap?.packageId) return snap.packageId === packageItem.id;
+  if (Array.isArray(snap?.packageIds) && snap.packageIds.length > 0) return snap.packageIds.includes(packageItem.id);
+  return Boolean(packageItem.offerSlug && packageItem.offerSlug === reservation.offerSlug
+    && (!snap?.applicableCategories?.length || snap.applicableCategories.includes(packageItem.category)));
+}
+
+module.exports = { money, fail, readPackages, reservedPackageIds, monthlyPlanShape, validatePackage, validateDesign, packageIdBase, offerEligible, calculateBenefit, quotePackage, quoteChoice, quotePackageChoice, catalogueWithQuotes, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, reservationMatchesPackage, INSTALLMENT_COUNT };

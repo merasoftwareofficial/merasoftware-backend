@@ -150,7 +150,7 @@ const cancelOneOrder = async ({ order, actorId, reason, refundOptions = {} }) =>
   }
   await mongoose.connection.transaction(async session => {
     await cancelled.save({ session });
-    await require('../../helpers/reservationRelease').releaseProjectReservation({ projectId: cancelled._id, actorId, session });
+    await require('../../helpers/reservationRelease').releaseProjectReservation({ projectId: cancelled._id, actorId, allowSettledRelease: true, session });
   });
 
   return { order: cancelled, refunds, refundTotal };
