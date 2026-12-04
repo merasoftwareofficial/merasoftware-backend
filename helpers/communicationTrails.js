@@ -133,6 +133,7 @@ function normalizeInstantBlock(raw = {}) {
   const audience = ['off', 'client', 'admin', 'both'].includes(src.audience) ? src.audience : 'off';
   return {
     audience,
+    conditionPolicy: src.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     client: normalizeMessageBlock(src.client),
     admin: normalizeMessageBlock(src.admin),
     ...normalizeConditionFields(src),
@@ -171,6 +172,7 @@ function normalizeTimeoutBlock(raw, fallbackDays = 5) {
   const nextStageId = Number(t.nextStageId);
   return {
     enabled: Boolean(t.enabled),
+    conditionPolicy: t.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     afterDays: Number.isFinite(afterDays) ? Math.max(0, Math.min(365, Math.round(afterDays))) : Math.max(0, fallbackDays),
     condition: typeof t.condition === 'string' && t.condition.trim() ? t.condition.trim() : 'not_stopped',
     conditionValue: Number.isFinite(condVal) ? Math.max(0, condVal) : 50,
@@ -223,6 +225,7 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
     repeatWindowEnd: normalizeTimeHHMM(r.repeatWindowEnd),
     repeatTimezone: r.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
     countDaysFrom,
+    conditionPolicy: r.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     ...normalizeConditionFields(r),
     stopOn: [...new Set((Array.isArray(r.stopOn) ? r.stopOn : []).map(k => String(k || '').trim()).filter(Boolean))],
     onTimeout: normalizeTimeoutBlock(r.onTimeout, timeoutFallback),
@@ -307,7 +310,10 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
   if (!variants.length) return;
   const targets = instant.audience === 'both' ? ['client', 'admin'] : [instant.audience];
   const compiledActions = expandTriggerAliases(actionsList);
-  const condFields = mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues);
+  const instPolicy = instant.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
+  const condFields = instPolicy === 'force_trail'
+    ? mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues)
+    : mapCondition('any', 50, ['any'], {});
   for (const who of targets) {
     const msg = who === 'client' ? instant.client : instant.admin;
     const def = defaultTemplateOf(msg);
@@ -323,6 +329,7 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
         actions: compiledActions,
         action: compiledActions[0],
         audience: who === 'admin' ? 'admin' : 'customer',
+        conditionPolicy: instPolicy,
         ...condFields,
         originFilter: variant.originFilter,
         scope: scopeObj,
@@ -346,7 +353,10 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
       : parentActions;
     const compiledActions = expandTriggerAliases(startActions);
     const scopeObj = mapScope(trailScopeMode, trailPackages, startActions, overrideUniversal);
-    const condFields = mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues);
+    const remPolicy = rem.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
+    const condFields = remPolicy === 'force_trail'
+      ? mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues)
+      : mapCondition('any', 50, ['any'], {});
     const baseDate = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date';
     const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])))];
     const compiledStopOn = expandTriggerAliases(stopOn);
@@ -410,6 +420,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
         actions: compiledActions,
         action: compiledActions[0],
         audience: isAdmin ? 'admin' : 'customer',
+        conditionPolicy: remPolicy,
         ...condFields,
         baseDate,
         scope: scopeObj,
@@ -439,6 +450,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
           actions: compiledActions,
           action: compiledActions[0],
           audience: 'customer',
+          conditionPolicy: onTimeout.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
           ...timeoutCond,
           baseDate,
           timeoutAfterDays: Number(onTimeout.afterDays ?? defaultTimeoutDays),
@@ -468,7 +480,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
   }
 }
 
-function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStartActions, stopOn, control }) {
+function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStartActions, onStartConditionPolicy = 'package_default', stopOn, control }) {
   const compiledActions = expandTriggerAliases(stageTriggers);
   out.push(cleanRule({
     kind: 'system_action',
@@ -477,6 +489,7 @@ function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStar
     actions: compiledActions,
     action: compiledActions[0],
     audience: 'customer',
+    conditionPolicy: onStartConditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     condition: 'anytime',
     baseDate: 'trigger_date',
     timeoutAfterDays: 0,
@@ -552,6 +565,7 @@ function validateAndCompileTrail(raw = {}) {
     const stageReminders = rawStageReminders.map((r, rIdx) => normalizeReminderBlock(r, rIdx + 1, defaultBase));
     const stageReminder = stageReminders[0] || null;
     const onStartActions = normalizeSystemActions(st.onStartActions).filter(a => a.key !== 'stage.continue');
+    const onStartConditionPolicy = st.onStartConditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
     const stageScope = mapScope(scope, selectedPackages, stageTriggers, overrideUniversal);
     if (onStartActions.length > 0) {
       const startStopOn = [...new Set(stageReminders.flatMap(r => r.stopOn.map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k]))))];
@@ -560,6 +574,7 @@ function validateAndCompileTrail(raw = {}) {
         stageTriggers,
         stageScope,
         onStartActions,
+        onStartConditionPolicy,
         stopOn: startStopOn,
         control: reminderControl,
       });
@@ -575,6 +590,7 @@ function validateAndCompileTrail(raw = {}) {
       triggers: stageTriggers,
       trigger: stageTriggers[0],
       onStartActions,
+      onStartConditionPolicy,
       instant: stageInstant,
       reminders: stageReminders,
       reminder: stageReminder,
@@ -611,7 +627,7 @@ async function syncCompiledRules(trail, compiled, actorId) {
   const docs = compiled.map((fields, idx) => ({
     ...fields,
     trailId: trail._id,
-    conditionPolicy: trail.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
+    conditionPolicy: fields.conditionPolicy || (trail.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default'),
     name: `${ACTIONS[fields.action]?.label || fields.action} · Trail #${idx + 1}`.slice(0, 200),
     enabled: Boolean(trail.enabled),
     activatedAt: trail.enabled ? (trail.activatedAt || new Date()) : null,

@@ -34,7 +34,7 @@ async function persistAdminProject({ orderData, startingNodeTitle, actorId, reco
     }
     if (beforeCreate) await beforeCreate({ client, session });
     const order = new Order({ ...orderData, _id: projectId, ...(startDate ? { createdAt: startDate } : {}) });
-    await require('./offerReservations').attachProjectReservation({ order, offer: sourceOffer, reservationId: sourceReservationId, session });
+    await require('./offerReservations').attachProjectReservation({ order, offer: sourceOffer, reservationId: sourceReservationId, startDate, session });
     // A project on a package closes that person's open package Start request (helpers/packageStart.js).
     await require('./packageStart').closeOnProject({ order, session });
     initializeProjectTimeline({ order, startingNodeTitle, actorId, ...(startDate ? { now: startDate } : {}) });

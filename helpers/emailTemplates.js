@@ -124,6 +124,7 @@ async function systemTemplate(event) {
 // the upgrades in one write, then only the actions that have no Standard copy yet are created. An existing
 // copy is never rewritten, so an admin's loaded template revision (updatedAt) stays valid across refreshes.
 async function ensureSystemTemplates(application) {
+  await EmailTemplate.deleteMany({ event: 'offer.reserved' });
   const events = Object.keys(definitions).filter(event => byKey.get(event)?.application === application);
   const upgrades = events.flatMap(wordingUpgrades).map(({ filter, set }) => ({ updateOne: { filter, update: { $set: set } } }));
   if (upgrades.length) await EmailTemplate.bulkWrite(upgrades, { ordered: true });

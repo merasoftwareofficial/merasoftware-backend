@@ -82,7 +82,7 @@ const BUILTIN_BY_ACTION_ID = {
   A120: { templates: ['sendProjectUpdateEmail', 'plan.started'] },
   B07: { templates: ['website.subscription.confirm', 'website.subscription.manage'] },
   B21: { templates: ['lead.finalMessage'] },
-  B35: { templates: ['offer.reserved'] },
+  B35: { templates: [] },
   B36: { templates: ['offer.reservation.extended'] },
   B37: { templates: ['offer.start.request.admin', 'offer.start.request.received'] },
   B39: { templates: ['package.start.request.admin', 'package.start.request.received'] },

@@ -27,10 +27,10 @@ test('creates one Standard per action, and six simultaneous first opens neither 
 test('a repeat open rewrites nothing: an existing copy keeps its updatedAt and an owner edit stays as saved', async () => {
   await EmailTemplate.deleteMany({}); await ensureSystemTemplates('portal');
   await EmailTemplate.collection.updateMany({}, { $set: { updatedAt: new Date(5000) } });
-  await EmailTemplate.collection.updateOne({ event: 'offer.reserved', system: true }, { $set: { text: 'OWNER EDIT {{offerTitle}}' } });
+  await EmailTemplate.collection.updateOne({ event: 'offer.reservation.extended', system: true }, { $set: { text: 'OWNER EDIT {{offerTitle}}' } });
   await ensureSystemTemplates('portal');
   assert.equal(await EmailTemplate.countDocuments({ updatedAt: { $ne: new Date(5000) } }), 0, 'a refresh must not move any template revision');
-  assert.equal((await EmailTemplate.findOne({ event: 'offer.reserved', system: true }).lean()).text, 'OWNER EDIT {{offerTitle}}');
+  assert.equal((await EmailTemplate.findOne({ event: 'offer.reservation.extended', system: true }).lean()).text, 'OWNER EDIT {{offerTitle}}');
 });
 
 test('untouched old wording moves to the current wording; an edited copy and a custom template are preserved; a missing action is created', async () => {
@@ -38,12 +38,12 @@ test('untouched old wording moves to the current wording; an edited copy and a c
   const older = eventsOf('portal').find(event => definitions[event].replaces?.length);
   assert.ok(older, 'the catalogue has an action with earlier wording');
   await EmailTemplate.collection.updateOne({ event: older, system: true }, { $set: { text: definitions[older].replaces[0] } });
-  await EmailTemplate.collection.updateOne({ event: 'offer.reserved', system: true }, { $set: { text: 'OWNER EDIT {{offerTitle}}' } });
+  await EmailTemplate.collection.updateOne({ event: 'offer.reservation.extended', system: true }, { $set: { text: 'OWNER EDIT {{offerTitle}}' } });
   await EmailTemplate.collection.insertOne({ event: 'plan.started', system: false, name: 'My own', subject: 'S', text: 'custom {{name}}', createdAt: new Date(), updatedAt: new Date() });
   await EmailTemplate.collection.deleteOne({ event: 'plan.payment.received', system: true });
   await ensureSystemTemplates('portal');
   assert.equal((await EmailTemplate.findOne({ event: older, system: true }).lean()).text, definitions[older].text);
-  assert.equal((await EmailTemplate.findOne({ event: 'offer.reserved', system: true }).lean()).text, 'OWNER EDIT {{offerTitle}}');
+  assert.equal((await EmailTemplate.findOne({ event: 'offer.reservation.extended', system: true }).lean()).text, 'OWNER EDIT {{offerTitle}}');
   assert.equal((await EmailTemplate.findOne({ event: 'plan.started', system: false }).lean()).text, 'custom {{name}}');
   assert.ok(await EmailTemplate.findOne({ event: 'plan.payment.received', system: true }).lean(), 'a missing Standard is created again');
 });

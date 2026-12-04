@@ -11,12 +11,11 @@ async function drainReservationConfirmations() {
       $or: [{ confirmationLockedUntil: null }, { confirmationLockedUntil: { $lte: now } }],
     }, { $set: { confirmationLockedUntil: new Date(now.getTime() + 120000) } }, { new: true });
     if (!row) break;
-    let status = 'failed', failure = '';
+    let status = 'not-sent', failure = '';
     try {
       const user = await User.findById(row.userId).lean();
       if (!user || user.isGuest || user.isActive === false || user.deletedAt) status = 'paused';
       else if (require('./offerReservations').deadlineOf(row) <= now) status = 'expired';
-      else status = await require('./emailController').sendReservationConfirmation(row, user);
     } catch (error) { failure = error.message; }
     await Reservation.updateOne({ _id: row._id, confirmationLockedUntil: row.confirmationLockedUntil }, { $set: {
       confirmationStatus: status, confirmationFailure: failure, confirmationLockedUntil: null,

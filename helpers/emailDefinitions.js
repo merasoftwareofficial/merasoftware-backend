@@ -1096,54 +1096,6 @@ definitions['offer.payment.reminder'] = {
 };
 // The hours this reservation was given: frozen at reserve time from the offer (offerReservations.js holdHours).
 const heldHours = reservation => String(Math.round((new Date(reservation.expiresAt) - new Date(reservation.reservedAt)) / 3600000));
-const noteBlock = value => ({ html: `<p style="margin:0 0 14px">${escapeHtml(value)}</p>`, text: value });
-const RESERVATION_STEPS = {
-  customer: 'Start your project before it ends to keep the offer price.',
-  admin_project: 'Your project has started. Complete the first payment before then to keep the reserved price.',
-};
-// Owner decision 8 Nov 2026: short and to the point (name, offer, start, duration, end); the price is on My offers.
-definitions['offer.reserved'] = {
-  subject: 'Your offer is reserved',
-  text: lines('Hello {{name}},', '', 'Your reservation for {{offerTitle}} has started.',
-    '**Started:** {{reservedAt}}', '**Duration:** {{hours}} hours', '**Ends:** {{expiresAt}}', '',
-    '{{nextStep}}', '',
-    '**My offers:** {{link}}', '', ...SIGN_OFF),
-  // Earlier Standard wordings: an unedited copy of any of them moves to the text above. The first shipped 5 Nov
-  // 2026; the second is the reservation part 2 wording still stored on production (checked 8 Nov 2026); the third
-  // shipped before 5 Nov 2026.
-  replaces: [lines('Hello {{name}},', '', 'You have reserved {{offerTitle}}.',
-    '**Reserved price:** {{price}}', '**Reserved on:** {{reservedAt}}',
-    '**Reservation ends:** {{expiresAt}}', '',
-    'Your reservation lasts {{hours}} hours, until the time above.', '',
-    '{{nextStep}}', '',
-    '**My offers:** {{link}}', '', ...SIGN_OFF),
-  lines('Hello {{name}},', '', 'You have reserved {{offerTitle}}.',
-    '**Reserved price:** {{price}}', '**Reserved on:** {{reservedAt}}',
-    '**Payment deadline:** {{expiresAt}}', '',
-    'Your reservation is valid for 72 hours from the reserved time above. Complete the required first payment before the deadline to lock the agreed price.',
-    'Our team will help you with your project and payment steps. Reserving does not itself confirm a payment or start a project.', '',
-    '**My offers:** {{link}}', '', ...SIGN_OFF),
-  lines('Hello {{name}},', '', 'You have reserved {{offerTitle}}.',
-    '**Reserved price:** {{price}}', '**Reserved on:** {{reservedAt}}',
-    '**Payment deadline:** {{expiresAt}}', '',
-    'Your initial reservation lasts 72 hours. Any team extension is included in the payment deadline above. Complete the required first payment before that deadline to lock the agreed price.',
-    'Our team will help you with your project and payment steps. Reserving does not itself confirm a payment or start a project.', '',
-    '**My offers:** {{link}}', '', ...SIGN_OFF)],
-  variables: { name: detail('Name', 'Client'), offerTitle: detail('Offer', 'Website offer'),
-    price: detail('Reserved price', '₹5,000'), reservedAt: detail('Reserved on', '24 Oct 2026, 10:00 am IST'),
-    expiresAt: detail('Reservation ends', '27 Oct 2026, 10:00 am IST'), hours: detail('Reservation hours', '72', 'The hours the offer gave this reservation'),
-    link: detail('My offers', 'https://www.merasoftware.com/account/offers') },
-  blocks: { nextStep: { label: 'Next step', hint: 'Customer reservation: start the project before the deadline. Project created by the team: pay the first bill before it.',
-    sample: () => noteBlock(RESERVATION_STEPS.customer) } },
-  build(reservation, user) {
-    if (!user?.email || !process.env.PORTFOLIO_WEBSITE_URL) return null;
-    const href = link(process.env.PORTFOLIO_WEBSITE_URL, '/account/offers');
-    return { to: [user.email], requiredLinks: [href], values: {
-      name: text(user.name), offerTitle: text(reservation.offerSnapshot.title), price: money(reservation.reservedPrice),
-      reservedAt: moment(reservation.reservedAt), expiresAt: moment(reservation.extendedUntil || reservation.expiresAt), hours: heldHours(reservation), link: href,
-    }, blocks: { nextStep: noteBlock(RESERVATION_STEPS[reservation.origin] || RESERVATION_STEPS.customer) } };
-  },
-};
 // Sent once when a reservation's deadline passes with no project on it (helpers/reservationClosure.js).
 definitions['offer.reservation.expired'] = {
   subject: 'Your offer has expired',

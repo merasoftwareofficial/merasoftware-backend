@@ -206,7 +206,10 @@ const adminCreateProjectOrderController = async (req, res) => {
         payment: shouldRecordPayment ? { kind: 'admin', recordPayment, preparedEvidence, paidAt: paymentDate } : null, startDate, explicitDueDate,
       });
       const reviewStart = !reused && require('../../helpers/emailController').hasActiveRequestScope();
-      const saved = reused ? order : await startPaidPackagePlan({ order, invoice, reviewStart });
+      let saved = reused ? order : await startPaidPackagePlan({ order, invoice, reviewStart });
+      if (!reused && startDate && saved?.servicePlanStatus === 'active') {
+        saved = await require('../../cron/servicePlanRenewalCron').syncDueServiceCycles(saved._id, new Date(), { skipNotifications: true });
+      }
       // Pay-later terms: the plan is working before payment, so it has started (the paid case is told by the cycle settlement).
       if (!reused && (invoice.status === 'paid' || orderData.orderVisibility === 'approved')) {
         if (reviewStart) await require('../../helpers/servicePlanNotifications').prepareAdminStartReview(order._id, invoice);
@@ -214,7 +217,9 @@ const adminCreateProjectOrderController = async (req, res) => {
       }
       return res.status(reused ? 200 : 201).json({ message: "Monthly package started as a plan", success: true, error: false, data: saved });
     }
-    const minAdvance = !isFree && offer ? minimumAdvanceAmount(offer, finalPrice) : null;
+    const minAdvance = !isFree && commercial?.paymentPolicy
+      ? minimumAdvanceAmount({ paymentPolicy: commercial.paymentPolicy }, finalPrice)
+      : null;
     let selectedAdvance = null;
     if (minAdvance != null && req.body.advanceAmount !== undefined && req.body.advanceAmount !== null && req.body.advanceAmount !== "") {
       const rawAdvance = Number(req.body.advanceAmount);

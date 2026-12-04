@@ -112,6 +112,101 @@ const expireUnpaidOneTimeProjects = async (now = new Date()) => {
   return cancelledCount;
 };
 
+const syncDueServiceCycles = async (orderId, now = new Date(), { skipNotifications = false } = {}) => {
+  const nowMs = new Date(now).getTime();
+  let service = await orderModel.findById(orderId);
+  if (!service?.isServicePlan) return service;
+
+  let expiredNow = false;
+  while (
+    service.servicePlanStatus === 'active' &&
+    ((service.serviceNextBillingDate && new Date(service.serviceNextBillingDate).getTime() <= nowMs) ||
+      (service.servicePlanEndDate && new Date(service.servicePlanEndDate).getTime() <= nowMs))
+  ) {
+    if (service.servicePlanEndDate && new Date(service.servicePlanEndDate).getTime() <= nowMs) {
+      service.servicePlanStatus = 'expired';
+      service.serviceNextBillingDate = null;
+      await service.save();
+      expiredNow = true;
+      break;
+    }
+    if (service.serviceAutoRenewalStoppedAt) {
+      service.servicePlanStatus = 'expired';
+      service.serviceNextBillingDate = null;
+      await service.save();
+      expiredNow = true;
+      break;
+    }
+    if (service.paymentPolicy) {
+      const beforeCycle = Number(service.serviceCurrentCycleNumber || 1);
+      await require('../helpers/offerServiceRenewal').advanceOfferServiceCycle(service._id, now);
+      service = await orderModel.findById(orderId);
+      if (!service || (Number(service.serviceCurrentCycleNumber || 1) === beforeCycle && service.servicePlanStatus === 'active')) break;
+      continue;
+    }
+    if (isFixedTenureService(service) && isFinalCycle(service, service.serviceCurrentCycleNumber)) {
+      service.servicePlanStatus = 'expired';
+      service.serviceNextBillingDate = null;
+      await service.save();
+      expiredNow = true;
+      break;
+    }
+    if (!isFixedTenureService(service) && !service.serviceAutoRenew) {
+      service.servicePlanStatus = 'inactive';
+      await service.save();
+      expiredNow = true;
+      break;
+    }
+    const amount = resolveServiceRenewalPrice(service);
+    if (!(amount > 0)) break;
+    const cycleNumber = getNextCycleNumber(service);
+    const cycle = getCycleDates(service, cycleNumber, now);
+    const cycleDate = cycle.start || now;
+    const dueDate = resolvePaymentDueDate({ order: service, invoiceDate: cycleDate, cycleNumber });
+    const existing = await invoiceModel.findOne({ orderId: service._id, serviceCycleNumber: cycleNumber }).select('_id').lean();
+    if (!existing) {
+      await createProjectInvoice({
+        customerId: service.userId,
+        orderId: service._id,
+        amount,
+        lineItems: [{ name: `Cycle ${cycleNumber}: ${service.orderItems?.[0]?.name || 'Service'}`, price: amount }],
+        invoiceDate: cycleDate,
+        dueDate,
+        invoiceType: 'plan_renewal',
+        serviceCycleNumber: cycleNumber,
+        isBackdated: new Date(cycleDate).getTime() < nowMs - 2 * 60 * 1000,
+      });
+    }
+    service.serviceCurrentCycleNumber = cycleNumber;
+    service.serviceCurrentCycleStart = cycle.start;
+    service.serviceCurrentCycleEnd = cycle.end;
+    service.serviceAccessUsedInCycle = 0;
+    service.serviceNextBillingDate = cycle.end;
+    await service.save();
+  }
+
+  if (service.servicePlanStatus === 'active') {
+    const openInvoices = await invoiceModel.find({
+      orderId: service._id,
+      invoiceType: { $in: ['project', 'plan_renewal'] },
+      status: { $in: ['unpaid', 'partially_paid', 'overdue'] },
+    }).lean();
+    const pastGrace = openInvoices.some((inv) => {
+      if (Number(inv.amount || 0) <= Number(inv.amountPaid || 0)) return false;
+      const cutoff = resolveGraceCutoff({ order: service, invoice: inv });
+      return !cutoff || cutoff.getTime() <= nowMs;
+    });
+    if (pastGrace && !(await hasForceTrailForOrder(service))) {
+      service.servicePlanStatus = 'paused';
+      await service.save();
+    }
+  }
+
+  await syncServiceBillingStatement(service);
+  if (expiredNow && !skipNotifications) await planExpired(service).catch(() => {});
+  return service;
+};
+
 const processServicePlanRenewals = async (now = new Date()) => {
   await pauseOverdueServicePlans(now);
   await expireUnpaidOneTimeProjects(now);
@@ -119,73 +214,11 @@ const processServicePlanRenewals = async (now = new Date()) => {
     isServicePlan: true,
     servicePlanStatus: 'active',
     $or: [{ serviceNextBillingDate: { $lte: now } }, { servicePlanEndDate: { $lte: now } }],
-  });
+  }).select('_id').lean();
   for (const service of dueServices) {
-    // End-date expiry takes precedence over cycle billing so expired plans never linger as active.
-    if (service.servicePlanEndDate && new Date(service.servicePlanEndDate).getTime() <= new Date(now).getTime()) {
-      service.servicePlanStatus = 'expired';
-      service.serviceNextBillingDate = null;
-      await service.save();
-      await syncServiceBillingStatement(service);
-      await planExpired(service).catch(() => {});
-      continue;
-    }
-    // The client stopped it (serviceLifecycle.js stopServiceRenewal, like a subscription): the paid cycle runs to
-    // its end, then the plan ends with no further bill, whatever length was bought (src/docs/monthlypackage.md).
-    if (service.serviceAutoRenewalStoppedAt) {
-      service.servicePlanStatus = 'expired';
-      service.serviceNextBillingDate = null;
-      await service.save();
-      await syncServiceBillingStatement(service);
-      await planExpired(service).catch(() => {});
-      continue;
-    }
-    if (service.paymentPolicy) {
-      await require('../helpers/offerServiceRenewal').advanceOfferServiceCycle(service._id, now);
-      continue;
-    }
-    // New fixed-tenure services must complete every contracted cycle. Old records
-    // without serviceTotalCycles retain their pre-existing auto-renew behaviour.
-    if (isFixedTenureService(service) && isFinalCycle(service, service.serviceCurrentCycleNumber)) {
-      service.servicePlanStatus = 'expired';
-      service.serviceNextBillingDate = null;
-      await service.save();
-      await syncServiceBillingStatement(service);
-      await planExpired(service).catch(() => {});
-      continue;
-    }
-    if (!isFixedTenureService(service) && !service.serviceAutoRenew) {
-      service.servicePlanStatus = 'inactive';
-      await service.save();
-      await planExpired(service).catch(() => {});
-      continue;
-    }
-    const existing = await invoiceModel.findOne({ orderId: service._id, invoiceType: 'plan_renewal', status: { $in: ['unpaid', 'partially_paid', 'overdue'] } });
-    if (existing) {
-      service.servicePlanStatus = 'paused';
-      await service.save();
-      continue;
-    }
-    const amount = resolveServiceRenewalPrice(service);
-    if (!(amount > 0)) continue;
-    const cycleNumber = getNextCycleNumber(service);
-    const cycle = getCycleDates(service, cycleNumber, now);
-    const dueDate = resolvePaymentDueDate({ order: service, invoiceDate: now, cycleNumber });
-    const graceCutoff = resolveGraceCutoff({ order: service, dueDate });
-    await createProjectInvoice({ customerId: service.userId, orderId: service._id, amount, lineItems: [{ name: `Cycle ${cycleNumber}: ${service.orderItems?.[0]?.name || 'Service'}`, price: amount }], invoiceDate: now, dueDate, invoiceType: 'plan_renewal', serviceCycleNumber: cycleNumber });
-    if (graceCutoff && graceCutoff.getTime() > now.getTime()) {
-      service.serviceCurrentCycleNumber = cycleNumber;
-      service.serviceCurrentCycleStart = cycle.start;
-      service.serviceCurrentCycleEnd = cycle.end;
-      service.serviceAccessUsedInCycle = 0;
-      service.serviceNextBillingDate = cycle.end;
-      service.servicePlanStatus = 'active';
-    } else {
-      service.servicePlanStatus = 'paused';
-    }
-    await service.save();
+    await syncDueServiceCycles(service._id, now);
   }
 };
 
 const scheduleServicePlanRenewals = () => cron.schedule('5 1 * * *', () => processServicePlanRenewals().catch((error) => console.error('Service renewal cron failed:', error.message)), { timezone: 'Asia/Kolkata' });
-module.exports = { processServicePlanRenewals, pauseOverdueServicePlans, expireUnpaidOneTimeProjects, scheduleServicePlanRenewals };
+module.exports = { processServicePlanRenewals, syncDueServiceCycles, pauseOverdueServicePlans, expireUnpaidOneTimeProjects, scheduleServicePlanRenewals };

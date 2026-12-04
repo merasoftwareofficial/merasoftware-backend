@@ -1,5 +1,6 @@
 const orderModel = require("../models/orderProductModel");
-const { getCycleDates, isFinalCycle } = require("./serviceBillingSchedule");
+const invoiceModel = require("../models/invoiceModel");
+const { addMonths, getCycleDates, isFinalCycle } = require("./serviceBillingSchedule");
 const { syncServiceBillingStatement } = require("./serviceBillingStatement");
 const { markOrderApproved } = require("./orderLifecycle");
 
@@ -9,10 +10,20 @@ const settleServiceCycle = async ({ orderId, invoice, now = new Date(), skipNoti
   if (invoice.status !== "paid") return service;
 
   const cycleNumber = Number(invoice.serviceCycleNumber || service.serviceCurrentCycleNumber || 1);
-  const preservesActiveCycle = (Boolean(service.paymentPolicy) || Number(service.servicePlanSnapshot?.paymentDueDays || 0) > 0)
-    && cycleNumber <= Number(service.serviceCurrentCycleNumber || 1);
+  const currentCycleNumber = Number(service.serviceCurrentCycleNumber || 1);
+  const isOlderCycle = cycleNumber < currentCycleNumber;
+  const preservesActiveCycle =
+    isOlderCycle ||
+    ((Boolean(service.paymentPolicy) || Number(service.servicePlanSnapshot?.paymentDueDays || 0) > 0) &&
+      cycleNumber <= currentCycleNumber);
   const awaitingActivation = service.servicePlanStatus === "pending_activation";
-  const cycle = preservesActiveCycle ? { start: service.serviceCurrentCycleStart, end: service.serviceCurrentCycleEnd } : getCycleDates(service, cycleNumber, now);
+  const cycleMonths = Number(service.serviceBillingCycleMonths || 0);
+  const olderCycleStart = invoice.invoiceDate || service.serviceCurrentCycleStart || now;
+  const cycle = isOlderCycle
+    ? { start: olderCycleStart, end: cycleMonths > 0 ? addMonths(olderCycleStart, cycleMonths) : service.serviceCurrentCycleEnd }
+    : preservesActiveCycle
+      ? { start: service.serviceCurrentCycleStart, end: service.serviceCurrentCycleEnd }
+      : getCycleDates(service, cycleNumber, now);
   const history = Array.isArray(service.serviceCycleHistory) ? service.serviceCycleHistory : [];
   const historyIndex = history.findIndex((entry) => Number(entry.cycleNumber) === cycleNumber);
   const entry = {
@@ -28,18 +39,24 @@ const settleServiceCycle = async ({ orderId, invoice, now = new Date(), skipNoti
   else history.push(entry);
 
   service.serviceCycleHistory = history;
-  service.serviceCompletedCycles = service.paymentPolicy ? history.length : Math.max(Number(service.serviceCompletedCycles || 0), cycleNumber);
+  service.serviceCompletedCycles = history.length;
   if (!preservesActiveCycle) {
     service.serviceCurrentCycleNumber = cycleNumber;
     service.serviceCurrentCycleStart = cycle.start;
     service.serviceCurrentCycleEnd = cycle.end;
     service.serviceAccessUsedInCycle = 0;
   }
+  const hasOtherUnpaid = await invoiceModel.exists({
+    orderId: service._id,
+    _id: { $ne: invoice._id },
+    invoiceType: { $in: ["project", "plan_renewal"] },
+    status: { $in: ["unpaid", "partially_paid", "overdue"] },
+  });
   // A paid final cycle remains active until its contracted end date. The scheduler
   // marks it expired when that date arrives; no extra invoice is created.
   if (service.orderVisibility !== 'cancelled' && !['expired', 'inactive', 'cancelled'].includes(service.servicePlanStatus)
-      && !(preservesActiveCycle && service.servicePlanStatus === 'paused' && cycleNumber < Number(service.serviceCurrentCycleNumber))) {
-    service.servicePlanStatus = awaitingActivation ? "pending_activation" : "active";
+      && !(preservesActiveCycle && service.servicePlanStatus === 'paused' && cycleNumber < Number(service.serviceCurrentCycleNumber) && hasOtherUnpaid)) {
+    service.servicePlanStatus = hasOtherUnpaid ? 'paused' : (awaitingActivation ? "pending_activation" : "active");
     if (!preservesActiveCycle) service.serviceNextBillingDate = awaitingActivation ? null : cycle.end;
   }
 

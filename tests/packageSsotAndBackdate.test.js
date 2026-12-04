@@ -228,3 +228,62 @@ test('4. Trail conditionPolicy: package_default lets package auto_cancel run; fo
   const cancelledOnDefault = await expireUnpaidOneTimeProjects(now);
   assert.equal(cancelledOnDefault, 1);
 });
+
+test('5. Backdated monthly plan generates past due cycles on historical dates and markInvoiceAsPaid settles plan_renewal in its backdated month', async () => {
+  const { buildPackagePlanOrderData, persistPackagePlanOrder, startPaidPackagePlan } = require('../helpers/packagePlanOrder');
+  const { quoteChoice } = require('../helpers/salesPackages');
+  const { preparePaymentEvidence } = require('../helpers/paymentEvidence');
+  const { syncDueServiceCycles } = require('../cron/servicePlanRenewalCron');
+  const { markInvoiceAsPaid } = require('../controller/invoice/monthlyInvoiceController');
+
+  const pkg = {
+    id: 'pkg-backdate-monthly', name: 'Google & Social Media Combo', category: 'web', billing: 'monthly',
+    monthly: { pricingMode: 'fixed', billingOptions: [{ billingCycle: 'monthly', pricePerCycle: 5000 }] }, features: [], terms: [],
+  };
+  const choiceResult = quoteChoice(pkg, { quote: { finalPrice: 5000, regularPrice: 5000, offer: null }, quoteKey: 'k' }, { billingCycle: 'monthly', tenureMonths: 6 });
+  const commercial = {
+    finalPrice: 5000, basePrice: 5000, referenceTotal: 5000,
+    agreement: { version: 2, package: { id: pkg.id, name: pkg.name }, regularPrice: 5000, offerDiscount: 0, extras: [] },
+    monthly: { billingCycle: 'monthly', tenureMonths: 6, unitPrice: 5000, planQuote: choiceResult.monthly.planQuote },
+  };
+
+  const now = new Date();
+  const start4MonthsAgo = new Date(now);
+  start4MonthsAgo.setMonth(start4MonthsAgo.getMonth() - 3);
+  start4MonthsAgo.setDate(5);
+  start4MonthsAgo.setHours(10, 0, 0, 0);
+  const payCycle1 = new Date(start4MonthsAgo.getTime() + 86400000);
+
+  const orderData = buildPackagePlanOrderData({ userId: customer._id, item: pkg, commercial, startDate: start4MonthsAgo });
+  const ev = await preparePaymentEvidence({ paymentMethod: 'cash', reference: '', details: {}, capturedVia: 'admin' });
+  const { order, invoice } = await persistPackagePlanOrder({
+    orderData, actorId: admin._id, startDate: start4MonthsAgo,
+    payment: { kind: 'admin', recordPayment: { paymentMethod: 'cash' }, preparedEvidence: ev, paidAt: payCycle1 },
+  });
+  await startPaidPackagePlan({ order, invoice, reviewStart: true });
+  await syncDueServiceCycles(order._id, now, { skipNotifications: true });
+
+  const allInvs = await Invoice.find({ orderId: order._id, invoiceType: { $in: ['project', 'plan_renewal'] } }).sort({ serviceCycleNumber: 1 }).lean();
+  assert.ok(allInvs.length >= 3, `expected at least 3 cycles, got ${allInvs.length}`);
+  assert.equal(allInvs[0].status, 'paid');
+  assert.equal((await Order.findById(order._id).lean()).servicePlanStatus, 'paused');
+
+  // Settle each unpaid plan_renewal via markInvoiceAsPaid with its historical backdated paymentDate
+  const unpaid = allInvs.filter(i => i.status !== 'paid');
+  for (let idx = 0; idx < unpaid.length; idx++) {
+    const inv = unpaid[idx];
+    const payDate = new Date(new Date(inv.invoiceDate).getTime() + 86400000);
+    const req = { userId: admin._id, userRole: 'admin', params: { invoiceId: String(inv._id) }, body: { paymentMethod: 'cash', paymentDate: payDate.toISOString() } };
+    const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+    await markInvoiceAsPaid(req, res);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    const settledInv = await Invoice.findById(inv._id).lean();
+    assert.equal(settledInv.status, 'paid');
+    assert.equal(settledInv.paidDate.getTime(), payDate.getTime());
+    const txn = await Transaction.findOne({ invoiceId: inv._id }).lean();
+    assert.equal(txn.date.getTime(), payDate.getTime());
+    const expectedStatus = idx < unpaid.length - 1 ? 'paused' : 'active';
+    assert.equal((await Order.findById(order._id).lean()).servicePlanStatus, expectedStatus);
+  }
+  assert.equal((await Order.findById(order._id).lean()).serviceCompletedCycles, allInvs.length);
+});

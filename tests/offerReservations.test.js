@@ -155,22 +155,12 @@ test('reservation save failure rolls back the new lead', async () => {
 });
 // The email mechanics below run with the action's "Send via" set to Email; the WhatsApp-only default is tested separately.
 const sendByEmail = event => EmailPolicy.create({ event, channel: 'email' });
-test('confirmation uses existing mail controls and durable dedupe', async () => {
+test('confirmation is retired: drainReservationConfirmations marks not-sent without sending offer.reserved', async () => {
   await sendByEmail('offer.reserved');
   await reserve(); await drainReservationConfirmations();
-  assert.equal(deliveries, 1);
-  assert.equal((await Reservation.findOne()).confirmationStatus, 'sent');
-  await Reservation.updateOne({}, { $set: { confirmationStatus: 'pending', confirmationNextAttemptAt: new Date(0) } });
-  await drainReservationConfirmations(); assert.equal(deliveries, 1);
-  assert.equal(await EmailDraft.countDocuments({ event: 'offer.reserved' }), 1);
-});
-test('confirmation off pauses delivery and retries after enabling', async () => {
-  await EmailPolicy.create({ event: 'offer.reserved', mode: 'off', channel: 'email' });
-  await reserve(); await drainReservationConfirmations();
-  assert.equal(deliveries, 0); assert.equal((await Reservation.findOne()).confirmationStatus, 'paused');
-  await EmailPolicy.updateOne({}, { $set: { mode: 'auto' } });
-  await Reservation.updateOne({}, { $set: { confirmationNextAttemptAt: new Date(0) } });
-  await drainReservationConfirmations(); assert.equal(deliveries, 1);
+  assert.equal(deliveries, 0);
+  assert.equal((await Reservation.findOne()).confirmationStatus, 'not-sent');
+  assert.equal(await EmailDraft.countDocuments({ event: 'offer.reserved' }), 0);
 });
 test('conversion rejects an edited lead email that would detach reservation identity', async () => {
   const admin = await User.create({ name: 'Admin', email: 'admin@example.test', roles: ['admin'] });
@@ -265,23 +255,12 @@ test('reservation and confirmation activation switches default closed independen
   await drainReservationConfirmations(); assert.equal(deliveries, 0);
   assert.equal((await Reservation.findOne()).confirmationStatus, 'pending');
 });
-test('failed confirmation retries the same draft and provider idempotency key', async () => {
+test('retired confirmation never creates a draft even when resend is failing', async () => {
   await sendByEmail('offer.reserved');
   await reserve();
-  const normal = global.fetch; const keys = [];
-  global.fetch = async (url, options) => {
-    if (String(url).includes('api.resend.com')) {
-      keys.push(options.headers['Idempotency-Key']);
-      if (keys.length === 1) return { ok: false, json: async () => ({}) };
-    }
-    return normal(url, options);
-  };
-  try {
-    await drainReservationConfirmations(); assert.equal((await Reservation.findOne()).confirmationStatus, 'failed');
-    await Reservation.updateOne({}, { $set: { confirmationNextAttemptAt: new Date(0) } });
-    await drainReservationConfirmations(); assert.equal((await Reservation.findOne()).confirmationStatus, 'sent');
-    assert.equal(keys.length, 2); assert.equal(keys[0], keys[1]); assert.equal(await EmailDraft.countDocuments(), 1);
-  } finally { global.fetch = normal; }
+  await drainReservationConfirmations();
+  assert.equal((await Reservation.findOne()).confirmationStatus, 'not-sent');
+  assert.equal(await EmailDraft.countDocuments({ event: 'offer.reserved' }), 0);
 });
 test('failed linked-lead conversion rolls back the member upgrade', async () => {
   const admin = await User.create({ name: 'Admin', email: 'admin@example.test', roles: ['admin'] });

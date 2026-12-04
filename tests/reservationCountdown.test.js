@@ -96,50 +96,18 @@ test('a project created by the team on an offer gets the offer hours too', async
   assert.equal(row.expiresAt - row.reservedAt, 48 * HOUR);
 });
 
-// --- Start message --------------------------------------------------------------------------------
-test('start message goes by WhatsApp only, with the hours, the deadline and the next step', async () => {
+// --- Start message (offer.reserved retired) -----------------------------------------------------
+test('offer.reserved confirmation is retired and never queues WhatsApp or email', async () => {
   await reserve(); await drainReservationConfirmations();
-  assert.equal(emails, 0, 'no email by default');
-  const [row] = await queued('offer.reserved');
-  assert.equal(row.to, '919876500001');
-  assert.match(row.text, /Your reservation for .* has started/); assert.match(row.text, /Duration: 48 hours/);
-  assert.match(row.text, /Start your project before it ends to keep the offer price/);
-  assert.equal((await Reservation.findOne()).confirmationStatus, 'sent');
-  await Reservation.updateOne({}, { $set: { confirmationStatus: 'pending', confirmationNextAttemptAt: new Date(0) } });
-  await drainReservationConfirmations();
-  assert.equal((await queued('offer.reserved')).length, 1, 'a retry never sends twice');
-});
-test('a project created by the team says the project has started instead', async () => {
-  await adminProject(); await drainReservationConfirmations();
-  const [row] = await queued('offer.reserved');
-  assert.match(row.text, /Your project has started/);
-  assert.doesNotMatch(row.text, /Get your project started/);
-});
-test('no phone: Not sent with the reason, never an email, never retried', async () => {
-  // No phone anywhere: the account's and its lead's are removed (savedPhoneFor falls back to the lead).
-  await reserve(); await User.updateOne({ _id: member._id }, { $unset: { phone: 1 } });
-  await Lead.collection.updateMany({}, { $unset: { phone: 1 } });
-  await drainReservationConfirmations();
   assert.equal(emails, 0);
+  assert.equal((await queued('offer.reserved')).length, 0);
   assert.equal((await Reservation.findOne()).confirmationStatus, 'not-sent');
-  const draft = await EmailDraft.findOne({ event: 'offer.reserved' }).lean();
-  assert.equal(draft.status, 'skipped'); assert.match(draft.failure, /^Not sent: A valid saved phone number is missing/);
-  assert.equal((await EmailHistory.findOne({ draftId: draft._id }).lean()).failure, draft.failure);
-  await drainReservationConfirmations();
-  assert.equal(await EmailDraft.countDocuments(), 1); assert.equal(emails, 0);
 });
-test('Both on automatic mail sends the part that can go (email without a phone), never Not sent', async () => {
-  await EmailPolicy.create({ event: 'offer.reserved', channel: 'both' });
-  await reserve(); await User.updateOne({ _id: member._id }, { $unset: { phone: 1 } });
-  await Lead.collection.updateMany({}, { $unset: { phone: 1 } });
-  await drainReservationConfirmations();
-  assert.equal(emails, 1); assert.equal((await queued('offer.reserved')).length, 0);
-  assert.equal((await Reservation.findOne()).confirmationStatus, 'sent');
-});
-test('Email or Both chosen on the action sends that way', async () => {
-  await EmailPolicy.create({ event: 'offer.reserved', channel: 'both' });
-  await reserve(); await drainReservationConfirmations();
-  assert.equal(emails, 1); assert.equal((await queued('offer.reserved')).length, 1);
+test('admin project reservation confirmation is also retired', async () => {
+  await adminProject(); await drainReservationConfirmations();
+  assert.equal(emails, 0);
+  assert.equal((await queued('offer.reserved')).length, 0);
+  assert.equal((await Reservation.findOne()).confirmationStatus, 'not-sent');
 });
 
 // --- Closing message ------------------------------------------------------------------------------
@@ -230,7 +198,7 @@ test('every action has one route: customer WhatsApp, team Both, subscription Ema
     const expected = row.key.startsWith('website.subscription.') ? 'email' : row.audience === 'team' || customerBoth.includes(row.key) ? 'both' : 'whatsapp';
     assert.equal(channelFor(row.key, null), expected, row.key);
   }
-  assert.equal(channelFor('offer.reserved', { channel: 'both' }), 'both');
+  assert.equal(channelFor('offer.reservation.extended', { channel: 'both' }), 'both');
   assert.equal(channelFor('website.subscription.confirm', { channel: 'whatsapp' }), 'email');
   assert.equal(byKey.get('offer.reservation.expired').trigger, 'system');
 });
@@ -251,6 +219,6 @@ test('an unedited Standard copy moves to the new wording; an edited one is kept'
   const old = definitions['invoice.reminder'].replaces[0];
   await EmailTemplate.create({ event: 'invoice.reminder', system: true, name: 'Standard', subject: definitions['invoice.reminder'].subject, text: old });
   assert.equal((await systemTemplate('invoice.reminder')).text, definitions['invoice.reminder'].text);
-  await EmailTemplate.create({ event: 'offer.reserved', system: true, name: 'Standard', subject: 'Reserved', text: 'Owner wording {{name}}' });
-  assert.equal((await systemTemplate('offer.reserved')).text, 'Owner wording {{name}}');
+  await EmailTemplate.create({ event: 'offer.reservation.extended', system: true, name: 'Standard', subject: 'Extended', text: 'Owner wording {{name}}' });
+  assert.equal((await systemTemplate('offer.reservation.extended')).text, 'Owner wording {{name}}');
 });

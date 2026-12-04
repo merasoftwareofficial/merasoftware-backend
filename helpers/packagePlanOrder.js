@@ -67,7 +67,7 @@ async function persistPackagePlanOrder({ orderData, actorId, clientPurchase = fa
     }
     if (beforeCreate) await beforeCreate({ client, session });
     const order = new Order({ ...orderData, _id: orderId, projectCreationComplete: true, ...(startDate ? { createdAt: startDate } : {}) });
-    await require('./offerReservations').attachProjectReservation({ order, offer: sourceOffer, reservationId: sourceReservationId, session });
+    await require('./offerReservations').attachProjectReservation({ order, offer: sourceOffer, reservationId: sourceReservationId, startDate, session });
     await require('./packageStart').closeOnProject({ order, session });
     await order.save({ session });
 

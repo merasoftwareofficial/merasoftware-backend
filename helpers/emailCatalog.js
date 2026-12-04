@@ -43,7 +43,6 @@ const events = [
   ['invoice.project', 'Invoices', 'Project payment summary'],
   ['invoice.reminder', 'Invoices', 'Payment reminder'],
   ['offer.payment.reminder', 'Invoices', 'Offer payment reminder (scheduled)'],
-  ['offer.reserved', 'Offers', 'Offer reservation confirmation', 'Offer reservation'],
   ['offer.reservation.extended', 'Offers', 'Offer reservation extended', 'Offer reservation'],
   ['offer.reservation.expired', 'Offers', 'Offer reservation expired', 'Offer reservation'],
   ['offer.reservation.dayPassed', 'Offers', 'Offer reservation reminder (24 hours over)', 'Offer reservation'],
@@ -80,7 +79,7 @@ const CUSTOMER_TRIGGERED = new Set(['sendUpdateRequestNotification', 'sendUserCo
 // Sent by the server itself (scheduler or a committed reservation operation), never a draft.
 // Plan steps are system mail too: they go out the moment the step happens (the client is told at
 // every step), whichever request or job caused it (helpers/servicePlanNotifications.js).
-const SYSTEM_TRIGGERED = new Set(['lead.finalMessageExpired', 'sendUploadDeliveryStuck', 'offer.payment.reminder','offer.reserved', 'offer.reservation.extended',
+const SYSTEM_TRIGGERED = new Set(['lead.finalMessageExpired', 'sendUploadDeliveryStuck', 'offer.payment.reminder', 'offer.reservation.extended',
   'offer.reservation.expired', 'offer.reservation.dayPassed', 'offer.reservation.reminder', 'offer.reservation.sixHours', 'offer.reservation.lastHour',
   'offer.start.request.admin', 'offer.start.request.received',
   // Package Start requests (helpers/packageStart.js) are sent by its job, like the offer Start messages; the

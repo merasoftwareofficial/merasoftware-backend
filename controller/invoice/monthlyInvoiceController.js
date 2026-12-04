@@ -3,13 +3,17 @@ const {
 } = require("../../helpers/invoiceLifecycle");
 const transactionModel = require("../../models/transactionModel");
 const monthlyInvoiceModel = require("../../models/monthlyInvoiceModel");
+const invoiceModel = require("../../models/invoiceModel");
+const orderModel = require("../../models/orderProductModel");
 const {
   generateMonthlyInvoicePdf,
   sendMonthlyInvoiceEmail,
   prepareTemplatedMail,
 } = require("../../helpers/emailService");
 const mongoose = require("mongoose");
-const { ADMIN_PAYMENT_METHODS } = require("../../helpers/paymentEvidence");
+const { ADMIN_PAYMENT_METHODS, preparePaymentEvidence } = require("../../helpers/paymentEvidence");
+const { markProjectInvoicePaid } = require("../../helpers/paymentRecording");
+const { settleServiceCycle } = require("../../helpers/serviceCycleSettlement");
 
 
 
@@ -37,6 +41,63 @@ const markInvoiceAsPaid = async (req, res) => {
     if (!ADMIN_PAYMENT_METHODS.includes(paymentMethod)) {
       return res.status(400).json({ message: "Valid payment method is required", success: false, error: true });
     }
+
+    const planInvoice = mongoose.Types.ObjectId.isValid(invoiceId)
+      ? await invoiceModel.findById(invoiceId)
+      : null;
+    if (planInvoice) {
+      if (planInvoice.status === "cancelled") {
+        return res.status(400).json({ message: "Cancelled invoice cannot be marked as paid", success: false, error: true });
+      }
+      if (planInvoice.status === "paid") {
+        return res.status(400).json({ message: "Invoice is already paid", success: false, error: true });
+      }
+      const order = await orderModel.findById(planInvoice.orderId);
+      const paidAt = parseAdminPaymentDate(paymentDate, { minDate: order?.createdAt || planInvoice.invoiceDate });
+      const preparedEvidence = await preparePaymentEvidence({
+        paymentMethod,
+        reference: transactionReference,
+        details: paymentDetails || {},
+        capturedVia: "admin",
+      });
+      const dueNow = Math.max(0, Number(planInvoice.amount || 0) - Number(planInvoice.amountPaid || 0));
+      let settledInvoice = null;
+      let settledTransaction = null;
+      await mongoose.connection.transaction(async (session) => {
+        const freshInvoice = await invoiceModel.findById(planInvoice._id).session(session);
+        const resPay = await markProjectInvoicePaid({
+          invoice: freshInvoice,
+          customerId: freshInvoice.userId,
+          paymentMethod,
+          transactionReference,
+          paymentDetails: paymentDetails || {},
+          notes: typeof internalNote === "string" ? internalNote.trim() : internalNote,
+          actorId: req.userId,
+          amount: dueNow,
+          preparedEvidence,
+          session,
+          paidAt,
+        });
+        settledInvoice = resPay.invoice;
+        settledTransaction = resPay.transaction;
+      });
+      const settledOrder = order?.isServicePlan
+        ? await settleServiceCycle({ orderId: order._id, invoice: settledInvoice })
+        : order;
+      const planResumed = Boolean(settledOrder?.servicePlanStatus === "active");
+      return res.status(200).json({
+        message: planResumed ? "Invoice marked as paid and plan resumed" : "Invoice marked as paid",
+        success: true,
+        error: false,
+        data: {
+          invoice: settledInvoice,
+          transaction: settledTransaction,
+          order: settledOrder,
+          planResumed,
+        },
+      });
+    }
+
     const paidAt = parseAdminPaymentDate(paymentDate);
 
     const result = await markInvoicePaidAndResumePlan({

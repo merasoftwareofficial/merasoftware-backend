@@ -512,8 +512,8 @@ async function sendScheduledOfferReminder(invoice, customer, offset, orderDoc = 
   if (!fresh || !['unpaid', 'partially_paid', 'overdue'].includes(fresh.status) || !order || order.orderVisibility === 'cancelled') return;
   return decide(String(draft._id), null, { choice: 'send', subject: draft.subject, text: draft.text }, { application: 'portal', portalAdmin: true });
 }
-async function sendReservationConfirmation(reservation, user) {
-  return sendReservationMail('offer.reserved', reservation, user, `offer-reserved:${reservation._id}`);
+async function sendReservationConfirmation() {
+  return 'skipped';
 }
 // One durable path for reservation mail (confirmation, extension); dedupeKey makes a retry safe.
 async function sendReservationMail(event, reservation, user, dedupeKey) {

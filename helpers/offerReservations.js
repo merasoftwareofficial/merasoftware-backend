@@ -147,8 +147,9 @@ async function reserveOffer({ userId, offerSlug, quoteKey, countryCode, phone })
 }
 // Called inside the existing project-creation transaction, never as a second commit.
 // reservationId: the customer's saved reservation the admin explicitly selected, if any.
-async function attachProjectReservation({ order, offer, reservationId = null, session }) {
+async function attachProjectReservation({ order, offer, reservationId = null, startDate = null, session }) {
   if (!offer || process.env.OFFER_RESERVATIONS_ENABLED !== 'true') return null;
+  if (startDate && !reservationId) return null;
   await User.updateOne({ _id: order.userId }, { $inc: { __v: 1 } }, { session });
   const now = new Date();
   let row = reservationId
@@ -198,6 +199,7 @@ async function confirmReservationPayment({ order, invoice, session }) {
   // A late payment settles the (already repriced, or about to be repriced) bill without a lock.
   if (submittedAt > deadlineOf(row) || row.resolution) return;
   row.confirmedAt = submittedAt;
+  if (row.confirmationStatus === 'pending') row.confirmationStatus = 'not-sent';
   await row.save({ session });
 }
 // Clears the pause; the request stays in startRequests with how it ended.
