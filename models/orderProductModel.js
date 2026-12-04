@@ -369,6 +369,14 @@ const orderSchema = new mongoose.Schema({
         min: 0,
         max: 100
     },
+    projectDeactivated: {
+        type: Boolean,
+        default: false
+    },
+    projectDeactivatedAt: {
+        type: Date,
+        default: null
+    },
     // New fields for project management. No schema default — the pre('save') hook
     // below only derives this from the product category when a caller genuinely
     // didn't set it (createOrder.js/adminCreateProjectOrder.js always set it directly).

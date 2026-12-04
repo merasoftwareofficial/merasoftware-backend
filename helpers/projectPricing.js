@@ -1,7 +1,7 @@
 const { fetchWebsiteCatalogue } = require('./websiteOffers');
 const { readPackages, quotePackage, quoteChoice, offerEligible, calculateBenefit, reservationMatchesPackage, money, fail } = require('./salesPackages');
 const { addMonths } = require('./projectInstallments');
-const { freezePaymentPolicy } = require('./offerPaymentPolicy');
+const { freezePackagePaymentPolicy } = require('./offerPaymentPolicy');
 
 // A package quoted for a project: with a reservation, at the offer it froze (as it was when reserved), even
 // after the offer ended or the package let it go; with an ended offer the admin applies (endedOfferFor below),
@@ -102,7 +102,7 @@ async function resolveProjectPricing({ body, category, basePrice, features, refe
     // refuses an ended offer): the agreement keeps the offer and how it was applied, no reservation row is made.
     sourceOffer: endedOffer ? null : quote.offer || null,
     sourceReservationId: reserved?._id || null,
-    paymentPolicy: freezePaymentPolicy(quote.offer, now),
+    paymentPolicy: freezePackagePaymentPolicy(packageItem?.paymentRule, quote.offer, now),
     finalPrice: calculatedTotal,
     referenceTotal: money(quote.regularPrice + extrasTotal),
     basePrice: quote.regularPrice,
@@ -110,8 +110,12 @@ async function resolveProjectPricing({ body, category, basePrice, features, refe
     agreement: {
       version: 2, agreedAt: now, currency: 'INR',
       package: packageItem ? { id: packageItem.id, name: packageItem.name, category: packageItem.category, description: packageItem.description, linkedPlanIds: packageItem.linkedPlanIds, quoteKey: packageQuoteKey,
-        ...(Number(packageItem.paymentDueDays) > 0 ? { paymentDueDays: Number(packageItem.paymentDueDays) } : {}),
-        ...(packageItem.graceEndAction === 'auto_cancel' ? { graceEndAction: 'auto_cancel' } : {}),
+        ...(packageItem.billing === 'monthly' && Number(packageItem.paymentDueDays) > 0 ? { paymentDueDays: Number(packageItem.paymentDueDays) } : {}),
+        ...(packageItem.paymentRule ? { paymentRule: JSON.parse(JSON.stringify(packageItem.paymentRule)) } : {}),
+        ...(packageItem.billing !== 'monthly' && Number(packageItem.inactivityDeactivateDays) > 0 ? {
+          inactivityDeactivateDays: Number(packageItem.inactivityDeactivateDays),
+          inactivityCondition: packageItem.inactivityCondition || 'incomplete',
+        } : {}),
         // A package priced from its category and add-ons: the parts it was sold with, frozen here so the invoice can
         // list them whatever the package or the catalogue becomes later (helpers/generateInvoiceDocumentPdf.js).
         ...(packageItem.pricing ? { pricing: JSON.parse(JSON.stringify(packageItem.pricing)) } : {}),
@@ -120,7 +124,13 @@ async function resolveProjectPricing({ body, category, basePrice, features, refe
           ...(packageItem.paymentOptions ? { paymentOptions: [...packageItem.paymentOptions] } : {}),
           // The monthly term the client bought: cycle, length, prices, start and end. A monthly package is
           // sold as a plan order (packagePlanOrder.js), which keeps this agreement in order.salesPackage.
-          ...(term ? { monthly: term } : {}) } : {}) } : null,
+          ...(term ? { monthly: {
+            ...term,
+            ...(packageItem.monthly?.graceUploadRule ? { graceUploadRule: packageItem.monthly.graceUploadRule } : {}),
+            ...(packageItem.monthly?.graceUploadLimit !== undefined ? { graceUploadLimit: packageItem.monthly.graceUploadLimit } : {}),
+            ...(packageItem.monthly?.preDueReminderDays !== undefined ? { preDueReminderDays: packageItem.monthly.preDueReminderDays } : {}),
+            ...(packageItem.monthly?.graceReminderDays !== undefined ? { graceReminderDays: packageItem.monthly.graceReminderDays } : {}),
+          } } : {}) } : {}) } : null,
       regularPrice: quote.regularPrice, offerDiscount: quote.discountAmount, packagePrice: quote.finalPrice,
       offerScopeExtra: packageItem?.offerExtraPrice || 0,
       extrasTotal, priceAdjustment, adjustmentLabel, finalPrice: calculatedTotal,

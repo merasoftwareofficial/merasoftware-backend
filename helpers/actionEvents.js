@@ -201,6 +201,18 @@ const ACTIONS = {
     conditions: ALWAYS_ONLY,
     systemActions: CRM_FLOW_ACTIONS,
   },
+  'project.deactivated': {
+    label: 'Project deactivated (inactivity)',
+    folder: 'Projects & Previews',
+    when: 'When a paid one-time project is soft-locked after inactivity days without completing.',
+    entityType: 'order',
+    trigger: true,
+    canStop: true,
+    supportsScope: true,
+    baseDates: ['trigger_date'],
+    conditions: PROJECT_CONDITIONS,
+    systemActions: CRM_FLOW_ACTIONS,
+  },
   'project.upgraded': {
     label: 'Project complimentary upgrade',
     folder: 'Projects & Previews',
@@ -1041,6 +1053,18 @@ const projectCancelled = order => {
   });
 };
 
+const projectDeactivated = order => {
+  if (!order?._id) return Promise.resolve(false);
+  return emitAction('project.deactivated', {
+    key: `project.deactivated:${id(order._id)}`,
+    entityId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    orderId: order._id,
+    matchKeys: [`order:${id(order._id)}`],
+    occurredAt: order.projectDeactivatedAt || new Date(),
+  });
+};
+
 const projectUpgraded = (order, stage = 'offer') => {
   if (!order?._id) return Promise.resolve(false);
   return emitAction('project.upgraded', {
@@ -1304,6 +1328,7 @@ module.exports = {
   planPaymentRejected,
   planPurchased,
   projectCancelled,
+  projectDeactivated,
   projectUpgraded,
   projectStepUpdated,
   packagePurchased,

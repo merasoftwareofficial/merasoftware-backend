@@ -75,6 +75,43 @@ function monthlyPlanShape(item, unitPrice) {
   return { _id: null, serviceName: item.name, sellingPrice: 0, servicePlan };
 }
 const MAX_UPLOADS_PER_MONTH = 31;
+const GRACE_UPLOAD_RULES = ['same', 'limited', 'blocked'];
+const PAYMENT_RULE_MODES = ['current', 'advance', 'limited_uploads', 'pay_later'];
+const INACTIVITY_CONDITIONS = ['upload_pending', 'incomplete'];
+
+function validatePaymentRule(raw, billing) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) fail('Invalid payment rule');
+  const mode = raw.mode || 'current';
+  if (!PAYMENT_RULE_MODES.includes(mode)) fail('Choose a valid payment rule');
+  if (mode === 'current') return { mode: 'current' };
+  const dueDays = Number(raw.dueDays ?? 7);
+  if (!Number.isInteger(dueDays) || dueDays < 0 || dueDays > 365) fail('Payment due days must be between 0 and 365');
+  if (mode === 'limited_uploads') {
+    const uploadAllowance = Number(raw.uploadAllowance);
+    if (!Number.isInteger(uploadAllowance) || uploadAllowance < 1 || uploadAllowance > 10000) fail('Uploads allowed before payment must be between 1 and 10000');
+    return { mode, uploadAllowance, dueDays };
+  }
+  if (mode === 'pay_later') return { mode, dueDays };
+  const advanceType = raw.advanceType === 'percentage' ? 'percentage' : 'fixed';
+  const advanceValue = Number(raw.advanceValue);
+  if (!Number.isFinite(advanceValue) || advanceValue <= 0 || Math.abs(advanceValue * 100 - Math.round(advanceValue * 100)) > 0.00001
+    || (advanceType === 'percentage' && advanceValue > 100)) {
+    fail(advanceType === 'percentage' ? 'Enter a valid advance percentage from 0.01 to 100' : 'Enter a valid minimum advance above ₹0');
+  }
+  const balanceDueBasis = billing !== 'monthly' && raw.balanceDueBasis === 'progress' ? 'progress' : 'days';
+  let balanceDueProgress;
+  if (balanceDueBasis === 'progress') {
+    balanceDueProgress = Number(raw.balanceDueProgress);
+    if (!Number.isInteger(balanceDueProgress) || balanceDueProgress < 1 || balanceDueProgress > 100) fail('Due at progress % must be a whole number between 1 and 100');
+  }
+  return {
+    mode, advanceType, advanceValue, balanceDueBasis,
+    ...(balanceDueProgress !== undefined ? { balanceDueProgress } : {}),
+    dueDays,
+  };
+}
+
 function validateMonthly(raw, portalUploads, unitPrice) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('Choose the monthly settings');
   // Price per file is not sold as a package (owner decision 11 Nov 2026); plans keep it.
@@ -86,10 +123,22 @@ function validateMonthly(raw, portalUploads, unitPrice) {
   if (uploads !== null && (!portalUploads || uploads < 1 || uploads > MAX_UPLOADS_PER_MONTH)) {
     fail(portalUploads ? `Updates a month are from 1 to ${MAX_UPLOADS_PER_MONTH}, or unlimited` : 'Updates a month belong to a package with portal uploads');
   }
+  const graceUploadRule = raw.graceUploadRule === undefined ? 'same' : raw.graceUploadRule;
+  if (!GRACE_UPLOAD_RULES.includes(graceUploadRule)) fail('Choose a valid grace period upload rule');
+  const graceUploadLimit = graceUploadRule === 'limited' ? whole(raw.graceUploadLimit) : undefined;
+  if (graceUploadRule === 'limited' && (graceUploadLimit < 1 || graceUploadLimit > 100)) fail('Grace period upload limit must be between 1 and 100');
+  const preDueReminderDays = raw.preDueReminderDays === undefined || raw.preDueReminderDays === null ? 5 : whole(raw.preDueReminderDays);
+  if (preDueReminderDays < 0 || preDueReminderDays > 30) fail('Pre-due reminder days must be between 0 and 30');
+  const graceReminderDays = raw.graceReminderDays === undefined || raw.graceReminderDays === null ? 1 : whole(raw.graceReminderDays);
+  if (graceReminderDays < 0 || graceReminderDays > 365) fail('Grace reminder days must be between 0 and 365');
   const monthly = {
     billingOptions: options.map(option => ({ billingCycle: option?.billingCycle, discountPercent: Number(option?.discountPercent || 0) })),
     maxTenureMonths: whole(raw.maxTenureMonths),
     uploadsPerMonth: uploads,
+    graceUploadRule,
+    ...(graceUploadLimit !== undefined ? { graceUploadLimit } : {}),
+    preDueReminderDays,
+    graceReminderDays,
   };
   // The plan's own config rules: unique cycles, discount 0–99, length 1–12.
   require('./servicePlanPricing').assertPricingConfig(monthlyPlanShape({ name: 'package', portalUploads, monthly }, unitPrice));
@@ -144,16 +193,28 @@ function validatePackage(raw) {
   if (discountedPrice > regularPrice) fail('Discounted price cannot be more than the main price');
   const design = validateDesign(raw.design);
   const purchase = validatePurchase(raw);
-  const paymentDueDays = parsePaymentDueDays(raw.paymentDueDays);
-  const graceEndAction = parseGraceEndAction(raw.graceEndAction);
+  const billing = purchase?.billing || raw.billing;
+  const isMonthly = billing === 'monthly';
+  const paymentDueDays = isMonthly ? parsePaymentDueDays(raw.paymentDueDays) : 0;
+  const paymentRule = validatePaymentRule(raw.paymentRule, billing);
+  if (!isMonthly && paymentRule?.mode === 'advance' && paymentRule.advanceType === 'fixed' && discountedPrice > 0 && paymentRule.advanceValue > discountedPrice) {
+    fail('Minimum advance cannot exceed the discounted package price');
+  }
+  const inactivityDeactivateDays = !isMonthly && raw.inactivityDeactivateDays !== undefined && raw.inactivityDeactivateDays !== null && raw.inactivityDeactivateDays !== ''
+    ? parsePaymentDueDays(raw.inactivityDeactivateDays, { label: 'Inactivity deactivation days' })
+    : 0;
+  const inactivityCondition = !isMonthly && inactivityDeactivateDays > 0
+    ? (INACTIVITY_CONDITIONS.includes(raw.inactivityCondition) ? raw.inactivityCondition : 'incomplete')
+    : undefined;
   return {
     id: raw.id, name: cleanText(raw.name, 120, 'package name'), description: cleanText(raw.description, 3000, 'description'),
     category: raw.category, status: raw.status, regularPrice, discountedPrice,
     offerExtraPrice: amount(raw.offerExtraPrice, 'offer extras price'), offerSlug: raw.offerSlug || '',
     inclusions: lines(raw.inclusions, 50, true), terms: lines(raw.terms, 50, false),
     linkedPlanIds: [...new Set(raw.linkedPlanIds)], order: raw.order, pages: [...new Set(pages)],
-    ...(raw.paymentDueDays !== undefined && raw.paymentDueDays !== null && raw.paymentDueDays !== '' ? { paymentDueDays } : {}),
-    ...(graceEndAction === 'auto_cancel' ? { graceEndAction } : {}),
+    ...(isMonthly && raw.paymentDueDays !== undefined && raw.paymentDueDays !== null && raw.paymentDueDays !== '' ? { paymentDueDays } : {}),
+    ...(paymentRule ? { paymentRule } : {}),
+    ...(!isMonthly && inactivityDeactivateDays > 0 ? { inactivityDeactivateDays, inactivityCondition } : {}),
     ...(raw.includeUniversalTerms === false ? { includeUniversalTerms: false } : {}),
     ...(design ? { design } : {}),
     ...(purchase || {}),
@@ -188,8 +249,12 @@ function quotePackage(item, offers, now = Date.now()) {
     ? { ...calculateBenefit(item.regularPrice, offer, item.offerExtraPrice), regularPrice: item.regularPrice, offer, terms }
     : { discountAmount: 0, finalPrice: discountedPrice, regularPrice: discountedPrice, offer: null, terms };
   // Where and in what order a package is shown does not change its price or scope, so pages,
-  // design, order, paymentDueDays and graceEndAction stay out of the version key.
-  const { pages, design, order, paymentDueDays, graceEndAction, ...priced } = item;
+  // design, order, paymentDueDays, graceEndAction, inactivity and monthly reminder/grace rules stay out of the version key.
+  const { pages, design, order, paymentDueDays, graceEndAction, inactivityDeactivateDays, inactivityCondition, monthly: rawMonthly, ...priced } = item;
+  if (rawMonthly) {
+    const { graceUploadRule, graceUploadLimit, preDueReminderDays, graceReminderDays, ...pricedMonthly } = rawMonthly;
+    priced.monthly = pricedMonthly;
+  }
   // An offer's own quoteKey (website src/lib/offer-quote.ts) already signs everything commercial
   // about it and leaves out display/timing settings such as its reserve window, so the package
   // version follows that key, as service-plan quotes do (serviceOfferPolicy.js). An offer
@@ -218,16 +283,31 @@ function quoteChoice(item, quoted, choice = {}) {
   const offer = quoted.quote.offer ? { slug: quoted.quote.offer.slug, title: quoted.quote.offer.title, endsAt: quoted.quote.offer.endsAt } : null;
   const base = { packageId: item.id, quoteKey: quoted.quoteKey, billing: item.billing, offer };
   if (item.billing === 'monthly') {
-    if (quoted.quote.offer?.paymentPolicy?.minimumAdvance) fail('Advance token payment is only available for one-time project packages');
     const charged = monthlyQuote(item, quoted.quote.finalPrice, choice);
     const regular = monthlyQuote(item, quoted.quote.regularPrice, choice);
+    const { minimumAdvanceAmount, minimumAdvanceRule } = require('./offerPaymentPolicy');
+    const advanceSource = item.paymentRule?.mode === 'advance' ? item.paymentRule : null;
+    const minAdv = advanceSource ? minimumAdvanceAmount(advanceSource, charged.cyclePrice) : null;
+    let advance = null;
+    if (minAdv != null) {
+      const rule = minimumAdvanceRule(advanceSource);
+      const rawAdvance = Number(choice.advanceAmount ?? minAdv);
+      const selected = money(rawAdvance);
+      if (!Number.isFinite(rawAdvance) || Math.abs(rawAdvance * 100 - Math.round(rawAdvance * 100)) > 0.00001
+        || selected < minAdv || selected > charged.cyclePrice) fail(`Choose an advance from ₹${minAdv} up to ₹${charged.cyclePrice}`);
+      advance = { minimum: minAdv, selected, type: rule.type, value: rule.value };
+    }
     return { ...base, monthly: charged, regularPrice: regular.totalPrice, discountAmount: money(regular.totalPrice - charged.totalPrice),
-      finalPrice: charged.totalPrice, dueNow: charged.cyclePrice, unitPrice: quoted.quote.finalPrice, regularUnitPrice: quoted.quote.regularPrice };
+      finalPrice: charged.totalPrice, dueNow: advance ? advance.selected : charged.cyclePrice, unitPrice: quoted.quote.finalPrice, regularUnitPrice: quoted.quote.regularPrice,
+      ...(advance ? { advance } : {}) };
   }
   const option = choice.paymentOption;
   if (!item.paymentOptions.includes(option)) fail('Choose a way to pay that this package offers');
   const finalPrice = quoted.quote.finalPrice;
-  const minimumAdvance = require('./offerPaymentPolicy').minimumAdvanceAmount(quoted.quote.offer, finalPrice);
+  const { minimumAdvanceAmount, minimumAdvanceRule } = require('./offerPaymentPolicy');
+  const advanceSource = item.paymentRule && item.paymentRule.mode !== 'current' ? item.paymentRule : quoted.quote.offer;
+  const minimumAdvance = minimumAdvanceAmount(advanceSource, finalPrice);
+  const advanceRule = minimumAdvance != null ? minimumAdvanceRule(advanceSource) : null;
   let advance = null;
   let installments;
   if (minimumAdvance != null) {
@@ -236,9 +316,11 @@ function quoteChoice(item, quoted, choice = {}) {
     if (!Number.isFinite(rawAdvance) || Math.abs(rawAdvance * 100 - Math.round(rawAdvance * 100)) > 0.00001
       || selected < minimumAdvance || selected > finalPrice) fail(`Choose an advance from ₹${minimumAdvance} up to ₹${finalPrice}`);
     const count = option === 'installments_3' ? 3 : 2;
-    installments = buildAdvanceInstallments(finalPrice, count, selected);
-    advance = { minimum: minimumAdvance, selected, type: quoted.quote.offer.paymentPolicy.minimumAdvance.type,
-      value: quoted.quote.offer.paymentPolicy.minimumAdvance.value };
+    const secondThreshold = item.paymentRule?.mode === 'advance'
+      ? (item.paymentRule.balanceDueBasis === 'progress' ? item.paymentRule.balanceDueProgress : null)
+      : undefined;
+    installments = buildAdvanceInstallments(finalPrice, count, selected, { secondThreshold });
+    advance = { minimum: minimumAdvance, selected, type: advanceRule.type, value: advanceRule.value };
   } else {
     installments = INSTALLMENT_COUNT[option] ? buildInstallments(finalPrice, INSTALLMENT_COUNT[option]) : [];
   }

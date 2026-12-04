@@ -13,6 +13,22 @@
 // inside the cycle and lapse when it ends (owner decision Q1, 28 Oct 2026). No cron: the month
 // is worked out from serviceCurrentCycleStart at the moment of asking.
 const { addMonths } = require('./serviceBillingSchedule');
+const { resolveDueDaysFromOrder } = require('./paymentDueDate');
+
+function isPlanInGrace(order, now) {
+  if (!order?.isServicePlan || order.servicePlanStatus !== 'active') return false;
+  if (!order.serviceNextBillingDate || new Date(order.serviceNextBillingDate) > now) return false;
+  return resolveDueDaysFromOrder(order) > 0;
+}
+
+function graceUploadSettings(order) {
+  const monthly = order?.salesPackage?.package?.monthly || order?.projectSnapshot?.salesAgreement?.package?.monthly || null;
+  const rule = monthly?.graceUploadRule;
+  if (rule === 'blocked' || rule === 'limited') {
+    return { rule, limit: Math.max(1, Number(monthly.graceUploadLimit || 1)) };
+  }
+  return { rule: 'same', limit: null };
+}
 
 function monthsStarted(cycleStart, cycleMonths, now) {
   if (!cycleStart) return cycleMonths;
@@ -26,7 +42,17 @@ function monthsStarted(cycleStart, cycleMonths, now) {
 function uploadAllowanceNow(order, now = new Date()) {
   const snapshot = order?.servicePlanSnapshot || {};
   const used = Number(order?.serviceAccessUsedInCycle || 0);
+  const inGrace = isPlanInGrace(order, now);
+  const grace = inGrace ? graceUploadSettings(order) : { rule: 'same', limit: null };
+
+  if (inGrace && grace.rule === 'blocked') {
+    return { unlimited: false, limit: 0, used, remaining: 0, cycleLimit: 0, nextReleaseAt: null, inGrace: true };
+  }
+
   if (snapshot.limitScope === 'unlimited') {
+    if (inGrace && grace.rule === 'limited') {
+      return { unlimited: false, limit: grace.limit, used, remaining: Math.max(0, grace.limit - used), cycleLimit: grace.limit, nextReleaseAt: null, inGrace: true };
+    }
     return { unlimited: true, limit: null, used, remaining: null, cycleLimit: null, nextReleaseAt: null };
   }
   const cycleLimit = Number(snapshot.portalAccessCount || 0);
@@ -39,7 +65,10 @@ function uploadAllowanceNow(order, now = new Date()) {
     limit = Math.min(cycleLimit, perMonth * started);
     if (started < cycleMonths && order.serviceCurrentCycleStart) nextReleaseAt = addMonths(order.serviceCurrentCycleStart, started);
   }
-  return { unlimited: false, limit, used, remaining: Math.max(0, limit - used), cycleLimit, nextReleaseAt };
+  if (inGrace && grace.rule === 'limited') {
+    limit = Math.min(limit, grace.limit);
+  }
+  return { unlimited: false, limit, used, remaining: Math.max(0, limit - used), cycleLimit, nextReleaseAt, ...(inGrace ? { inGrace: true } : {}) };
 }
 
 // Mongo $expr for an atomic reservation: only reserve while the spend is below the limit right now.
@@ -47,6 +76,7 @@ function uploadAllowanceNow(order, now = new Date()) {
 function reservationExpr(order, now = new Date()) {
   const allowance = uploadAllowanceNow(order, now);
   if (allowance.unlimited) return null;
+  if (allowance.limit <= 0) return { $lt: [1, 0] };
   return { $lt: [{ $ifNull: ['$serviceAccessUsedInCycle', 0] }, allowance.limit] };
 }
 

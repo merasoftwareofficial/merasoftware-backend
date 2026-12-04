@@ -148,9 +148,12 @@ function resolveGraceMessageValues({
   const graceEndDate = cutoff
     ? (typeof formatDate === 'function' ? formatDate(cutoff) : cutoff.toISOString())
     : '';
+  const monthly = orderObj?.salesPackage?.package?.monthly || orderObj?.projectSnapshot?.salesAgreement?.package?.monthly || null;
   return {
     graceDays: orderObj ? String(days) : '',
     graceEndDate,
+    preDueReminderDays: monthly?.preDueReminderDays !== undefined ? String(monthly.preDueReminderDays) : '',
+    graceReminderDays: monthly?.graceReminderDays !== undefined ? String(monthly.graceReminderDays) : '',
   };
 }
 

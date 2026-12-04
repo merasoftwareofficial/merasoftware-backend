@@ -41,6 +41,10 @@ const assertProjectAcceptsUpload = async (order, { session = null, now = new Dat
     return "This project has been cancelled and cannot accept uploads";
   }
 
+  if (state.code === STATUS.DEACTIVATED || order?.projectDeactivated) {
+    return "This project has been deactivated due to inactivity and cannot accept uploads";
+  }
+
   if (!projectAllowsUploads(order)) {
     return "This project does not include portal uploads. You will get progress updates here.";
   }

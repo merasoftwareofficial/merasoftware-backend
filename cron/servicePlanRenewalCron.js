@@ -4,9 +4,9 @@ const invoiceModel = require('../models/invoiceModel');
 const { createProjectInvoice } = require('../helpers/paymentRecording');
 const { getNextCycleNumber, isFinalCycle, isFixedTenureService, getCycleDates, resolveServiceRenewalPrice } = require('../helpers/serviceBillingSchedule');
 const { syncServiceBillingStatement } = require('../helpers/serviceBillingStatement');
-const { planExpired } = require('../helpers/actionEvents');
+const { planExpired, projectDeactivated } = require('../helpers/actionEvents');
 const { resolvePaymentDueDate, resolveGraceCutoff, resolveDueDaysFromOrder, resolveGraceEndAction } = require('../helpers/paymentDueDate');
-const { hasForceTrailForOrder } = require('../helpers/actionRuleWorker');
+const { hasForceTrailForOrder, orderUploadStatus } = require('../helpers/actionRuleWorker');
 
 // Hard system rule: once a service plan's unpaid invoice passes its dueDate, mark it overdue.
 // Pause the plan once dueDate + unpaid grace days (graceCutoff) passes.
@@ -207,9 +207,43 @@ const syncDueServiceCycles = async (orderId, now = new Date(), { skipNotificatio
   return service;
 };
 
+// Paid one-time package inactivity soft-lock: only applies to new projects with frozen inactivityDeactivateDays > 0.
+// Never touches 100% completed projects or projects without payment; preserves all data/nodes/messages.
+const deactivateInactiveOneTimeProjects = async (now = new Date()) => {
+  const nowMs = new Date(now).getTime();
+  const DAY = 86400000;
+  const candidates = await orderModel.find({
+    isWebsiteProject: true,
+    isServicePlan: { $ne: true },
+    orderVisibility: { $in: ['approved', 'visible'] },
+    projectDeactivated: { $ne: true },
+    projectProgress: { $lt: 100 },
+    'projectSnapshot.salesAgreement.package.inactivityDeactivateDays': { $gt: 0 },
+    $or: [{ paidAmount: { $gt: 0 } }, { paymentComplete: true }],
+  });
+  let deactivatedCount = 0;
+  for (const order of candidates) {
+    if (Number(order.projectProgress || 0) >= 100) continue;
+    const pkg = order.projectSnapshot?.salesAgreement?.package;
+    const days = Number(pkg?.inactivityDeactivateDays || 0);
+    if (!(days > 0)) continue;
+    const anchor = new Date(order.approvedAt || order.createdAt || now);
+    if (!Number.isFinite(anchor.getTime()) || anchor.getTime() + days * DAY > nowMs) continue;
+    const condition = pkg?.inactivityCondition || 'incomplete';
+    if (condition === 'upload_pending' && !orderUploadStatus(order).hasPendingUploads) continue;
+    order.projectDeactivated = true;
+    order.projectDeactivatedAt = new Date(nowMs);
+    await order.save();
+    await projectDeactivated(order).catch(() => {});
+    deactivatedCount += 1;
+  }
+  return deactivatedCount;
+};
+
 const processServicePlanRenewals = async (now = new Date()) => {
   await pauseOverdueServicePlans(now);
   await expireUnpaidOneTimeProjects(now);
+  await deactivateInactiveOneTimeProjects(now);
   const dueServices = await orderModel.find({
     isServicePlan: true,
     servicePlanStatus: 'active',
@@ -221,4 +255,4 @@ const processServicePlanRenewals = async (now = new Date()) => {
 };
 
 const scheduleServicePlanRenewals = () => cron.schedule('5 1 * * *', () => processServicePlanRenewals().catch((error) => console.error('Service renewal cron failed:', error.message)), { timezone: 'Asia/Kolkata' });
-module.exports = { processServicePlanRenewals, syncDueServiceCycles, pauseOverdueServicePlans, expireUnpaidOneTimeProjects, scheduleServicePlanRenewals };
+module.exports = { processServicePlanRenewals, syncDueServiceCycles, pauseOverdueServicePlans, expireUnpaidOneTimeProjects, deactivateInactiveOneTimeProjects, scheduleServicePlanRenewals };

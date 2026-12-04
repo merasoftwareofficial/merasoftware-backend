@@ -313,7 +313,10 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   const graceEndDate = resolveGraceCutoff({ order, invoice, dueDate }) || dueDate;
   const expiryDate = order?.serviceNextBillingDate || dueDate;
   const deadlineDate = order?.expectedCompletionDate || dueDate;
-  return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate };
+  const monthlyPkg = order?.salesPackage?.package?.monthly || order?.projectSnapshot?.salesAgreement?.package?.monthly || null;
+  const preDueReminderDays = monthlyPkg?.preDueReminderDays !== undefined ? Number(monthlyPkg.preDueReminderDays) : null;
+  const graceReminderDays = monthlyPkg?.graceReminderDays !== undefined ? Number(monthlyPkg.graceReminderDays) : null;
+  return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate, preDueReminderDays, graceReminderDays };
 }
 
 function ruleConditionsOf(rule) {

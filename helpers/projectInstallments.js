@@ -13,7 +13,7 @@ function buildInstallments(totalAmount, installmentCount) {
 // An offer may let the customer choose the first (token) payment. It is a real
 // first installment, so every existing invoice, approval and refund path can
 // keep treating a settled first bill as the project-start milestone.
-function buildAdvanceInstallments(totalAmount, installmentCount, advanceAmount) {
+function buildAdvanceInstallments(totalAmount, installmentCount, advanceAmount, { secondThreshold } = {}) {
   const totalPaise = Math.round(Number(totalAmount) * 100);
   const advancePaise = Math.round(Number(advanceAmount) * 100);
   const count = Number(installmentCount);
@@ -21,6 +21,7 @@ function buildAdvanceInstallments(totalAmount, installmentCount, advanceAmount) 
   if (!(advancePaise > 0) || advancePaise > totalPaise) throw new Error('Choose a valid advance payment');
   if (advancePaise === totalPaise) return [];
   const thresholds = count === 3 ? [null, 50, 90] : [null, 90];
+  if (secondThreshold !== undefined) thresholds[1] = secondThreshold;
   const amounts = [advancePaise];
   const remaining = totalPaise - advancePaise;
   for (let index = 1, allocated = 0; index < count; index += 1) {

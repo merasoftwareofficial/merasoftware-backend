@@ -71,6 +71,7 @@ const STATUS = Object.freeze({
   APPROVED_NOT_STARTED: "approved_not_started",
   IN_PROGRESS: "in_progress",
   COMPLETED: "completed",
+  DEACTIVATED: "deactivated",
   PLAN_ACTIVE: "plan_active",
   PLAN_CLOSED: "plan_closed",
   PROCESSING: "processing",
@@ -190,6 +191,9 @@ const deriveProjectStatus = (order) => {
   }
   if (isWorkComplete(order)) {
     return { code: STATUS.COMPLETED, label: "Completed", tone: TONE.POSITIVE };
+  }
+  if (order?.projectDeactivated) {
+    return { code: STATUS.DEACTIVATED, label: "Project Deactivated", tone: TONE.DANGER };
   }
   if (order?.hasUnpaidInvoice || isUnpaidPendingOrder(order)) {
     return { code: STATUS.PAYMENT_DUE, label: "Payment Pending", tone: TONE.WARNING };

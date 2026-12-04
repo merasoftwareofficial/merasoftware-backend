@@ -24,14 +24,53 @@ function freezePaymentPolicy(offer, now = new Date()) {
     ...(minimumAdvance ? { minimumAdvance: { type: minimumAdvance.type, value: minimumAdvance.value } } : {}),
     reminderOffsets: [...new Set(raw.reminderOffsets)].sort((a, b) => a - b) };
 }
-function minimumAdvanceAmount(offer, totalAmount) {
-  const rule = offer?.paymentPolicy?.mode === 'advance' ? offer.paymentPolicy.minimumAdvance : null;
+function freezePackagePaymentPolicy(paymentRule, offer = null, now = new Date()) {
+  if (paymentRule && paymentRule.mode && paymentRule.mode !== 'current') {
+    if (!MODES.includes(paymentRule.mode)) fail('Invalid package payment rule');
+    const dueDays = Number(paymentRule.dueDays ?? 0);
+    if (!Number.isInteger(dueDays) || dueDays < 0 || dueDays > 365) fail('Payment due days must be between 0 and 365');
+    if (paymentRule.mode === 'limited_uploads') {
+      const allowance = Number(paymentRule.uploadAllowance);
+      if (!Number.isInteger(allowance) || allowance < 1 || allowance > 10000) fail('Enter a valid pre-payment upload allowance');
+    }
+    const isAdvance = paymentRule.mode === 'advance';
+    const advType = paymentRule.advanceType || 'fixed';
+    const advVal = Number(paymentRule.advanceValue);
+    if (isAdvance && (!['fixed', 'percentage'].includes(advType) || !Number.isFinite(advVal) || advVal <= 0
+      || Math.abs(advVal * 100 - Math.round(advVal * 100)) > 0.00001 || (advType === 'percentage' && advVal > 100))) {
+      fail('Enter a valid minimum advance payment');
+    }
+    const balanceDueBasis = isAdvance && paymentRule.balanceDueBasis === 'progress' ? 'progress' : 'days';
+    const balanceDueProgress = balanceDueBasis === 'progress' ? Number(paymentRule.balanceDueProgress) : undefined;
+    if (balanceDueBasis === 'progress' && (!Number.isInteger(balanceDueProgress) || balanceDueProgress < 1 || balanceDueProgress > 100)) {
+      fail('Due at progress % must be a whole number between 1 and 100');
+    }
+    return {
+      version: 1, source: 'package', offerSlug: offer?.slug || null, offerTitle: offer?.title || 'Package rule', appliedAt: now,
+      mode: paymentRule.mode, dueDays, cycleScope: 'first_purchase',
+      uploadAllowance: paymentRule.mode === 'limited_uploads' ? Number(paymentRule.uploadAllowance) : 0,
+      ...(isAdvance ? { minimumAdvance: { type: advType, value: advVal }, balanceDueBasis,
+        ...(balanceDueProgress !== undefined ? { balanceDueProgress } : {}) } : {}),
+      reminderOffsets: [],
+    };
+  }
+  return freezePaymentPolicy(offer, now);
+}
+function minimumAdvanceRule(source) {
+  if (!source) return null;
+  if (source.mode === 'advance' && Number(source.advanceValue) > 0) {
+    return { type: source.advanceType || 'fixed', value: Number(source.advanceValue) };
+  }
+  return source.paymentPolicy?.mode === 'advance' ? source.paymentPolicy.minimumAdvance : null;
+}
+function minimumAdvanceAmount(source, totalAmount) {
+  const rule = minimumAdvanceRule(source);
   if (!rule) return null;
   const totalPaise = Math.round(Number(totalAmount) * 100);
   const paise = rule.type === 'percentage'
     ? Math.ceil(totalPaise * Number(rule.value) / 100)
     : Math.round(Number(rule.value) * 100);
-  if (!(paise > 0) || paise > totalPaise) fail('The offer minimum advance must be within the final project price');
+  if (!(paise > 0) || paise > totalPaise) fail('The minimum advance must be within the final project price');
   return paise / 100;
 }
 // A plan's billing cycles (a monthly package is a plan too): after cycle 1 only an every-cycle offer keeps its mode.
@@ -65,8 +104,10 @@ async function getPaymentAccess(order, { session = null } = {}) {
   const allowance = Number(order.paymentPolicy.uploadAllowance || 0);
   const due = unpaid.map(row => row.dueDate).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0] || null;
   const paymentPending = unpaid.length > 0;
-  const allowed = !paymentPending || mode === 'pay_later' || (mode === 'limited_uploads' && used < allowance);
-  return { mode, allowed, paymentPending, dueDate: due, overdue: !!due && new Date(due) < new Date(),
+  const overdue = !!due && new Date(due) <= new Date();
+  const advanceGraceOpen = mode === 'advance' && !order.isServicePlan && order.isPartialPayment && Number(order.currentInstallment || 1) > 1 && !!due && !overdue;
+  const allowed = !paymentPending || mode === 'pay_later' || (mode === 'limited_uploads' && used < allowance) || advanceGraceOpen;
+  return { mode, allowed, paymentPending, dueDate: due, overdue,
     uploadsRemaining: mode === 'limited_uploads' && paymentPending ? Math.max(0, allowance - used) : null,
     reason: allowed ? null : mode === 'limited_uploads' ? 'Your pre-payment upload allowance is used. Pay the required bill to continue.' : 'Payment is required before uploading data.' };
 }
@@ -79,4 +120,4 @@ function policyLines(order) {
     `Payment due: ${p.dueDays} day(s) after project creation / service-cycle start`,
     ...(order.isServicePlan ? [`Applies to: ${p.cycleScope === 'every_cycle' ? 'every billing cycle' : 'first purchase only'}`] : [])];
 }
-module.exports = { freezePaymentPolicy, minimumAdvanceAmount, allowsDeferredPayment, modeForCycle, paymentDueDate, getPaymentAccess, policyLines, DAY };
+module.exports = { freezePaymentPolicy, freezePackagePaymentPolicy, minimumAdvanceRule, minimumAdvanceAmount, allowsDeferredPayment, modeForCycle, paymentDueDate, getPaymentAccess, policyLines, DAY };

@@ -56,6 +56,20 @@ const syncActiveProjectProgress = (order, actorId = null) => {
     logReopened(order, { actorId, actorType: actorId ? ACTOR_TYPE.ADMIN : ACTOR_TYPE.SYSTEM });
   }
 
+  // Advance payment with progress-based balance due date: start the due timer once the target progress % is reached.
+  if (order.paymentPolicy?.mode === "advance" && order.paymentPolicy?.balanceDueBasis === "progress" && Array.isArray(order.installments)) {
+    const dueDays = Math.max(0, Number(order.paymentPolicy.dueDays || 0));
+    let touched = false;
+    for (const installment of order.installments) {
+      if (!installment || installment.paid || installment.dueDate) continue;
+      if (installment.progressThreshold != null && progress >= Number(installment.progressThreshold)) {
+        installment.dueDate = new Date(Date.now() + dueDays * 86400000);
+        touched = true;
+      }
+    }
+    if (touched && typeof order.markModified === "function") order.markModified("installments");
+  }
+
   return progress;
 };
 
