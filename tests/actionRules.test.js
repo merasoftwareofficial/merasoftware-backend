@@ -2410,3 +2410,53 @@ test('plan.started defaults to trigger_date so active monthly plans schedule imm
   assert.equal(check.ok, false);
   assert.equal(check.reason, 'Project is already completed.');
 });
+
+test('backdated markProjectInvoicePaid marks payment.received isBackdated, skips template, and still stops open reminders; live payment still sends', async () => {
+  const { createTrail } = require('../helpers/communicationTrails');
+  const payTrail = await createTrail({
+    triggers: ['payment.received'],
+    scope: 'all',
+    instant: {
+      audience: 'client',
+      client: { channel: 'whatsapp', subject: '', text: 'Paid {{amount}}' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+  const invTrail = await createTrail({
+    triggers: ['invoice.created'],
+    scope: 'all',
+    reminders: [{
+      audience: 'client',
+      condition: 'unpaid',
+      clientSteps: [{ pos: 'after', unit: 'days', amount: 1, channel: 'whatsapp', text: 'Pay {{amount}}' }],
+      stopOn: ['payment.received'],
+    }],
+  }, admin._id);
+  await Rule.updateMany({ trailId: { $in: [payTrail._id, invTrail._id] } }, { $set: { activatedAt: new Date(Date.now() - 40 * DAY) } });
+
+  const backInv = await invoice();
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ entityId: backInv._id, action: 'invoice.created', status: 'scheduled' }), 1);
+
+  const paidAt = new Date(Date.now() - 10 * DAY);
+  await markProjectInvoicePaid({ invoice: backInv, customerId: customer._id, paymentMethod: 'cash', actorId: admin._id, amount: 1000, paidAt });
+  const backEvent = await Event.findOne({ key: `payment.received:${backInv._id}` }).lean();
+  assert.equal(new Date(backEvent.occurredAt).getTime(), paidAt.getTime());
+  assert.equal(backEvent.details.isBackdated, true);
+
+  await worker.processEvents();
+  await worker.dispatchDue(new Date(Date.now() + 60000));
+  assert.equal(await Run.countDocuments({ entityId: backInv._id, action: 'invoice.created', status: 'cancelled' }), 1);
+  assert.equal(await Run.countDocuments({ entityId: backInv._id, action: 'payment.received' }), 0);
+  assert.equal(sent.length, 0);
+
+  const liveInv = await invoice();
+  await markProjectInvoicePaid({ invoice: liveInv, customerId: customer._id, paymentMethod: 'cash', actorId: admin._id, amount: 1000 });
+  const liveEvent = await Event.findOne({ key: `payment.received:${liveInv._id}` }).lean();
+  assert.notEqual(liveEvent.details.isBackdated, true);
+
+  await worker.processEvents();
+  await worker.dispatchDue(new Date(Date.now() + 60000));
+  assert.equal(sent.length, 1);
+});

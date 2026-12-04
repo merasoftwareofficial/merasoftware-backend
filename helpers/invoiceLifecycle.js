@@ -171,7 +171,11 @@ const markInvoicePaidAndResumePlan = async ({
   }
   await invoice.save({ session });
   // Action rules (Reminder.md §4): "Payment received", in the same session as the invoice.
-  await require("./actionEvents").paymentReceived(invoice, session);
+  const { isBackdatedDate } = require("./paymentDueDate");
+  await require("./actionEvents").paymentReceived(invoice, session, {
+    isBackdated: Boolean(paidAt) && isBackdatedDate(invoice.paidDate),
+    occurredAt: invoice.paidDate,
+  });
 
   const planResumed = await resumeOrderForPaidInvoice(order, session);
 

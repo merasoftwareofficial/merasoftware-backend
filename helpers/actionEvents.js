@@ -702,16 +702,29 @@ const invoiceCreated = (invoice, session, { isBackdated = false } = {}) => emitA
 
 // Only a fully paid invoice counts. The order key is added later by the worker, once it knows
 // that no other invoice of the order is still open (helpers/actionRuleWorker.js).
-const paymentReceived = (invoice, session) => (invoice.status !== 'paid' ? Promise.resolve(false) : emitAction('payment.received', {
-  key: `payment.received:${id(invoice._id)}`, entityId: invoice._id, clientId: invoice.userId, orderId: invoice.orderId,
-  matchKeys: [`invoice:${id(invoice._id)}`], details: { amount: invoice.amount, invoiceNumber: invoice.invoiceNumber },
-}, { session }));
+const paymentReceived = (invoice, session, { isBackdated, occurredAt } = {}) => {
+  if (invoice.status !== 'paid') return Promise.resolve(false);
+  const paidAt = occurredAt || invoice.paidDate || new Date();
+  const backdated = isBackdated !== undefined
+    ? Boolean(isBackdated)
+    : require('./paymentDueDate').isBackdatedDate(paidAt);
+  return emitAction('payment.received', {
+    key: `payment.received:${id(invoice._id)}`, entityId: invoice._id, clientId: invoice.userId, orderId: invoice.orderId,
+    matchKeys: [`invoice:${id(invoice._id)}`], occurredAt: paidAt,
+    details: { amount: invoice.amount, invoiceNumber: invoice.invoiceNumber, ...(backdated ? { isBackdated: true } : {}) },
+  }, { session });
+};
 
-function projectCompleted(order) {
+function projectCompleted(order, { isBackdated, occurredAt } = {}) {
   if (!(Number(order.projectProgress) >= 100)) return Promise.resolve(false);
   const round = (order.lifecycleEvents || []).filter(row => row.eventType === 'completed').length || 1;
+  const completedAt = occurredAt || order.completedAt || new Date();
+  const backdated = isBackdated !== undefined
+    ? Boolean(isBackdated)
+    : require('./paymentDueDate').isBackdatedDate(completedAt);
   return emitAction('project.completed', { key: `project.completed:${id(order._id)}:${round}`, entityId: order._id,
-    clientId: order.userId, orderId: order._id, matchKeys: [`order:${id(order._id)}`] });
+    clientId: order.userId, orderId: order._id, matchKeys: [`order:${id(order._id)}`], occurredAt: completedAt,
+    details: { ...(backdated ? { isBackdated: true } : {}) } });
 }
 
 const planStarted = (order, { isBackdated = false } = {}) => emitAction('plan.started', { key: `plan.started:${id(order._id)}`, entityId: order._id,

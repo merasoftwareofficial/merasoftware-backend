@@ -155,7 +155,11 @@ const markProjectInvoicePaid = async ({
   if (notes) invoice.notes = notes;
   await invoice.save({ session });
   // Action rules (Reminder.md §4): a fully paid invoice is the "Payment received" action.
-  await require("./actionEvents").paymentReceived(invoice, session);
+  const { isBackdatedDate } = require("./paymentDueDate");
+  await require("./actionEvents").paymentReceived(invoice, session, {
+    isBackdated: Boolean(paidAt) && isBackdatedDate(receivedAt),
+    occurredAt: receivedAt,
+  });
 
   return { invoice, transaction };
 };

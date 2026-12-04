@@ -34,8 +34,13 @@ async function claimStart(orderId) {
   const actions = require('./actionEvents');
   if (actions.enabled()) {
     try {
-      const order = await orderModel.findById(orderId).select('userId').lean();
-      if (order) await actions.planStarted(order);
+      const order = await orderModel.findById(orderId).select('userId serviceCurrentCycleStartDate createdAt').lean();
+      if (order) {
+        const { isBackdatedDate } = require('./paymentDueDate');
+        await actions.planStarted(order, {
+          isBackdated: isBackdatedDate(order.serviceCurrentCycleStartDate || order.createdAt),
+        });
+      }
     } catch (error) { console.error('[action event] plan.started', error.message); }
   }
   return true;
