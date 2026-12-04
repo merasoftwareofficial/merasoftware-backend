@@ -52,11 +52,22 @@ const customerCreateServicePlanOrder = async (req, res) => {
         success: false,
       });
     }
-    // Only a client buys (plan.md 4.2). A staff + client account signed in under its staff role is
-    // told to switch, as the customer catalogue does (servicePlanQuote.js customerCatalogue).
-    // The admin's "start plan for client" is a different controller (servicePlanAdmin.js).
-    if (req.userRole !== 'customer') {
+    // Only a client buys (plan.md 4.2), or a signed-in member upgrading themselves by buying.
+    // A staff + client account signed in under its staff role is told to switch, as the customer
+    // catalogue does (servicePlanQuote.js customerCatalogue).
+    const buyerAccount = await userModel.findById(userId);
+    if (!buyerAccount || buyerAccount.isGuest || buyerAccount.isActive === false || buyerAccount.deletedAt) {
+      return res.status(403).json({ success: false, error: true, message: 'An active permanent account is required' });
+    }
+    const { isUpgradeableMember, promoteMemberToClient } = require("../../helpers/clientAccount");
+    const { parsePhone } = require("../../helpers/phoneNumber");
+    const isMember = isUpgradeableMember(buyerAccount);
+    if (req.userRole !== 'customer' && !isMember) {
       return res.status(403).json({ success: false, error: true, message: 'Switch to your customer role to buy a plan.' });
+    }
+    const enteredPhone = req.body?.phone ? parsePhone({ countryCode: req.body?.countryCode, phone: req.body?.phone }) : null;
+    if (!buyerAccount.phone && !enteredPhone) {
+      return res.status(428).json({ success: false, error: true, message: 'Add your mobile number to buy this plan.' });
     }
 
     const {
@@ -228,6 +239,15 @@ const customerCreateServicePlanOrder = async (req, res) => {
     if (!req.body.deferPayment) {
       const buyer = await userModel.findById(userId).select('walletBalance');
       if (Math.max(0, finalPrice - Number(buyer?.walletBalance || 0)) > 0 && !paymentDetails.upiTransactionId) throw new Error('UPI transaction ID is required for the amount not covered by wallet');
+    }
+    if (!buyerAccount.phone && enteredPhone) {
+      buyerAccount.phone = enteredPhone;
+      buyerAccount.phoneVerified = false;
+    }
+    if (isMember) {
+      await promoteMemberToClient(buyerAccount);
+    } else if (buyerAccount.isModified('phone')) {
+      await userModel.updateOne({ _id: buyerAccount._id }, { $set: { phone: buyerAccount.phone, phoneVerified: false } });
     }
     if (!req.body.deferPayment) await order.save();
 
