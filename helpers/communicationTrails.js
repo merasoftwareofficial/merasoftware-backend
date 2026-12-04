@@ -147,6 +147,7 @@ function normalizeReminderStep(raw = {}) {
     amount: Number.isFinite(amount) ? Math.max(0, amount) : 3,
     unit: st.unit === 'hours' ? 'hours' : 'days',
     pos: st.pos === 'on' || st.pos === 'after' ? st.pos : 'before',
+    packageStage: ['pre_due', 'on_due', 'grace'].includes(st.packageStage) ? st.packageStage : 'on_due',
     channel: cleanChannel(st.channel),
     subject: unescapePlaceholders(st.subject).trim().slice(0, 300),
     text: unescapePlaceholders(st.text).trim(),
@@ -204,11 +205,12 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
   const repeatPerDay = Number(r.repeatPerDay);
   const conditionValue = Number(r.conditionValue);
   const safeForDays = Number.isFinite(repeatForDays) ? Math.max(1, repeatForDays) : 7;
-  const countDaysFrom = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(r.countDaysFrom) ? r.countDaysFrom : defaultBaseDate;
+  const timingMode = r.timingMode === 'package' ? 'package' : 'manual';
+  const countDaysFrom = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date', 'deactivation_date'].includes(r.countDaysFrom) ? r.countDaysFrom : defaultBaseDate;
   const repeatMode = ['off', 'permanent', 'limited'].includes(r.repeatMode)
     ? r.repeatMode
-    : (r.repeatMode === 'until_due' && countDaysFrom !== 'trigger_date' ? 'until_due' : 'off');
-  const timeoutFallback = countDaysFrom === 'trigger_date' ? safeForDays : 0;
+    : (r.repeatMode === 'until_due' && (timingMode === 'package' || countDaysFrom !== 'trigger_date') ? 'until_due' : 'off');
+  const timeoutFallback = timingMode !== 'package' && countDaysFrom === 'trigger_date' ? safeForDays : 0;
   return {
     id,
     startTrigger: typeof r.startTrigger === 'string' && r.startTrigger.trim() ? r.startTrigger.trim() : '__main__',
@@ -224,6 +226,7 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
     repeatWindowStart: normalizeTimeHHMM(r.repeatWindowStart),
     repeatWindowEnd: normalizeTimeHHMM(r.repeatWindowEnd),
     repeatTimezone: r.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
+    timingMode,
     countDaysFrom,
     conditionPolicy: r.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     ...normalizeConditionFields(r),
@@ -245,7 +248,21 @@ function mapScope(scopeMode, selectedPackages, actionsList, overrideUniversal = 
   return { kind: 'all', overrideUniversal: ov };
 }
 
-function mapStep(step = {}, baseDate = 'due_date') {
+function mapStep(step = {}, baseDate = 'due_date', timingMode = 'manual') {
+  const pkgStage = ['pre_due', 'on_due', 'grace'].includes(step.packageStage) ? step.packageStage : 'on_due';
+  if (timingMode === 'package') {
+    const pkgTimingRef = pkgStage === 'pre_due' ? 'before_due' : pkgStage === 'grace' ? 'after_due' : 'on_due';
+    return {
+      timingRef: pkgTimingRef,
+      packageStage: pkgStage,
+      unit: 'days',
+      days: 0,
+      hours: 0,
+      channel: step.channel || 'whatsapp',
+      subject: String(step.subject || '').trim(),
+      text: String(step.text || '').trim(),
+    };
+  }
   const pos = step.pos || 'before';
   const timingRef = (baseDate === 'trigger_date' && pos === 'after')
     ? 'after_action'
@@ -254,6 +271,7 @@ function mapStep(step = {}, baseDate = 'due_date') {
   const amount = Math.max(0, Number(step.amount ?? 0));
   return {
     timingRef,
+    packageStage: pkgStage,
     unit,
     days: unit === 'days' ? amount : 0,
     hours: unit === 'hours' ? amount : 0,
@@ -357,12 +375,15 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
     const condFields = remPolicy === 'force_trail'
       ? mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues)
       : mapCondition('any', 50, ['any'], {});
-    const baseDate = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date';
+    const timingMode = rem.timingMode === 'package' ? 'package' : 'manual';
+    const baseDate = timingMode === 'package'
+      ? 'due_date'
+      : (['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date', 'deactivation_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date');
     const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])))];
     const compiledStopOn = expandTriggerAliases(stopOn);
     const repeatMode = ['off', 'permanent', 'limited'].includes(rem.repeatMode)
       ? rem.repeatMode
-      : (rem.repeatMode === 'until_due' && baseDate !== 'trigger_date' ? 'until_due' : 'off');
+      : (rem.repeatMode === 'until_due' && (timingMode === 'package' || baseDate !== 'trigger_date') ? 'until_due' : 'off');
     const repeatPerDay = Math.min(4, Math.max(1, Number(rem.repeatPerDay || 1)));
     const repeatWindowStart = normalizeTimeHHMM(rem.repeatWindowStart);
     const repeatWindowEnd = repeatPerDay > 1 ? normalizeTimeHHMM(rem.repeatWindowEnd) : '';
@@ -395,10 +416,10 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
         const tmpl = rawSteps[0] || {};
         const timingSource = (isAdmin && rem.audience === 'both' && rawClientSteps.length) ? rawClientSteps : rawSteps;
         builtSteps = timingSource
-          .map(slot => mapStep({ ...slot, channel: tmpl.channel, subject: tmpl.subject, text: tmpl.text }, baseDate))
+          .map(slot => mapStep({ ...slot, channel: tmpl.channel, subject: tmpl.subject, text: tmpl.text }, baseDate, timingMode))
           .filter(st => st.text);
       } else {
-        builtSteps = rawSteps.map(st => mapStep(st, baseDate)).filter(st => st.text);
+        builtSteps = rawSteps.map(st => mapStep(st, baseDate, timingMode)).filter(st => st.text);
       }
 
       if (!builtSteps.length) continue;
@@ -423,6 +444,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
         conditionPolicy: remPolicy,
         ...condFields,
         baseDate,
+        timingMode,
         scope: scopeObj,
         steps: normalizedSteps,
         repeat,

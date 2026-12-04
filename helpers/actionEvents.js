@@ -65,6 +65,19 @@ const ACTIONS = {
     systemActions: PAYMENT_ACTIONS,
     defaultStopOn: ['payment.received', 'order.upi_pending'],
   },
+  'installment.due': {
+    label: 'Balance / Installment Payment Due',
+    folder: 'Payments & Invoices',
+    when: 'When a project balance installment due date starts (on Day 1 or at a progress % milestone).',
+    entityType: 'order',
+    trigger: true,
+    supportsScope: true,
+    supportsProgress: true,
+    baseDates: ['due_date', 'deactivation_date', 'trigger_date'],
+    conditions: INVOICE_DUE_CONDITIONS,
+    systemActions: CRM_FLOW_ACTIONS,
+    defaultStopOn: ['payment.received', 'order.upi_pending'],
+  },
   'payment.received': {
     label: 'Payment Approved / Recorded (Paid)',
     folder: 'Payments & Invoices',
@@ -805,7 +818,7 @@ const projectCreated = (order, { reservationId = null, packageStartId = null, is
     ...(reservationId ? [`reservation:${id(reservationId)}`] : []),
     ...(packageStartId ? [`package_start:${id(packageStartId)}`] : []),
   ];
-  return emitAction('project.created', {
+  const res = emitAction('project.created', {
     key: `project.created:${id(order._id)}`,
     entityId: order._id,
     clientId: order.userId || null,
@@ -814,6 +827,11 @@ const projectCreated = (order, { reservationId = null, packageStartId = null, is
     details: { ...(isBackdated ? { isBackdated: true } : {}) },
     occurredAt: order.createdAt || new Date(),
   }, { session });
+  const dueInst = require('./projectDuePayment').dueInstallment(order);
+  if (dueInst?.dueDate && !dueInst.paid && Number(dueInst.installmentNumber || 1) >= 2) {
+    installmentDue(order, dueInst, { session }).catch((err) => console.error('[action installment.due]', err.message));
+  }
+  return res;
 };
 
 const startRequestClosed = ({ reservationId = null, packageStartId = null, clientId = null } = {}) => {
@@ -1077,11 +1095,33 @@ const projectUpgraded = (order, stage = 'offer') => {
   });
 };
 
+const installmentDue = (order, installment, { session = null } = {}) => {
+  if (!order?._id || !installment?.dueDate || installment.paid) return Promise.resolve(false);
+  const num = Number(installment.installmentNumber || 2);
+  return emitAction('installment.due', {
+    key: `installment.due:${id(order._id)}:${num}`,
+    entityId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    orderId: order._id,
+    matchKeys: [`order:${id(order._id)}`],
+    details: {
+      installmentNumber: num,
+      dueDate: installment.dueDate,
+      progress: Number(order.projectProgress || 0),
+    },
+    occurredAt: new Date(),
+  }, { session });
+};
+
 const projectStepUpdated = (order, nodeOrId) => {
   if (!order?._id) return Promise.resolve(false);
   const nodeId = typeof nodeOrId === 'object' && nodeOrId !== null
     ? (nodeOrId.nodeId || nodeOrId._id || order.projectProgress || 'step')
     : (nodeOrId || order.projectProgress || 'step');
+  const dueInst = require('./projectDuePayment').dueInstallment(order);
+  if (dueInst?.dueDate && !dueInst.paid && Number(dueInst.installmentNumber || 1) >= 2) {
+    installmentDue(order, dueInst).catch((err) => console.error('[action installment.due]', err.message));
+  }
   return emitAction('project.step_updated', {
     key: `project.step_updated:${id(order._id)}:${id(nodeId)}:${Number(order.projectProgress || 0)}`,
     entityId: order._id,
@@ -1331,6 +1371,7 @@ module.exports = {
   projectDeactivated,
   projectUpgraded,
   projectStepUpdated,
+  installmentDue,
   packagePurchased,
   reservationExtended,
   planExpired,

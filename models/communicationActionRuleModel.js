@@ -3,6 +3,7 @@ const { Schema } = mongoose;
 
 const step = new Schema({
   timingRef: { type: String, enum: ['after_action', 'before_due', 'on_due', 'after_due'], default: 'after_action' },
+  packageStage: { type: String, enum: ['pre_due', 'on_due', 'grace'], default: 'on_due' },
   unit: { type: String, enum: ['days', 'hours'], default: 'days' },
   days: { type: Number, min: 0, max: 365, default: 0 },
   hours: { type: Number, min: 0, max: 720, default: 0 },
@@ -51,7 +52,8 @@ const rule = new Schema({
   maxProgress: { type: Number, min: 0, max: 100, default: null },
   minRemainingLimit: { type: Number, min: 0, max: 1000, default: null },
   maxRemainingLimit: { type: Number, min: 0, max: 1000, default: null },
-  baseDate: { type: String, enum: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'], default: 'due_date' },
+  baseDate: { type: String, enum: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date', 'deactivation_date'], default: 'due_date' },
+  timingMode: { type: String, enum: ['manual', 'package'], default: 'manual' },
   timeoutAfterDays: { type: Number, min: 0, max: 365, default: 0 },
   anchorStep: { type: anchorStepSchema, default: null },
   systemActions: { type: [systemActionStep], default: [] },
