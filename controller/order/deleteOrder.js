@@ -132,11 +132,18 @@ const deleteOrderController = async (req, res) => {
       ).session(session);
       // Transactions survive the delete, so they need the same name/type snapshot the invoices
       // get — once the order is gone their orderId resolves to nothing.
+      // Release the unique UPI reference key so the same UTR can be reused if a faulty project
+      // was deleted and recreated; upiTransactionId & paymentEvidence.upiReference stay for audit.
       await transactionModel.updateMany(
         { orderId: orderObjectId },
         {
-          deletedProjectName: plan.serviceName,
-          deletedProjectType: plan.orderType,
+          $set: {
+            deletedProjectName: plan.serviceName,
+            deletedProjectType: plan.orderType,
+          },
+          $unset: {
+            "paymentEvidence.upiReferenceKey": 1,
+          },
         }
       ).session(session);
       await updateRequestModel.deleteMany({ updatePlanId: orderObjectId }).session(session);

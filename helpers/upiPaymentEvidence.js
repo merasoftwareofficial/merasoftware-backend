@@ -13,6 +13,7 @@ const prepareUpiPaymentEvidence = async ({ reference, transactionId, capturedVia
 
   const existing = await transactionModel.findOne({
     paymentMethod: "upi",
+    deletedProjectName: null,
     transactionId: { $ne: transactionId || null },
     $or: [
       { "paymentEvidence.upiReferenceKey": upiReferenceKey },
