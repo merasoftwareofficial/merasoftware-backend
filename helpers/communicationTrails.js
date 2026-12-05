@@ -628,18 +628,7 @@ function validateAndCompileTrail(raw = {}) {
 async function cancelRunsForTrail(trailId, reason) {
   const oldRules = await Rule.find({ trailId }).select('_id').lean();
   if (!oldRules.length) return;
-  const oldRuleIds = oldRules.map(r => r._id);
-  const activeRuns = await Run.find({ ruleId: { $in: oldRuleIds }, source: 'action', status: { $in: ['scheduled', 'queued'] } }).select('_id status').lean();
-  if (!activeRuns.length) return;
-  const schedIds = activeRuns.filter(r => r.status === 'scheduled').map(r => r._id);
-  if (schedIds.length) {
-    await Run.updateMany({ _id: { $in: schedIds }, status: 'scheduled' }, { $set: { status: 'cancelled', reason } });
-  }
-  const { Queue, finishedExpiry } = require('../whatsapp/src/models.js');
-  await Queue.updateMany(
-    { reminderRunId: { $in: activeRuns.map(r => r._id) }, status: 'pending' },
-    { $set: { status: 'cancelled', lastError: reason, expiresAt: finishedExpiry(new Date()) } },
-  );
+  await require('./actionRuleWorker').cancelRunsForRules(oldRules.map(r => r._id), reason);
 }
 
 async function syncCompiledRules(trail, compiled, actorId) {

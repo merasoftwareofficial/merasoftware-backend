@@ -129,6 +129,8 @@ async function enqueueWhatsAppForEmail(draft, { recipients, strict = false } = {
       const sameCopy = { channel: { $ne: 'email' }, emailDraftId: draft._id, email: email ? String(email).trim().toLowerCase() : null, alt: target.alt ? true : { $ne: true } };
       if (await Queue.exists(sameCopy)) continue;
       const to = alreadyNormalized ? normalizeStoredPhone(saved) : normalizePhone(saved);
+      // Safety net for automated reminders: never queue a second active message with identical number and text.
+      if (draft.reminderRunId && to && await Queue.exists({ channel: { $ne: 'email' }, to, text, reminderRunId: { $type: 'objectId' }, status: { $in: ['pending', 'sending'] } })) continue;
       await enqueueWhatsApp({ to, skipReason: saved ? BAD_PHONE : NO_PHONE,
         emailDraftId: draft._id, email, event: draft.event, application: draft.application, text,
         source, ...(draft.reminderRunId ? { reminderRunId: draft.reminderRunId } : {}), ...(draft.offerReminderContext ? { offerReminderContext: draft.offerReminderContext } : {}), ...(target.alt ? { alt: true } : {}) });

@@ -649,6 +649,88 @@ const DIRECT_TEMPLATE_MIGRATED = new Set([
   'template:website.subscription.manage',
 ]);
 
+/**
+ * Cancels scheduled runs (and their pending WhatsApp queue rows) for the given rules.
+ * When `maxRevision` is provided, only runs from revisions strictly below `maxRevision` are cancelled.
+ */
+async function cancelRunsForRules(ruleIds, reason, { maxRevision = null } = {}) {
+  const ids = (Array.isArray(ruleIds) ? ruleIds : [ruleIds]).filter(Boolean);
+  if (!ids.length) return 0;
+  const filter = {
+    ruleId: { $in: ids },
+    source: 'action',
+    status: { $in: ['scheduled', 'queued'] },
+    ...(Number.isInteger(maxRevision) ? { ruleRevision: { $lt: maxRevision } } : {}),
+  };
+  const activeRuns = await Run.find(filter).select('_id status').lean();
+  if (!activeRuns.length) return 0;
+  const schedIds = activeRuns.filter(r => r.status === 'scheduled').map(r => r._id);
+  if (schedIds.length) {
+    await Run.updateMany({ _id: { $in: schedIds }, status: 'scheduled' }, { $set: { status: 'cancelled', reason } });
+  }
+  const { Queue, finishedExpiry } = require('../whatsapp/src/models.js');
+  await Queue.updateMany(
+    { reminderRunId: { $in: activeRuns.map(r => r._id) }, status: 'pending' },
+    { $set: { status: 'cancelled', lastError: reason, expiresAt: finishedExpiry(new Date()) } },
+  );
+  return activeRuns.length;
+}
+
+/**
+ * SSOT enrollment guard: checks whether `ruleId` already has an active run chain for `entityId`
+ * under any other `occurrenceKey`. When `includeOrderMatchKeys` is true (used for projected
+ * monthly runs), also checks active invoice/order runs linked to `order:<orderId>`.
+ */
+async function hasActiveRunForRuleEntity(ruleId, entityId, { orderId = null, excludeOccurrenceKey = null, includeOrderMatchKeys = false } = {}) {
+  const targets = [];
+  if (entityId) targets.push({ entityId });
+  if (includeOrderMatchKeys && orderId) {
+    targets.push({ entityId: orderId });
+    targets.push({ matchKeys: `order:${String(orderId)}` });
+  }
+  if (!targets.length) return false;
+  return Boolean(await Run.exists({
+    ruleId,
+    source: 'action',
+    status: { $in: ['scheduled', 'preparing', 'queued'] },
+    ...(excludeOccurrenceKey ? { occurrenceKey: { $ne: excludeOccurrenceKey } } : {}),
+    $or: targets,
+  }));
+}
+
+/**
+ * SSOT persistence for planned runs: optionally cancels superseded `projected:<orderId>:*`
+ * runs for the same rule, skips if an active chain already exists for the same `(ruleId, entityId)`
+ * under another `occurrenceKey`, and upserts each step idempotently.
+ */
+async function persistPlannedRuns(runs, { replaceProjectedForOrderId = null, includeOrderMatchKeys = false } = {}) {
+  if (!Array.isArray(runs) || !runs.length) return 0;
+  const first = runs[0];
+  if (replaceProjectedForOrderId && !String(first.occurrenceKey || '').startsWith('projected:')) {
+    const oid = String(replaceProjectedForOrderId);
+    await Run.updateMany(
+      {
+        ruleId: first.ruleId,
+        source: 'action',
+        occurrenceKey: { $regex: `^(?:projected:${oid}:|pkg-proj:${oid}:cycle:)` },
+        status: 'scheduled',
+      },
+      { $set: { status: 'cancelled', reason: 'Replaced by active rule run.' } },
+    );
+  }
+  const conflict = await hasActiveRunForRuleEntity(first.ruleId, first.entityId, {
+    orderId: replaceProjectedForOrderId || first.entityId,
+    excludeOccurrenceKey: first.occurrenceKey,
+    includeOrderMatchKeys,
+  });
+  if (conflict) return 0;
+  for (const run of runs) {
+    const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
+    await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
+  }
+  return runs.length;
+}
+
 async function handleEvent(event) {
   // Replace projected pre-renewal runs once the real plan_renewal invoice exists so reminders never double-send.
   if (event.action === 'invoice.created' && event.details?.invoiceType === 'plan_renewal' && event.orderId && event.details?.serviceCycleNumber) {
@@ -740,10 +822,8 @@ async function handleEvent(event) {
     eligibleRules.push(rule);
   }
   for (const rule of filterOverriddenRules(eligibleRules)) {
-    for (const run of planRuns(rule, event, ctx.dueDate, ctx)) {
-      const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-      await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
-    }
+    const planned = planRuns(rule, event, ctx.dueDate, ctx);
+    await persistPlannedRuns(planned, { replaceProjectedForOrderId: event.orderId || null });
   }
 }
 
@@ -769,8 +849,11 @@ async function processEvents(limit = 200) {
 // stop action came through a path that records no event.
 async function stillValid(run) {
   const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
-    .select('_id trailId kind startMode stageId nextStageId condition conditionPolicy conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
+    .select('_id revision trailId kind startMode stageId nextStageId condition conditionPolicy conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
+  if (Number.isInteger(run.ruleRevision) && Number.isInteger(rule.revision) && run.ruleRevision !== rule.revision) {
+    return { ok: false, reason: 'Rule updated to a newer revision.' };
+  }
   let client = null;
   let lead = run.leadId ? await Lead.findById(run.leadId).select('name email phone status convertedToUserId deletedAt').lean() : null;
   if (run.clientId) {
@@ -1433,11 +1516,12 @@ async function dispatchRun(runId, now = new Date()) {
       await finish(queued ? 'queued' : 'sent', { ...(draft?._id ? { emailDraftId: draft._id } : {}), ...(!queued ? { sentAt: draft?.sentAt || new Date() } : {}) });
       // Rolling Permanent Repeat: schedule the next run only after this one succeeds, if no later step is already scheduled.
       if (check.repeat?.mode === 'permanent') {
-        const hasNext = await Run.exists({
+        const ruleStillActive = await Rule.exists({ _id: run.ruleId, revision: run.ruleRevision, enabled: true, control: { $in: ['auto', 'review'] } });
+        const hasNext = ruleStillActive && await Run.exists({
           ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey,
           step: { $gt: run.step }, status: 'scheduled',
         });
-        if (!hasNext) {
+        if (ruleStillActive && !hasNext) {
           const everyDays = Math.max(1, Number(check.repeat.everyDays || 1));
           const perDay = Math.max(1, Number(check.repeat.perDay || 1));
           const anchorMs = Math.max(+new Date(run.dueAt), +now);
@@ -1572,14 +1656,17 @@ async function planProjectedMonthlyRuns() {
         matchKeys: [`order:${order._id}`],
         details: { dueDate: candidate.due },
       };
+      const toInsert = [];
       for (const run of planRuns({ ...rule, steps: dueSteps }, fakeEvent, candidate.due, ctx)) {
         if (!startedAfterActivation && run.dueAt < cutoff) continue;
         const stepKey = `${run.ruleId}:${run.ruleRevision}:${run.step}`;
         if (existingKeys.has(stepKey)) continue;
-        const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-        await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
+        toInsert.push(run);
         existingKeys.add(stepKey);
-        planned++;
+      }
+      if (toInsert.length) {
+        const added = await persistPlannedRuns(toInsert, { includeOrderMatchKeys: true });
+        if (added > 0) planned += added;
       }
     }
   }
@@ -1648,6 +1735,7 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
 
     const occurrenceKey = `invoice.created:${String(invoice._id)}`;
     if (await Run.exists({ ruleId: rule._id, occurrenceKey })) continue;
+    if (await hasActiveRunForRuleEntity(rule._id, invoice._id, { excludeOccurrenceKey: occurrenceKey })) continue;
 
     const fakeEvent = {
       action: 'invoice.created',
@@ -1672,11 +1760,8 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
       });
     }
     if (!dryRun) {
-      for (const run of runs) {
-        const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-        await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
-      }
-      enrolled++;
+      const added = await persistPlannedRuns(runs, { replaceProjectedForOrderId: invoice.orderId || null });
+      if (added > 0) enrolled++;
     }
   }
   return { dryRun, count, enrolled, samples };
@@ -1890,6 +1975,11 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           }
           continue;
         }
+        if (await hasActiveRunForRuleEntity(rule._id, order._id, { excludeOccurrenceKey: occurrenceKey })) {
+          report.alreadyScheduledCount++;
+          bumpTrig(rule.action, 'alreadyScheduled');
+          continue;
+        }
         const isBackdated = Boolean(
           (ctx.dueDate && +new Date(ctx.dueDate) < nowMs) ||
           (order.createdAt && rule.activatedAt && +new Date(order.createdAt) < +new Date(rule.activatedAt)),
@@ -1923,10 +2013,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           status: dryRun ? 'ready' : 'scheduled',
         });
         if (!dryRun) {
-          for (const run of planned) {
-            const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-            await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
-          }
+          await persistPlannedRuns(planned, { replaceProjectedForOrderId: order._id });
           report.scheduledCount++;
           bumpTrig(rule.action, 'scheduled');
         }
@@ -1972,6 +2059,11 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           }
           continue;
         }
+        if (await hasActiveRunForRuleEntity(rule._id, invoice._id, { excludeOccurrenceKey: occurrenceKey })) {
+          report.alreadyScheduledCount++;
+          bumpTrig(rule.action, 'alreadyScheduled');
+          continue;
+        }
         const isBackdated = Boolean(
           (dueDate && +new Date(dueDate) < nowMs) ||
           (invoice.createdAt && rule.activatedAt && +new Date(invoice.createdAt) < +new Date(rule.activatedAt)),
@@ -2003,10 +2095,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           status: dryRun ? 'ready' : 'scheduled',
         });
         if (!dryRun) {
-          for (const run of runs) {
-            const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-            await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
-          }
+          await persistPlannedRuns(runs, { replaceProjectedForOrderId: invoice.orderId || null });
           report.scheduledCount++;
           bumpTrig(rule.action, 'scheduled');
         }
@@ -2028,4 +2117,4 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   return report;
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules, hasActiveRunForRuleEntity, persistPlannedRuns };

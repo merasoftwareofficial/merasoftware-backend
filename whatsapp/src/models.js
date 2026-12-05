@@ -46,6 +46,8 @@ queueSchema.index({ finalMessageExpiryId: 1, to: 1 }, { unique: true, partialFil
 // An email retried or reviewed twice still gives each recipient's number one WhatsApp: the main and the alternate
 // number are separate rows. Live databases move to this index with backend scripts/migrateQueueDraftIndex.js.
 queueSchema.index({ emailDraftId: 1, email: 1, to: 1 }, { unique: true, partialFilterExpression: { emailDraftId: { $exists: true } } });
+// One queued WhatsApp per reminder run and destination number.
+queueSchema.index({ reminderRunId: 1, to: 1 }, { unique: true, partialFilterExpression: { reminderRunId: { $type: 'objectId' }, to: { $type: 'string' } } });
 
 const stateSchema = new mongoose.Schema({
   _id: String,

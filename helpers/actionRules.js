@@ -272,7 +272,7 @@ async function createRule(raw, actorId) {
   });
 }
 
-// Editing always makes a new version: runs already planned keep their frozen text.
+// Editing always makes a new version and supersedes older scheduled runs for that rule.
 async function updateRule(id, raw) {
   const existing = await Rule.findById(id).select('origin migratedFrom pairId').lean();
   if (!existing) fail('Rule not found.');
@@ -287,6 +287,7 @@ async function updateRule(id, raw) {
     { new: true },
   );
   if (!rule) fail('Rule not found.');
+  await require('./actionRuleWorker').cancelRunsForRules(rule._id, 'Rule updated by admin.', { maxRevision: rule.revision });
   return rule;
 }
 
@@ -299,12 +300,16 @@ async function setRuleEnabled(id, enabled) {
     : { enabled: false };
   const rule = await Rule.findOneAndUpdate({ _id: id }, { $set: update }, { new: true });
   if (!rule) fail('Rule not found.');
+  if (!enabled) {
+    await require('./actionRuleWorker').cancelRunsForRules(rule._id, 'Rule turned off by admin.');
+  }
   return rule;
 }
 
 async function deleteRule(id) {
   const rule = await Rule.findByIdAndDelete(id);
   if (!rule) fail('Rule not found.');
+  await require('./actionRuleWorker').cancelRunsForRules(rule._id, 'Rule deleted by admin.');
   return rule;
 }
 

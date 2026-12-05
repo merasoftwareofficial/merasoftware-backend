@@ -192,3 +192,14 @@ test('a legacy retry: a WhatsApp problem never changes the email result', async 
   } finally { Queue.create = original; }
   assert.equal(await Queue.countDocuments(), 0);
 });
+
+test('automated reminder safety net skips duplicate pending row with identical number and text', async () => {
+  await userModel.create({ name: 'Manveer', email: 'manveer@example.test', phone: '9876543210', roles: ['customer'] });
+  const run1 = new mongoose.Types.ObjectId();
+  const run2 = new mongoose.Types.ObjectId();
+  const d1 = await pendingDraft(['manveer@example.test'], { event: 'reminder.automated', reminderRunId: run1, text: 'Pay your due invoice.' });
+  const d2 = await pendingDraft(['manveer@example.test'], { event: 'reminder.automated', reminderRunId: run2, text: 'Pay your due invoice.' });
+  await enqueueWhatsAppForEmail(d1);
+  await enqueueWhatsAppForEmail(d2);
+  assert.equal(await Queue.countDocuments({ to: '919876543210', status: 'pending' }), 1);
+});
