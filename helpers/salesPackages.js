@@ -440,11 +440,14 @@ async function savePackage(raw, creating, offers, packagePages = []) {
     if (!item.billing) fail('Choose how this package is billed before pricing it from its category and add-ons');
     const priced = await priceFromCatalogue({ category, selection, previous, refresh: raw.repriceFromCurrent === true, refreshServiceIds: parseRepriceServiceIds(raw) });
     if (money(item.regularPrice) !== priced.total) fail('The main price changed. Review the current category and add-on prices.', 409);
-    // The admin's own lines are kept; lines this package got automatically last time are dropped first, so an add-on
-    // that was removed leaves no terms behind, then the automatic terms of the current selection are added.
-    const typed = item.terms.filter(line => !automaticTerms(previous?.pricing).includes(line));
+    // Preserve the admin's order for custom lines and still-valid automatic terms;
+    // drop removed automatic terms and append any newly added automatic terms.
+    const prevAuto = new Set(automaticTerms(previous?.pricing));
     item.pricing = priced.snapshot;
-    item.terms = [...new Set([...typed, ...automaticTerms(item.pricing)])];
+    const nextAuto = automaticTerms(item.pricing);
+    const nextAutoSet = new Set(nextAuto);
+    const kept = item.terms.filter(line => !prevAuto.has(line) || nextAutoSet.has(line));
+    item.terms = [...new Set([...kept, ...nextAuto])];
     item.inclusions = withAddOnNumbers(item.inclusions, item.pricing.services);
     if (item.terms.length > 50) fail('The package terms are more than 50 lines. Shorten them or remove an add-on.');
   }

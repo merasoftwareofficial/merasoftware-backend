@@ -91,10 +91,12 @@ test('add-on and category terms are merged into the package terms automatically;
   const saved = await make({ terms: ['Admin line'] });
   assert.deepEqual(saved.terms, ['Admin line', 'Category term A', 'Category term B', 'SEO term 1', 'SEO term 2']);
   assert.deepEqual(saved.pricing.categoryTerms, ['Category term A', 'Category term B']);
-  // A saved service keeps the terms it was saved with, even if the add-on's terms change later.
+  // A saved service keeps the terms it was saved with, even if the add-on's terms change later,
+  // and preserves any custom order the admin set across automatic and custom lines.
   await Product.updateOne({ _id: seo._id }, { terms: ['SEO term changed'] });
-  const resaved = await savePackage({ ...base, id: saved.id, regularPrice: 13000, discountedPrice: 12000, services: sel([seo]), terms: saved.terms }, false, []);
-  assert.deepEqual(resaved.terms, ['Admin line', 'Category term A', 'Category term B', 'SEO term 1', 'SEO term 2']);
+  const reordered = ['SEO term 1', 'Admin line', 'Category term A', 'Category term B', 'SEO term 2'];
+  const resaved = await savePackage({ ...base, id: saved.id, regularPrice: 13000, discountedPrice: 12000, services: sel([seo]), terms: reordered }, false, []);
+  assert.deepEqual(resaved.terms, reordered);
   // Untick the add-on: the form sends only the admin's own lines, and the add-on's automatic lines are gone.
   const unticked = await savePackage({ ...base, id: saved.id, regularPrice: 10000, discountedPrice: 10000, services: [], terms: ['Admin line'] }, false, []);
   assert.deepEqual(unticked.terms, ['Admin line', 'Category term A', 'Category term B']);
