@@ -399,9 +399,10 @@ const automaticTerms = (pricing) => pricing ? [...new Set([...(pricing.categoryT
 // (src/lib/package-pricing.ts addOnLine / isAddOnLine). A line written differently is the admin's own and is
 // left alone; no line is added. Invoices read `pricing`, not these lines.
 const isAddOnLine = (line, name) => {
-  const text = line.trim();
-  const tail = ` × ${name}`;
-  return text === name || (text.endsWith(tail) && /^\d+$/.test(text.slice(0, text.length - tail.length)));
+  const text = line.trim().toLowerCase();
+  const target = name.trim().toLowerCase();
+  const tail = ` × ${target}`;
+  return text === target || (text.endsWith(tail) && /^\d+$/.test(text.slice(0, text.length - tail.length)));
 };
 const withAddOnNumbers = (inclusions, services) => inclusions.map(line => {
   const service = services.find(row => row.isQuantityBased && isAddOnLine(line, row.name));
