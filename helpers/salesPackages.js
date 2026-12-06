@@ -354,7 +354,16 @@ function parseServiceSelection(raw) {
 }
 // A saved service keeps the price it was saved with (only its quantity may change). A new one takes the
 // current catalogue price. A different category, or an explicit refresh, takes every price afresh.
-async function priceFromCatalogue({ category, selection, previous, refresh }) {
+function parseRepriceServiceIds(raw) {
+  if (raw.repriceServiceIds === undefined || raw.repriceServiceIds === null) return [];
+  if (!Array.isArray(raw.repriceServiceIds) || raw.repriceServiceIds.length > MAX_PACKAGE_SERVICES) fail(`Choose at most ${MAX_PACKAGE_SERVICES} add-on services`);
+  return raw.repriceServiceIds.map(id => {
+    if (typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id)) fail('Choose valid add-on services');
+    return id;
+  });
+}
+async function priceFromCatalogue({ category, selection, previous, refresh, refreshServiceIds = [] }) {
+  const refreshIds = new Set(refreshServiceIds);
   const reuse = !!previous?.pricing && previous.category === category.category && !refresh;
   let categoryBasePrice;
   if (reuse) categoryBasePrice = previous.pricing.categoryBasePrice;
@@ -364,7 +373,7 @@ async function priceFromCatalogue({ category, selection, previous, refresh }) {
   }
   // The category's terms follow the same rule as its base price: a saved package keeps the terms it was saved with.
   const categoryTerms = reuse ? [...(previous.pricing.categoryTerms || [])] : [...(category.terms || [])];
-  const frozen = new Map(reuse ? previous.pricing.services.map(row => [row.featureId, row]) : []);
+  const frozen = new Map(reuse ? previous.pricing.services.filter(row => !refreshIds.has(row.featureId)).map(row => [row.featureId, row]) : []);
   const wanted = selection.filter(row => !frozen.has(row.featureId));
   const docs = wanted.length ? await Product.find({ _id: { $in: wanted.map(row => row.featureId) }, ...sellableFeatureFilter(category.category) }).select('serviceName sellingPrice price isQuantityBased terms').lean() : [];
   const live = new Map(docs.map(doc => [String(doc._id), doc]));
@@ -428,7 +437,7 @@ async function savePackage(raw, creating, offers, packagePages = []) {
   const previous = creating ? undefined : existing.find(row => row.id === item.id);
   if (selection !== undefined) {
     if (!item.billing) fail('Choose how this package is billed before pricing it from its category and add-ons');
-    const priced = await priceFromCatalogue({ category, selection, previous, refresh: raw.repriceFromCurrent === true });
+    const priced = await priceFromCatalogue({ category, selection, previous, refresh: raw.repriceFromCurrent === true, refreshServiceIds: parseRepriceServiceIds(raw) });
     if (money(item.regularPrice) !== priced.total) fail('The main price changed. Review the current category and add-on prices.', 409);
     // The admin's own lines are kept; lines this package got automatically last time are dropped first, so an add-on
     // that was removed leaves no terms behind, then the automatic terms of the current selection are added.
