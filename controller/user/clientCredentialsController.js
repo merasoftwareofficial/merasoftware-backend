@@ -3,6 +3,9 @@ const userModel = require('../../models/userModel');
 const CredentialPlatform = require('../../models/credentialPlatformModel');
 const ClientCredential = require('../../models/clientCredentialModel');
 const ClientWorkHistory = require('../../models/clientWorkHistoryModel');
+const OrderProduct = require('../../models/orderProductModel');
+const Transaction = require('../../models/transactionModel');
+const UploadSubmission = require('../../models/uploadSubmissionModel');
 const { encryptSecret, decryptSecret } = require('../../helpers/credentialCrypto');
 const { enqueueWhatsApp, normalizePhone } = require('../../helpers/whatsappQueue');
 const { sendSystemMail } = require('../../helpers/emailController');
@@ -411,6 +414,17 @@ async function sendClientCredentials(req, res) {
       );
     }
 
+    try {
+      await ClientWorkHistory.create({
+        customerId: client._id,
+        date: new Date().toISOString().slice(0, 10),
+        summary: `Sent ${subject} via ${channel.toUpperCase()}`,
+        createdBy: req.userId || null,
+      });
+    } catch {
+      // Activity logging must never block credential dispatch
+    }
+
     return res.status(200).json({
       success: true,
       error: false,
@@ -431,13 +445,151 @@ async function listClientWorkHistory(req, res) {
     const client = await ensureClient(req.params.customerId, res);
     if (!client) return;
 
-    const rows = await ClientWorkHistory.find({ customerId: client._id })
-      .sort({ date: -1, createdAt: -1 })
-      .lean();
+    const [orders, transactions, uploads, userDoc, credentials, manualLogs] = await Promise.all([
+      OrderProduct.find({ userId: client._id, orderVisibility: { $ne: 'deleted' } })
+        .populate('productId', 'serviceName productName')
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
+      Transaction.find({
+        userId: client._id,
+        status: 'completed',
+        paymentMethod: { $nin: ['demo', 'allocation'] },
+      })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
+      UploadSubmission.find({ ownerId: client._id, status: 'succeeded' })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
+      userModel.findById(client._id).select('documents').lean(),
+      ClientCredential.find({ customerId: client._id })
+        .sort({ updatedAt: -1 })
+        .limit(30)
+        .lean(),
+      ClientWorkHistory.find({ customerId: client._id })
+        .sort({ date: -1, createdAt: -1 })
+        .limit(30)
+        .lean(),
+    ]);
+
+    const timeline = [];
+    const toIsoDate = (dt) => {
+      const parsed = dt ? new Date(dt) : null;
+      return parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : '';
+    };
+    const toTs = (dt) => {
+      const parsed = dt ? new Date(dt) : null;
+      return parsed && !Number.isNaN(parsed.getTime()) ? parsed.getTime() : 0;
+    };
+
+    orders.forEach((order) => {
+      const label =
+        order.title ||
+        order.productId?.serviceName ||
+        order.productId?.productName ||
+        'Project / Plan';
+      const isPlan = Boolean(order.planStatus || order.servicePlanStatus || order.isPlan);
+      const kind = isPlan ? 'Plan' : 'Project';
+      timeline.push({
+        id: `order_start_${order._id}`,
+        date: toIsoDate(order.createdAt),
+        timestamp: toTs(order.createdAt),
+        category: kind,
+        summary: `Started ${kind}: ${label}`,
+        targetTab: 'projects',
+        targetId: String(order._id),
+        isPlan,
+      });
+
+      if (order.orderVisibility === 'completed' || Number(order.projectProgress) >= 100) {
+        const doneAt = order.updatedAt || order.createdAt;
+        timeline.push({
+          id: `order_done_${order._id}`,
+          date: toIsoDate(doneAt),
+          timestamp: toTs(doneAt),
+          category: kind,
+          summary: `Completed ${kind}: ${label}`,
+          targetTab: 'projects',
+          targetId: String(order._id),
+          isPlan,
+        });
+      }
+    });
+
+    transactions.forEach((tx) => {
+      const amountText = Number(tx.amount || 0).toLocaleString('en-IN');
+      const desc = tx.description ? ` — ${tx.description}` : '';
+      timeline.push({
+        id: `tx_${tx._id}`,
+        date: toIsoDate(tx.createdAt),
+        timestamp: toTs(tx.createdAt),
+        category: 'Payment',
+        summary: `Payment ₹${amountText}${desc}`,
+        targetTab: 'payments',
+      });
+    });
+
+    uploads.forEach((up) => {
+      const count = Number(up.completedFiles || up.totalFiles || 0);
+      timeline.push({
+        id: `upload_${up._id}`,
+        date: toIsoDate(up.createdAt),
+        timestamp: toTs(up.createdAt),
+        category: 'Upload',
+        summary: `Client uploaded ${count} file${count === 1 ? '' : 's'}`,
+        targetTab: up.orderId ? 'projects' : null,
+        targetId: up.orderId ? String(up.orderId) : null,
+      });
+    });
+
+    (userDoc?.documents || []).forEach((doc, idx) => {
+      const docTime = doc.createdAt || doc.uploadedAt || doc.sentAt;
+      const docType = doc.type ? `${doc.type}: ` : '';
+      timeline.push({
+        id: `doc_${doc._id || idx}`,
+        date: toIsoDate(docTime),
+        timestamp: toTs(docTime),
+        category: 'Document',
+        summary: `Sent ${docType}${doc.name || 'Document'}`,
+        targetTab: 'documents',
+      });
+    });
+
+    credentials.forEach((cred) => {
+      const hasLogin = Boolean(cred.username || cred.encryptedPassword);
+      const hasSetup = cred.setupData && Object.values(cred.setupData).some((v) => String(v || '').trim());
+      const detail = hasLogin && hasSetup ? 'Login & Setup' : hasLogin ? 'Login' : 'Setup';
+      const ts = cred.updatedAt || cred.createdAt;
+      timeline.push({
+        id: `cred_${cred._id}`,
+        date: toIsoDate(ts),
+        timestamp: toTs(ts),
+        category: 'Setup',
+        summary: `Saved ${cred.platform} (${detail})`,
+        targetTab: null,
+      });
+    });
+
+    manualLogs.forEach((entry) => {
+      const ts = entry.createdAt || (entry.date ? `${entry.date}T00:00:00Z` : null);
+      timeline.push({
+        id: `log_${entry._id}`,
+        date: entry.date || toIsoDate(entry.createdAt),
+        timestamp: toTs(ts),
+        category: entry.summary?.startsWith('Sent ') ? 'Setup' : 'Note',
+        summary: entry.summary,
+        targetTab: null,
+      });
+    });
+
+    timeline.sort((a, b) => b.timestamp - a.timestamp);
+
     return res.status(200).json({
       success: true,
       error: false,
-      data: rows.map(toHistoryDto),
+      data: timeline,
     });
   } catch (error) {
     console.error('Error listing client work history:', error);
