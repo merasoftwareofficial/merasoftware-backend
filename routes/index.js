@@ -249,6 +249,8 @@ router.post("/admin/clients/:customerId/vault-credentials", authToken, clientVau
 router.put("/admin/clients/:customerId/vault-credentials/:credentialId", authToken, clientVaultCtrl.updateClientCredential);
 router.delete("/admin/clients/:customerId/vault-credentials/:credentialId", authToken, clientVaultCtrl.deleteClientCredential);
 router.post("/admin/clients/:customerId/vault-credentials/send", authToken, clientVaultCtrl.sendClientCredentials);
+router.get("/admin/clients/:customerId/business-profile", authToken, clientVaultCtrl.getClientBusinessProfile);
+router.put("/admin/clients/:customerId/business-profile", authToken, clientVaultCtrl.updateClientBusinessProfile);
 router.get("/admin/clients/:customerId/work-history", authToken, clientVaultCtrl.listClientWorkHistory);
 router.post("/admin/clients/:customerId/work-history", authToken, clientVaultCtrl.createClientWorkHistory);
 router.put("/admin/clients/:customerId/work-history/:entryId", authToken, clientVaultCtrl.updateClientWorkHistory);

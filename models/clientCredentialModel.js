@@ -13,14 +13,19 @@ const clientCredentialSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    platformKey: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     username: {
       type: String,
-      required: true,
+      default: '',
       trim: true,
     },
     encryptedPassword: {
       type: String,
-      required: true,
+      default: '',
     },
     url: {
       type: String,
@@ -31,6 +36,10 @@ const clientCredentialSchema = new mongoose.Schema(
       type: String,
       default: '',
       trim: true,
+    },
+    setupData: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
     },
     updatedBy: {
       type: mongoose.Schema.Types.ObjectId,

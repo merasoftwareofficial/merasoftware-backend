@@ -178,6 +178,11 @@ const userSchema = new mongoose.Schema({
         type: [clientDocumentSchema],
         default: []
     },
+    // Shared Business Profile details for Credentials & Setup workspace.
+    setupBusinessProfile: {
+        type: mongoose.Schema.Types.Mixed,
+        default: {}
+    },
      bankAccounts: [
     {
       bankName: String,

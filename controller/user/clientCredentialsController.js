@@ -38,14 +38,31 @@ async function ensureClient(customerId, res) {
   return client;
 }
 
+function sanitizeSetupData(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean = {};
+  Object.entries(raw).forEach(([key, val]) => {
+    const k = String(key || '').trim();
+    if (!k) return;
+    clean[k] = String(val ?? '').trim();
+  });
+  return clean;
+}
+
+function hasAnySetupValue(setupData) {
+  return Object.values(setupData || {}).some((val) => String(val || '').trim().length > 0);
+}
+
 function toCredentialDto(doc) {
   return {
     id: String(doc._id),
     platform: doc.platform,
-    username: doc.username,
-    password: decryptSecret(doc.encryptedPassword),
+    platformKey: doc.platformKey || '',
+    username: doc.username || '',
+    password: doc.encryptedPassword ? decryptSecret(doc.encryptedPassword) : '',
     url: doc.url || '',
     note: doc.note || '',
+    setupData: doc.setupData && typeof doc.setupData === 'object' ? doc.setupData : {},
     updatedAt: doc.updatedAt,
   };
 }
@@ -199,26 +216,37 @@ async function createClientCredential(req, res) {
     if (!client) return;
 
     const platform = String(req.body?.platform || '').trim();
+    const platformKey = String(req.body?.platformKey || '').trim();
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '').trim();
     const url = String(req.body?.url || '').trim();
     const note = String(req.body?.note || '').trim();
+    const setupData = sanitizeSetupData(req.body?.setupData);
 
-    if (!platform || !username || !password) {
+    if (!platform) {
       return res.status(400).json({
         success: false,
         error: true,
-        message: 'Platform, username, and password are required',
+        message: 'Platform is required',
+      });
+    }
+    if (!username && !password && !hasAnySetupValue(setupData)) {
+      return res.status(400).json({
+        success: false,
+        error: true,
+        message: 'Please enter login credentials or setup details',
       });
     }
 
     const created = await ClientCredential.create({
       customerId: client._id,
       platform,
+      platformKey,
       username,
-      encryptedPassword: encryptSecret(password),
+      encryptedPassword: password ? encryptSecret(password) : '',
       url,
       note,
+      setupData,
       updatedBy: req.userId || null,
     });
 
@@ -241,16 +269,25 @@ async function updateClientCredential(req, res) {
 
     const { credentialId } = req.params;
     const platform = String(req.body?.platform || '').trim();
+    const platformKey = String(req.body?.platformKey || '').trim();
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '').trim();
     const url = String(req.body?.url || '').trim();
     const note = String(req.body?.note || '').trim();
+    const setupData = sanitizeSetupData(req.body?.setupData);
 
-    if (!platform || !username || !password) {
+    if (!platform) {
       return res.status(400).json({
         success: false,
         error: true,
-        message: 'Platform, username, and password are required',
+        message: 'Platform is required',
+      });
+    }
+    if (!username && !password && !hasAnySetupValue(setupData)) {
+      return res.status(400).json({
+        success: false,
+        error: true,
+        message: 'Please enter login credentials or setup details',
       });
     }
 
@@ -259,10 +296,12 @@ async function updateClientCredential(req, res) {
       {
         $set: {
           platform,
+          platformKey,
           username,
-          encryptedPassword: encryptSecret(password),
+          encryptedPassword: password ? encryptSecret(password) : '',
           url,
           note,
+          setupData,
           updatedBy: req.userId || null,
         },
       },
@@ -491,6 +530,55 @@ async function deleteClientWorkHistory(req, res) {
   }
 }
 
+// ── Client Business Profile (Shared Setup Details) ───────────────────────────
+
+async function getClientBusinessProfile(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const client = await userModel
+      .findOne({ _id: req.params.customerId, roles: 'customer' })
+      .select('_id setupBusinessProfile')
+      .lean();
+    if (!client) {
+      return res.status(404).json({ success: false, error: true, message: 'Client not found' });
+    }
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: client.setupBusinessProfile && typeof client.setupBusinessProfile === 'object' ? client.setupBusinessProfile : {},
+    });
+  } catch (error) {
+    console.error('Error loading client business profile:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function updateClientBusinessProfile(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const profile = sanitizeSetupData(req.body?.profile ?? req.body);
+    const updated = await userModel
+      .findOneAndUpdate(
+        { _id: req.params.customerId, roles: 'customer' },
+        { $set: { setupBusinessProfile: profile } },
+        { new: true }
+      )
+      .select('_id setupBusinessProfile')
+      .lean();
+    if (!updated) {
+      return res.status(404).json({ success: false, error: true, message: 'Client not found' });
+    }
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: updated.setupBusinessProfile || {},
+    });
+  } catch (error) {
+    console.error('Error updating client business profile:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
 module.exports = {
   listPlatforms,
   createPlatform,
@@ -500,6 +588,8 @@ module.exports = {
   updateClientCredential,
   deleteClientCredential,
   sendClientCredentials,
+  getClientBusinessProfile,
+  updateClientBusinessProfile,
   listClientWorkHistory,
   createClientWorkHistory,
   updateClientWorkHistory,
