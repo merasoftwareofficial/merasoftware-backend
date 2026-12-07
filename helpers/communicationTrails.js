@@ -143,7 +143,11 @@ function normalizeInstantBlock(raw = {}) {
 function normalizeReminderStep(raw = {}) {
   const st = raw && typeof raw === 'object' ? raw : {};
   const amount = Number(st.amount);
+  const rawLibId = typeof st.libraryId === 'string' && HEX24_RE.test(st.libraryId.trim()) ? st.libraryId.trim().toLowerCase() : '';
+  const rawLibName = typeof st.libraryName === 'string' ? st.libraryName.trim().slice(0, 100) : '';
   return {
+    ...(rawLibId ? { libraryId: rawLibId } : {}),
+    ...(rawLibName ? { libraryName: rawLibName } : {}),
     amount: Number.isFinite(amount) ? Math.max(0, amount) : 3,
     unit: st.unit === 'hours' ? 'hours' : 'days',
     pos: st.pos === 'on' || st.pos === 'after' ? st.pos : 'before',
@@ -740,6 +744,8 @@ async function deleteTrail(id) {
 
 module.exports = {
   resolveActionControls,
+  cleanChannel,
+  unescapePlaceholders,
   normalizeMessageBlock,
   normalizeInstantBlock,
   normalizeReminderStep,

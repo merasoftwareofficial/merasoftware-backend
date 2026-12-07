@@ -132,4 +132,176 @@ async function recordOnTimeline(draftId) {
   } } });
 }
 
-module.exports = { prepare, prepareNotNow, messageTypes, changeMessageType, recordOnTimeline };
+async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message' } = {}, actorId = null) {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) fail('Please write a message first.', 400);
+  const cleanChannel = ['whatsapp', 'email', 'both'].includes(channel) ? channel : 'whatsapp';
+  const cleanSubject = String(subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
+  if (cleanChannel !== 'whatsapp' && !cleanSubject) fail('Please enter an email subject.', 400);
+
+  const type = TYPES[event] || TYPES['lead.message'];
+  const values = type ? await type.values(lead) : { name: greetingName(lead) };
+  const requiredLinks = type?.requiredLinks ? type.requiredLinks(lead) : [];
+  const to = emailOf(lead) ? [emailOf(lead)] : [];
+  if (cleanChannel === 'email' && !to.length) fail('Lead has no valid email address.', 409);
+  if (cleanChannel === 'whatsapp' && !lead.phone) fail('Lead has no WhatsApp number.', 409);
+
+  const dedupeKey = `lead-direct:${String(lead._id)}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+  const { sendSystemMail } = require('./emailController');
+  const status = await sendSystemMail(
+    'reminder.automated',
+    {
+      reviewed: true,
+      to,
+      phone: lead.phone,
+      leadId: lead._id,
+      subject: cleanSubject || byKey.get(event)?.label || 'Message',
+      text: cleanText,
+      values,
+      requiredLinks,
+    },
+    dedupeKey,
+    '/admin/leads',
+    { channel: cleanChannel },
+  );
+  if (status === 'not-sent') fail('This lead cannot be reached on the selected channel.', 409);
+
+  const now = new Date();
+  const channelText = cleanChannel === 'both' ? 'Email sent, WhatsApp queued' : cleanChannel === 'email' ? 'Email sent' : 'WhatsApp queued';
+  await Lead.updateOne(
+    { _id: lead._id },
+    {
+      $push: {
+        followUps: {
+          note: `Message: ${byKey.get(event)?.label || 'Direct message'}. ${channelText}.`,
+          badge: lead.status,
+          date: now,
+          createdAt: now,
+          createdBy: actorId || undefined,
+        },
+      },
+    },
+  );
+  return { status, channel: cleanChannel };
+}
+
+async function resolveEditableSystemOption(event, typeMeta) {
+  const { EmailTemplate } = require('../models/emailControlModel');
+  const { systemTemplate } = require('./emailTemplates');
+  const trailBridge = require('./trailReviewBridge');
+  const { channelFor } = require('./emailCatalog');
+
+  const active = await trailBridge.activeTrailForEvent(event).catch(() => ({ migrated: false }));
+  if (active?.migrated && active.trail && trailBridge.isTrailActiveForAudience(active.trail, active.audience, event)) {
+    const tpl = await trailBridge.resolveTrailTemplate(active.trail._id, active.audience, null, event).catch(() => null);
+    if (tpl) {
+      const ch = await trailBridge.trailChannelForDraft({
+        trailId: active.trail._id,
+        trailAudience: active.audience,
+        event,
+        sourceTemplateId: tpl._id,
+      }).catch(() => null);
+      return {
+        id: event,
+        label: typeMeta.label,
+        note: typeMeta.note || '',
+        channel: ['whatsapp', 'email', 'both'].includes(ch) ? ch : 'whatsapp',
+        subject: String(tpl.subject || ''),
+        text: String(tpl.text || ''),
+        templateId: String(tpl._id),
+        templateName: tpl.name || typeMeta.label,
+        trailId: String(active.trail._id),
+        trailAudience: active.audience || 'client',
+        system: false,
+      };
+    }
+  }
+
+  const policy = await EmailPolicy.findOne({ event }).lean();
+  const chosen = policy?.defaultTemplate ? await EmailTemplate.findOne({ _id: policy.defaultTemplate, event }).lean() : null;
+  const tpl = chosen || await systemTemplate(event).catch(() => null);
+  if (!tpl) return null;
+  const ch = ['whatsapp', 'email', 'both'].includes(policy?.channel) ? policy.channel : (channelFor(event) || 'whatsapp');
+  return {
+    id: event,
+    label: typeMeta.label,
+    note: typeMeta.note || '',
+    channel: ch,
+    subject: String(tpl.subject || ''),
+    text: String(tpl.text || ''),
+    templateId: String(tpl._id),
+    templateName: tpl.name || typeMeta.label,
+    trailId: null,
+    trailAudience: null,
+    system: Boolean(tpl.system),
+  };
+}
+
+async function getSystemMessageOptions(lead) {
+  const eligible = Object.entries(TYPES)
+    .filter(([, type]) => !type.fits || type.fits(lead))
+    .map(([id, type]) => ({
+      id,
+      label: byKey.get(id)?.label || id,
+      note: type.note || '',
+    }));
+  const resolved = await Promise.all(eligible.map(t => resolveEditableSystemOption(t.id, t).catch(() => null)));
+  return resolved.filter(Boolean);
+}
+
+async function saveSystemMessageOption(lead, event, { name, channel, subject, text } = {}) {
+  const type = TYPES[event];
+  if (!type) fail('Unknown system message.', 404);
+  if (type.fits && !type.fits(lead)) fail('This system message is not available for this lead.', 400);
+
+  const cleanText = String(text || '').trim();
+  if (!cleanText) fail('Please write a message first.', 400);
+  const cleanChannel = ['whatsapp', 'email', 'both'].includes(channel) ? channel : 'whatsapp';
+  const cleanSubject = String(subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
+  if (cleanChannel !== 'whatsapp' && !cleanSubject) fail('Please enter an email subject.', 400);
+
+  const meta = { id: event, label: byKey.get(event)?.label || event, note: type.note || '' };
+  const current = await resolveEditableSystemOption(event, meta);
+  if (!current) fail('System message template not found.', 404);
+
+  const nextName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 100) : current.templateName;
+
+  if (current.trailId) {
+    await require('./trailReviewBridge').updateTrailTemplate({
+      trailId: current.trailId,
+      trailAudience: current.trailAudience || 'client',
+      templateId: current.templateId,
+      event,
+      name: nextName,
+      channel: cleanChannel,
+      subject: cleanSubject || current.subject || meta.label,
+      text: cleanText,
+    });
+  } else {
+    const { EmailTemplate } = require('../models/emailControlModel');
+    const setFields = {
+      subject: cleanSubject || current.subject || meta.label,
+      text: cleanText,
+      ...(!current.system && nextName ? { name: nextName } : {}),
+    };
+    await EmailTemplate.updateOne({ _id: current.templateId }, { $set: setFields });
+    await EmailPolicy.findOneAndUpdate(
+      { event },
+      { $set: { channel: cleanChannel } },
+      { upsert: true },
+    );
+  }
+
+  return resolveEditableSystemOption(event, meta);
+}
+
+module.exports = {
+  prepare,
+  prepareNotNow,
+  messageTypes,
+  changeMessageType,
+  recordOnTimeline,
+  sendDirectLeadMessage,
+  getSystemMessageOptions,
+  saveSystemMessageOption,
+};

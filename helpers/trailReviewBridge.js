@@ -312,10 +312,19 @@ async function createTrailTemplate({ trailId, trailAudience, trailTrigger, event
   writeStageInstant(trail, stageIndex, aud, nextBlock);
   await trail.save();
   const saved = nextBlock.templates.find(t => t.id === newId) || newTpl;
+  await require('./communicationMessageLibrary').createLibraryItem({
+    id: saved.id,
+    kind: 'template',
+    audience: aud,
+    name: saved.name,
+    channel: saved.channel,
+    subject: saved.subject,
+    text: saved.text,
+  }, trail.createdBy).catch(() => null);
   return templateWithDocs(toReviewTemplate(saved, event, trail.updatedAt));
 }
 
-async function updateTrailTemplate({ trailId, trailAudience, trailTrigger, templateId, event, name, subject, text, expectedUpdatedAt }) {
+async function updateTrailTemplate({ trailId, trailAudience, trailTrigger, templateId, event, name, channel, subject, text, expectedUpdatedAt }) {
   if (!trailId || !mongoose.isValidObjectId(trailId)) throw fail('Automated message trail not found', 404);
   if (typeof name !== 'string' || !name.trim() || name.length > 100) throw fail('Template name is required (up to 100 characters)', 400);
   const trail = await Trail.findById(trailId);
@@ -327,9 +336,11 @@ async function updateTrailTemplate({ trailId, trailAudience, trailTrigger, templ
   const wanted = String(templateId || '').trim().toLowerCase();
   const idx = block.templates.findIndex(t => String(t.id).toLowerCase() === wanted);
   if (idx < 0) throw fail('Template not found', 404);
+  const validChannel = ['whatsapp', 'email', 'both'].includes(channel) ? channel : null;
   const nextTemplates = block.templates.map((t, i) => (i === idx ? {
     ...t,
     name: name.trim().slice(0, 100),
+    ...(validChannel ? { channel: validChannel } : {}),
     subject: String(subject || '').trim().slice(0, 300),
     text: String(text || '').trim(),
   } : t));
@@ -338,6 +349,12 @@ async function updateTrailTemplate({ trailId, trailAudience, trailTrigger, templ
   await trail.save();
   const updated = nextBlock.templates[idx];
   if (updated.isDefault) await syncDefaultTemplateRule(trail, aud, updated, stageTriggers);
+  await require('./communicationMessageLibrary').updateLibraryItem(updated.id, {
+    name: updated.name,
+    channel: updated.channel,
+    subject: updated.subject,
+    text: updated.text,
+  }).catch(() => null);
   return templateWithDocs(toReviewTemplate(updated, event, trail.updatedAt));
 }
 
@@ -357,7 +374,9 @@ async function renameTrailTemplate({ trailId, trailAudience, trailTrigger, templ
   const nextBlock = normalizeMessageBlock({ ...block, templates: nextTemplates });
   writeStageInstant(trail, stageIndex, aud, nextBlock);
   await trail.save();
-  return templateWithDocs(toReviewTemplate(nextBlock.templates[idx], event, trail.updatedAt));
+  const renamed = nextBlock.templates[idx];
+  await require('./communicationMessageLibrary').updateLibraryItem(renamed.id, { name: renamed.name }).catch(() => null);
+  return templateWithDocs(toReviewTemplate(renamed, event, trail.updatedAt));
 }
 
 async function deleteTrailTemplate({ trailId, trailAudience, trailTrigger, event, templateId, replacementTemplateId, expectedUpdatedAt }) {

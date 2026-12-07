@@ -302,6 +302,8 @@ router.post("/admin/final-message/prepare", authToken, require('../controller/le
 router.post("/admin/leads/:leadId/final-message", authToken, require('../controller/lead/finalMessage').prepareOneController);
 router.post("/admin/leads/:leadId/final-message/stop", authToken, require('../controller/lead/finalMessage').stopController);
 router.post("/admin/leads/:leadId/message", authToken, require('../controller/lead/leadMessage'));
+router.get("/admin/leads/:leadId/message-options", authToken, require('../controller/lead/leadMessage').optionsController);
+router.put("/admin/leads/:leadId/message-options/:event", authToken, require('../controller/lead/leadMessage').saveOptionController);
 // Trash (soft-delete) system — admin only. Lead trash reuses the DELETE /admin/leads/:leadId
 // route above (now soft-deletes). Distinct /admin/trash* paths, no shadowing.
 router.post("/admin/clients/:customerId/trash", authToken, trashClientController);

@@ -165,7 +165,7 @@ const ACTIONS = {
   'project.created': {
     label: 'Project / Plan / Package Created',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires whenever a project, plan, or package order is created (by admin or client — paid or unpaid). Use "Send only if: Payment is still unpaid" to target only unpaid creations.',
+    when: 'Fires the first time a project, plan, or package order is created (separate from Started). Use "Send only if: Payment is still unpaid" to send only when payment is not recorded yet.',
     entityType: 'order',
     trigger: true,
     canStop: true,
@@ -220,9 +220,9 @@ const ACTIONS = {
     defaultStopOn: ['payment.received'],
   },
   'project.cancelled': {
-    label: 'Project cancelled',
+    label: 'Project / Plan / Package Cancelled',
     folder: 'Projects, Plans & Packages',
-    when: 'When an admin cancels a project order.',
+    when: 'When an admin cancels a project, package, or plan order.',
     entityType: 'order',
     trigger: true,
     canStop: true,
@@ -232,7 +232,7 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
   },
   'project.deactivated': {
-    label: 'Project deactivated (inactivity)',
+    label: 'Project / One-Time Package Deactivated (Inactivity)',
     folder: 'Projects, Plans & Packages',
     when: 'When a paid one-time project is soft-locked after inactivity days without completing.',
     entityType: 'order',
@@ -244,7 +244,7 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
   },
   'project.upgraded': {
-    label: 'Project complimentary upgrade',
+    label: 'Project / One-Time Package Complimentary Upgrade',
     folder: 'Projects, Plans & Packages',
     when: 'When an admin gives a free complimentary upgrade on a project.',
     entityType: 'order',
@@ -298,7 +298,7 @@ const ACTIONS = {
     defaultStopOn: ['upload.completed', 'payment.received'],
   },
   'plan.requested': {
-    label: 'Plan requested',
+    label: 'Plan / Package Requested',
     folder: 'Projects, Plans & Packages',
     when: 'When a visitor or client requests a plan or checks a plan/package quote.',
     entityType: 'none',
@@ -321,7 +321,7 @@ const ACTIONS = {
     systemActions: PLAN_ACTIONS,
   },
   'plan.closed': {
-    label: 'Plan closed / renewal stopped',
+    label: 'Plan / Package Closed (Renewal Stopped)',
     folder: 'Projects, Plans & Packages',
     when: 'When a client or system stops automatic renewal of a service plan.',
     entityType: 'order',
@@ -632,7 +632,7 @@ const ACTIONS = {
     systemActions: FLOW_ONLY_ACTIONS,
   },
   'plan.expired': {
-    label: 'Plan / Package Expired',
+    label: 'Project / Plan / Package Expired',
     folder: 'Projects, Plans & Packages',
     when: 'When a monthly plan or package expires (can filter by remaining portal upload limit).',
     entityType: 'order',

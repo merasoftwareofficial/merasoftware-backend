@@ -6,6 +6,7 @@ const Lead = require('../models/leadModel');
 const { ACTIONS } = require('../helpers/actionEvents');
 const { createRule, updateRule, setRuleEnabled, deleteRule } = require('../helpers/actionRules');
 const { listTrails, createTrail, updateTrail, setTrailEnabled, deleteTrail } = require('../helpers/communicationTrails');
+const { listLibrary, createLibraryItem, updateLibraryItem, deleteLibraryItem } = require('../helpers/communicationMessageLibrary');
 const { enrollPendingInvoices, syncActiveOrdersAndInvoices } = require('../helpers/actionRuleWorker');
 
 // Mounted under /api/auto-reply/action-rules (admin only, via routes/autoReply.js).
@@ -20,6 +21,11 @@ router.post('/trails', handle(req => createTrail(req.body || {}, req.userId)));
 router.put('/trails/:id', handle(req => updateTrail(req.params.id, req.body || {}, req.userId)));
 router.post('/trails/:id/enabled', handle(req => setTrailEnabled(req.params.id, !!req.body?.enabled)));
 router.post('/trails/:id/delete', handle(req => deleteTrail(req.params.id)));
+
+router.get('/library', handle(req => listLibrary({ kind: req.query.kind, audience: req.query.audience })));
+router.post('/library', handle(req => createLibraryItem(req.body || {}, req.userId)));
+router.put('/library/:id', handle(req => updateLibraryItem(req.params.id, req.body || {}, req.userId)));
+router.post('/library/:id/delete', handle(req => deleteLibraryItem(req.params.id)));
 
 router.get('/', handle(() => ActionRule.find().sort({ createdAt: -1 }).lean()));
 router.post('/', handle(req => createRule(req.body || {}, req.userId)));
