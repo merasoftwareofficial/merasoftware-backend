@@ -241,8 +241,9 @@ async function purchasePackage({ userId, packageId, choice, quoteKey, dueNow, cr
     await after('team notice', () => require('./emailController').sendReservationMail('package.purchase.admin', { packageName: commercial.agreement.package?.name,
       price: finalPrice, dueNow: purchase.dueNow, walletPaid: purchase.walletPaid, upiPending: purchase.upiPending,
       upiReference: purchase.upiPending > 0 ? upiReference : '' }, fresh, `package-purchase:${order._id}`));
+    await after('action project.created', () => require('./actionEvents').projectCreated(order));
     if (order.orderVisibility === 'approved') {
-      await after('action package.purchased', () => require('./actionEvents').packagePurchased(order));
+      await after('action plan.started', () => require('./actionEvents').planStarted(order));
     }
   });
   return { orderId: String(order._id), invoiceId: String(invoice._id), approved: order.orderVisibility === 'approved', reused: false, promoted,
@@ -279,6 +280,7 @@ async function purchaseMonthlyPackage({ userId, packageId, item, commercial, pro
   await schedule(async () => {
     const fresh = await User.findById(userId);
     if (promoted) await after('Won lead', () => require('./wonLead').ensureWonLead(fresh));
+    await after('action project.created', () => require('./actionEvents').projectCreated(order));
     await after('plan mails', () => require('./servicePlanNotifications').preparePurchaseMails(order._id, { walletPaid, upiPending, upiReference: upiPending > 0 ? upiReference : '' }));
   });
   return { orderId: String(order._id), invoiceId: String(invoice._id), approved: started.orderVisibility === 'approved', reused: false, promoted, plan: true,

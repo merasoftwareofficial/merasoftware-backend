@@ -382,6 +382,7 @@ async function list(options = {}) {
         when: meta.when || '',
         entityType: meta.entityType || 'none',
         supportsScope: !!meta.supportsScope,
+        supportsPackageRules: !!meta.supportsPackageRules,
         supportsProgress: !!meta.supportsProgress,
         supportsLimit: !!meta.supportsLimit,
         canStop: !!meta.canStop,

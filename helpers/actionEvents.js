@@ -39,8 +39,7 @@ const PLAN_EXPIRED_ACTIONS = [...CRM_FLOW_ACTIONS, 'plan.stop_renewal'];
 
 const FOLDERS = [
   'Payments & Invoices',
-  'Projects & Previews',
-  'Plans & Packages',
+  'Projects, Plans & Packages',
   'Data Uploads & Documents',
   'Leads, Offers & Reservations',
   'Login, Profile, Accounts & Support',
@@ -59,6 +58,7 @@ const ACTIONS = {
     entityType: 'invoice',
     trigger: true,
     supportsScope: true,
+    supportsPackageRules: true,
     supportsProjectedBilling: true,
     baseDates: ['due_date', 'grace_end_date', 'trigger_date'],
     conditions: INVOICE_DUE_CONDITIONS,
@@ -72,6 +72,7 @@ const ACTIONS = {
     entityType: 'order',
     trigger: true,
     supportsScope: true,
+    supportsPackageRules: true,
     supportsProgress: true,
     baseDates: ['due_date', 'deactivation_date', 'trigger_date'],
     conditions: INVOICE_DUE_CONDITIONS,
@@ -160,11 +161,11 @@ const ACTIONS = {
     systemActions: FLOW_ONLY_ACTIONS,
   },
 
-  // 2. Projects & Previews
+  // 2. Projects, Plans & Packages (SSOT unified lifecycle)
   'project.created': {
-    label: 'Project created',
-    folder: 'Projects & Previews',
-    when: 'When a new project is created by an admin, requested by a client, or started from a package.',
+    label: 'Project / Plan / Package Created',
+    folder: 'Projects, Plans & Packages',
+    when: 'Fires whenever a project, plan, or package order is created (by admin or client — paid or unpaid). Use "Send only if: Payment is still unpaid" to target only unpaid creations.',
     entityType: 'order',
     trigger: true,
     canStop: true,
@@ -175,10 +176,26 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
     defaultStopOn: ['payment.received'],
   },
+  'plan.started': {
+    label: 'Project / Plan / Package Started (Approved & Active)',
+    folder: 'Projects, Plans & Packages',
+    when: 'Fires once when any project, plan, or package becomes approved & active (payment recorded/approved, free, or pay-later approved — skips pending UPI).',
+    entityType: 'order',
+    trigger: true,
+    canStop: true,
+    supportsScope: true,
+    supportsPackageRules: true,
+    supportsLimit: true,
+    supportsProjectedBilling: true,
+    baseDates: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date'],
+    conditions: PLAN_ACTIVE_CONDITIONS,
+    systemActions: PLAN_ACTIONS,
+    defaultStopOn: ['upload.completed', 'payment.received'],
+  },
   'project.step_updated': {
-    label: 'Project step update',
-    folder: 'Projects & Previews',
-    when: 'When project steps or progress % change (use Progress >= X% or Installment due for milestone reminders).',
+    label: 'Project / One-Time Package Progress Updated (Steps / %)',
+    folder: 'Projects, Plans & Packages',
+    when: 'When a custom project or one-time package step is updated or progress % changes (use Progress >= X% or Installment due for milestone reminders).',
     entityType: 'order',
     trigger: true,
     canStop: true,
@@ -190,9 +207,9 @@ const ACTIONS = {
     defaultStopOn: ['payment.received', 'project.completed'],
   },
   'project.completed': {
-    label: 'Project completed',
-    folder: 'Projects & Previews',
-    when: 'When a project reaches 100% progress.',
+    label: 'Project / One-Time Package Completed (100%)',
+    folder: 'Projects, Plans & Packages',
+    when: 'When a custom project or one-time package reaches 100% progress.',
     entityType: 'order',
     trigger: true,
     canStop: true,
@@ -204,7 +221,7 @@ const ACTIONS = {
   },
   'project.cancelled': {
     label: 'Project cancelled',
-    folder: 'Projects & Previews',
+    folder: 'Projects, Plans & Packages',
     when: 'When an admin cancels a project order.',
     entityType: 'order',
     trigger: true,
@@ -216,7 +233,7 @@ const ACTIONS = {
   },
   'project.deactivated': {
     label: 'Project deactivated (inactivity)',
-    folder: 'Projects & Previews',
+    folder: 'Projects, Plans & Packages',
     when: 'When a paid one-time project is soft-locked after inactivity days without completing.',
     entityType: 'order',
     trigger: true,
@@ -228,7 +245,7 @@ const ACTIONS = {
   },
   'project.upgraded': {
     label: 'Project complimentary upgrade',
-    folder: 'Projects & Previews',
+    folder: 'Projects, Plans & Packages',
     when: 'When an admin gives a free complimentary upgrade on a project.',
     entityType: 'order',
     trigger: true,
@@ -239,7 +256,7 @@ const ACTIONS = {
   },
   'preview.updated': {
     label: 'Website preview updated or shared',
-    folder: 'Projects & Previews',
+    folder: 'Projects, Plans & Packages',
     when: 'When a project website preview is configured, uploaded, shared, or cleaned up.',
     entityType: 'none',
     trigger: true,
@@ -248,31 +265,15 @@ const ACTIONS = {
     conditions: ALWAYS_ONLY,
     systemActions: CRM_FLOW_ACTIONS,
   },
-
-  // 3. Plans & Packages
-  'plan.started': {
-    label: 'Plan / Package Started',
-    folder: 'Plans & Packages',
-    when: 'Runs when a plan or package is paid, approved, or started by admin (skips pending UPI).',
-    entityType: 'order',
-    trigger: true,
-    canStop: true,
-    supportsScope: true,
-    supportsLimit: true,
-    supportsProjectedBilling: true,
-    baseDates: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date'],
-    conditions: PLAN_ACTIVE_CONDITIONS,
-    systemActions: PLAN_ACTIONS,
-    defaultStopOn: ['upload.completed', 'payment.received'],
-  },
   'plan.purchased': {
     label: 'Service plan purchased',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When a client purchases a service plan from the portal.',
     entityType: 'order',
     trigger: true,
     hidden: true,
     supportsScope: true,
+    supportsPackageRules: true,
     supportsLimit: true,
     supportsProjectedBilling: true,
     baseDates: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date'],
@@ -282,12 +283,13 @@ const ACTIONS = {
   },
   'package.purchased': {
     label: 'Package purchased',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When a client buys a sales package.',
     entityType: 'order',
     trigger: true,
     aliasOf: 'plan.started',
     supportsScope: true,
+    supportsPackageRules: true,
     supportsLimit: true,
     supportsProjectedBilling: true,
     baseDates: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date'],
@@ -297,7 +299,7 @@ const ACTIONS = {
   },
   'plan.requested': {
     label: 'Plan requested',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When a visitor or client requests a plan or checks a plan/package quote.',
     entityType: 'none',
     trigger: true,
@@ -307,9 +309,9 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
   },
   'plan.work_updated': {
-    label: 'Plan work update added',
-    folder: 'Plans & Packages',
-    when: 'When an admin posts a work update or changes release mode on an active plan.',
+    label: 'Monthly Plan Work Update Added',
+    folder: 'Projects, Plans & Packages',
+    when: 'When an admin posts a work update or changes release mode on an active monthly plan.',
     entityType: 'order',
     trigger: true,
     supportsScope: true,
@@ -320,7 +322,7 @@ const ACTIONS = {
   },
   'plan.closed': {
     label: 'Plan closed / renewal stopped',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When a client or system stops automatic renewal of a service plan.',
     entityType: 'order',
     trigger: true,
@@ -332,7 +334,7 @@ const ACTIONS = {
   },
   'package.start_requested': {
     label: 'Package start requested',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When a client requests the team to start their purchased package.',
     entityType: 'package_start',
     trigger: true,
@@ -344,7 +346,7 @@ const ACTIONS = {
   },
   'start_request.closed': {
     label: 'Start request closed',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When the team closes or fulfills a package/reservation start request.',
     entityType: 'none',
     trigger: true,
@@ -356,7 +358,7 @@ const ACTIONS = {
   },
   'catalogue.plan_updated': {
     label: 'Plan or sales package catalogue updated',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When an admin creates, edits, pauses, links, retires, or deletes a plan or sales package.',
     entityType: 'none',
     trigger: true,
@@ -631,12 +633,13 @@ const ACTIONS = {
   },
   'plan.expired': {
     label: 'Plan / Package Expired',
-    folder: 'Plans & Packages',
+    folder: 'Projects, Plans & Packages',
     when: 'When a monthly plan or package expires (can filter by remaining portal upload limit).',
     entityType: 'order',
     trigger: true,
     canStop: true,
     supportsScope: true,
+    supportsPackageRules: true,
     supportsLimit: true,
     baseDates: ['expiry_date', 'trigger_date'],
     conditions: PLAN_ACTIVE_CONDITIONS,
@@ -752,10 +755,18 @@ function projectCompleted(order, { isBackdated, occurredAt } = {}) {
     details: { ...(backdated ? { isBackdated: true } : {}) } });
 }
 
-const planStarted = (order, { isBackdated = false } = {}) => emitAction('plan.started', { key: `plan.started:${id(order._id)}`, entityId: order._id,
-  clientId: order.userId, orderId: order._id, matchKeys: [`order:${id(order._id)}`],
-  details: { ...(isBackdated ? { isBackdated: true } : {}) },
-  occurredAt: order.serviceCurrentCycleStartDate || order.createdAt || new Date() });
+const planStarted = (order, { isBackdated = false, session = null, occurredAt = null } = {}) => {
+  if (!order?._id) return Promise.resolve(false);
+  return emitAction('plan.started', {
+    key: `plan.started:${id(order._id)}`,
+    entityId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    orderId: order._id,
+    matchKeys: [`order:${id(order._id)}`],
+    details: { ...(isBackdated ? { isBackdated: true } : {}) },
+    occurredAt: occurredAt || (isBackdated ? (order.serviceCurrentCycleStartDate || order.createdAt || new Date()) : new Date()),
+  }, { session });
+};
 
 const whatsappAdReceived = (row, { leadId = null, clientId = null } = {}) => {
   if (!leadId && !clientId) return Promise.resolve(false);
@@ -1132,17 +1143,8 @@ const projectStepUpdated = (order, nodeOrId) => {
   });
 };
 
-const packagePurchased = (order, { session = null } = {}) => {
-  if (!order?._id) return Promise.resolve(false);
-  return emitAction('package.purchased', {
-    key: `package.purchased:${id(order._id)}`,
-    entityId: order._id,
-    clientId: order.userId?._id || order.userId || null,
-    orderId: order._id,
-    matchKeys: [`order:${id(order._id)}`],
-    occurredAt: new Date(),
-  }, { session });
-};
+const packagePurchased = (order, { isBackdated = false, session = null } = {}) =>
+  planStarted(order, { isBackdated, session });
 
 const reservationExtended = row => {
   if (!row?._id || !row?.userId) return Promise.resolve(false);

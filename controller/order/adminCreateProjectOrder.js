@@ -210,6 +210,9 @@ const adminCreateProjectOrderController = async (req, res) => {
       if (!reused && startDate && saved?.servicePlanStatus === 'active') {
         saved = await require('../../cron/servicePlanRenewalCron').syncDueServiceCycles(saved._id, new Date(), { skipNotifications: true });
       }
+      if (!reused) {
+        await require('../../helpers/actionEvents').projectCreated(order, { isBackdated: Boolean(startDate) }).catch(err => console.error('[action project.created]', err.message));
+      }
       // Pay-later terms: the plan is working before payment, so it has started (the paid case is told by the cycle settlement).
       if (!reused && (invoice.status === 'paid' || orderData.orderVisibility === 'approved')) {
         if (reviewStart) await require('../../helpers/servicePlanNotifications').prepareAdminStartReview(order._id, invoice);
@@ -299,6 +302,9 @@ const adminCreateProjectOrderController = async (req, res) => {
     if (!reused) {
       await sendProjectCreatedEmail(client, order, invoice);
       await require('../../helpers/actionEvents').projectCreated(order, { isBackdated: Boolean(startDate) }).catch(err => console.error('[action project.created]', err.message));
+      if (order.orderVisibility === 'approved') {
+        await require('../../helpers/actionEvents').planStarted(order, { isBackdated: Boolean(startDate) }).catch(err => console.error('[action plan.started]', err.message));
+      }
     }
     if (order.offerReservationId) setImmediate(() => require('../../helpers/offerReservationConfirmation').drainReservationConfirmations().catch(error => console.error('[reservation confirmation]', error.message)));
     return res.status(reused ? 200 : 201).json({

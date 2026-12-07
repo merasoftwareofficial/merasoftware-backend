@@ -1020,7 +1020,7 @@ test('100% catalog mapping (179 actions in 7 folders) + dynamic installment_due,
   const { projectStepUpdated, planStarted } = require('../helpers/actionEvents');
 
   const result = await communicationActions.list();
-  assert.equal(result.folders.length, 7);
+  assert.equal(result.folders.length, 6);
   assert.ok(Array.isArray(result.stopChoices) && result.stopChoices.length >= 10);
   // Every single catalog action (179/179) is mapped to a Work Group
   const unmapped = result.actions.filter(a => !a.triggerKey);
@@ -1545,12 +1545,17 @@ test('Consolidated plan.started (unified Project/Plan/Package Started), UPI-pend
   assert.ok(!triggerKeys.includes('plan.purchased'));
   assert.ok(!triggerKeys.includes('package.purchased'));
   const planTrigger = catalog.triggers.find(t => t.triggerKey === 'plan.started');
-  assert.equal(planTrigger.label, 'Plan / Package Started');
+  assert.equal(planTrigger.label, 'Project / Plan / Package Started (Approved & Active)');
+  assert.equal(planTrigger.folder, 'Projects, Plans & Packages');
+  assert.equal(planTrigger.supportsPackageRules, true);
   assert.equal(planTrigger.supportsLimit, true);
   assert.ok(planTrigger.conditions.some(c => c.key === 'paid'));
   assert.ok(planTrigger.conditions.some(c => c.key === 'upload_pending'));
   assert.ok(planTrigger.conditions.some(c => c.key === 'installment_due'));
   const projTrigger = catalog.triggers.find(t => t.triggerKey === 'project.created');
+  assert.equal(projTrigger.label, 'Project / Plan / Package Created');
+  assert.equal(projTrigger.folder, 'Projects, Plans & Packages');
+  assert.equal(projTrigger.supportsPackageRules, false);
   assert.equal(projTrigger.supportsProgress, true);
   assert.ok(projTrigger.conditions.some(c => c.key === 'upload_pending'));
   assert.ok(projTrigger.conditions.some(c => c.key === 'paid'));

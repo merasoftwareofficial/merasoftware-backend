@@ -359,6 +359,11 @@ const customerCreateCustomProjectOrder = async (req, res) => {
       if (walletPaid > 0) await syncProjectFinalInvoice(order);
     }
 
+    await require('../../helpers/actionEvents').projectCreated(order).catch(err => console.error('[action project.created]', err.message));
+    if (order.orderVisibility === 'approved') {
+      await require('../../helpers/actionEvents').planStarted(order).catch(err => console.error('[action plan.started]', err.message));
+    }
+
     return res.status(201).json({
       message: "Project request created successfully",
       success: true,

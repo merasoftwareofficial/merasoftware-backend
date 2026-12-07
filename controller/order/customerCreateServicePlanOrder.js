@@ -268,6 +268,7 @@ const customerCreateServicePlanOrder = async (req, res) => {
         invoice = await createProjectInvoice({ ...invoiceData, session });
       });
     } else invoice = await createProjectInvoice(invoiceData);
+    await require('../../helpers/actionEvents').projectCreated(order).catch(err => console.error('[action project.created]', err.message));
     if (req.body.deferPayment) {
       await require('../../helpers/serviceBillingStatement').syncServiceBillingStatement(order);
       // Agreed pay-later terms: the plan is working before payment, so it has started.

@@ -7,7 +7,7 @@ const Invoice = require('../models/invoiceModel');
 const Order = require('../models/orderProductModel');
 const User = require('../models/userModel');
 const Lead = require('../models/leadModel');
-const { ACTIONS, enabled } = require('./actionEvents');
+const { ACTIONS, enabled, expandTriggerAliases } = require('./actionEvents');
 const { SELECTABLE_LEAD_STATUSES, WON } = require('./leadStatuses');
 const { teamContacts, teamRecipients } = require('./teamContacts');
 const { resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueDate');
@@ -734,10 +734,11 @@ async function handleEvent(event) {
     }
   }
   const isBackdatedEvent = event.details?.isBackdated === true;
+  const matchActions = expandTriggerAliases([event.action]);
   const rules = await Rule.find({
     ...activeRuleFilter(),
     startMode: { $in: [null, 'event'] },
-    $or: [{ action: event.action }, { actions: event.action }],
+    $or: [{ action: { $in: matchActions } }, { actions: { $in: matchActions } }],
     enabled: true,
     control: { $in: ['auto', 'review'] },
     ...(isBackdatedEvent ? {} : { activatedAt: { $lte: event.occurredAt } }),
@@ -1903,7 +1904,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         const onlyUpiPending = acts.every(a => a === 'order.upi_pending');
         if (onlyUpiPending && !isPendingApproval) continue;
         const onlyStarted = acts.every(a => a === 'plan.started' || a === 'package.purchased');
-        if (onlyStarted && !order.isServicePlan && order.orderVisibility === 'pending-approval') continue;
+        if (onlyStarted && (order.orderVisibility === 'pending-approval' || (order.isServicePlan && order.servicePlanStatus === 'pending'))) continue;
         const stops = Array.isArray(rule.stopOn) ? rule.stopOn : [];
         if (stops.includes('upload.completed') && hasUploaded) continue;
         if (stops.includes('payment.received') && isPaid) continue;

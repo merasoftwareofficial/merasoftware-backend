@@ -69,8 +69,8 @@ async function applyReceived(order, invoice, installment, transaction, session, 
   order.uploadRevision = Number(order.uploadRevision || 0) + 1;
   await order.save({ session });
   await syncProjectFinalInvoice(order, { session });
-  if (wasPendingApproval && order.orderVisibility === 'approved' && order.projectSnapshot?.salesAgreement?.package?.id) {
-    await require('./actionEvents').packagePurchased(order, { session });
+  if (wasPendingApproval && order.orderVisibility === 'approved') {
+    await require('./actionEvents').planStarted(order, { session });
   }
   return { invoice: result.invoice, order };
 }
