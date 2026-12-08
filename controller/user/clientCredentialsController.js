@@ -56,7 +56,44 @@ function hasAnySetupValue(setupData) {
   return Object.values(setupData || {}).some((val) => String(val || '').trim().length > 0);
 }
 
+function parseCredentialPayload(body = {}) {
+  const platform = String(body?.platform || '').trim();
+  const platformKey = String(body?.platformKey || '').trim();
+  const username = String(body?.username || '').trim();
+  const password = String(body?.password || '').trim();
+  const url = String(body?.url || '').trim();
+  const note = String(body?.note || '').trim();
+  const hostingPassword = String(body?.hostingPassword ?? body?.setupData?.hostingPassword ?? '').trim();
+  const setupData = sanitizeSetupData(body?.setupData);
+  delete setupData.hostingPassword;
+
+  if (!platform) {
+    return { error: 'Platform is required' };
+  }
+  if (!username && !password && !hostingPassword && !hasAnySetupValue(setupData)) {
+    return { error: 'Please enter login credentials or setup details' };
+  }
+
+  return {
+    data: {
+      platform,
+      platformKey,
+      username,
+      encryptedPassword: password ? encryptSecret(password) : '',
+      encryptedHostingPassword: hostingPassword ? encryptSecret(hostingPassword) : '',
+      url,
+      note,
+      setupData,
+    },
+  };
+}
+
 function toCredentialDto(doc) {
+  const cleanSetup = doc.setupData && typeof doc.setupData === 'object' ? { ...doc.setupData } : {};
+  const decryptedHosting = doc.encryptedHostingPassword ? decryptSecret(doc.encryptedHostingPassword) : '';
+  if (decryptedHosting) {
+    cleanSetup.hostingPassword = decryptedHosting;
+  }
   return {
     id: String(doc._id),
     platform: doc.platform,
@@ -65,7 +102,7 @@ function toCredentialDto(doc) {
     password: doc.encryptedPassword ? decryptSecret(doc.encryptedPassword) : '',
     url: doc.url || '',
     note: doc.note || '',
-    setupData: doc.setupData && typeof doc.setupData === 'object' ? doc.setupData : {},
+    setupData: cleanSetup,
     updatedAt: doc.updatedAt,
   };
 }
@@ -218,38 +255,18 @@ async function createClientCredential(req, res) {
     const client = await ensureClient(req.params.customerId, res);
     if (!client) return;
 
-    const platform = String(req.body?.platform || '').trim();
-    const platformKey = String(req.body?.platformKey || '').trim();
-    const username = String(req.body?.username || '').trim();
-    const password = String(req.body?.password || '').trim();
-    const url = String(req.body?.url || '').trim();
-    const note = String(req.body?.note || '').trim();
-    const setupData = sanitizeSetupData(req.body?.setupData);
-
-    if (!platform) {
+    const parsed = parseCredentialPayload(req.body);
+    if (parsed.error) {
       return res.status(400).json({
         success: false,
         error: true,
-        message: 'Platform is required',
-      });
-    }
-    if (!username && !password && !hasAnySetupValue(setupData)) {
-      return res.status(400).json({
-        success: false,
-        error: true,
-        message: 'Please enter login credentials or setup details',
+        message: parsed.error,
       });
     }
 
     const created = await ClientCredential.create({
       customerId: client._id,
-      platform,
-      platformKey,
-      username,
-      encryptedPassword: password ? encryptSecret(password) : '',
-      url,
-      note,
-      setupData,
+      ...parsed.data,
       updatedBy: req.userId || null,
     });
 
@@ -271,26 +288,12 @@ async function updateClientCredential(req, res) {
     if (!client) return;
 
     const { credentialId } = req.params;
-    const platform = String(req.body?.platform || '').trim();
-    const platformKey = String(req.body?.platformKey || '').trim();
-    const username = String(req.body?.username || '').trim();
-    const password = String(req.body?.password || '').trim();
-    const url = String(req.body?.url || '').trim();
-    const note = String(req.body?.note || '').trim();
-    const setupData = sanitizeSetupData(req.body?.setupData);
-
-    if (!platform) {
+    const parsed = parseCredentialPayload(req.body);
+    if (parsed.error) {
       return res.status(400).json({
         success: false,
         error: true,
-        message: 'Platform is required',
-      });
-    }
-    if (!username && !password && !hasAnySetupValue(setupData)) {
-      return res.status(400).json({
-        success: false,
-        error: true,
-        message: 'Please enter login credentials or setup details',
+        message: parsed.error,
       });
     }
 
@@ -298,13 +301,7 @@ async function updateClientCredential(req, res) {
       { _id: credentialId, customerId: client._id },
       {
         $set: {
-          platform,
-          platformKey,
-          username,
-          encryptedPassword: password ? encryptSecret(password) : '',
-          url,
-          note,
-          setupData,
+          ...parsed.data,
           updatedBy: req.userId || null,
         },
       },
@@ -558,7 +555,12 @@ async function listClientWorkHistory(req, res) {
     });
 
     credentials.forEach((cred) => {
-      const hasLogin = Boolean(cred.username || cred.encryptedPassword);
+      const hasLogin = Boolean(
+        cred.username ||
+        cred.encryptedPassword ||
+        cred.encryptedHostingPassword ||
+        cred.setupData?.hostingUsername
+      );
       const hasSetup = cred.setupData && Object.values(cred.setupData).some((v) => String(v || '').trim());
       const detail = hasLogin && hasSetup ? 'Login & Setup' : hasLogin ? 'Login' : 'Setup';
       const ts = cred.updatedAt || cred.createdAt;

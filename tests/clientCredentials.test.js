@@ -55,8 +55,10 @@ const ClientCredentialModel = require('../models/clientCredentialModel');
 const userModel = require('../models/userModel');
 assert.ok(ClientCredentialModel.schema.path('platformKey'), 'clientCredentialModel must define platformKey');
 assert.ok(ClientCredentialModel.schema.path('setupData'), 'clientCredentialModel must define setupData');
+assert.ok(ClientCredentialModel.schema.path('encryptedHostingPassword'), 'clientCredentialModel must define encryptedHostingPassword');
 assert.ok(!ClientCredentialModel.schema.path('username').isRequired, 'username must be optional for setup-only entries');
 assert.ok(!ClientCredentialModel.schema.path('encryptedPassword').isRequired, 'encryptedPassword must be optional for setup-only entries');
+assert.ok(!ClientCredentialModel.schema.path('encryptedHostingPassword').isRequired, 'encryptedHostingPassword must be optional');
 assert.ok(userModel.schema.path('setupBusinessProfile'), 'userModel must define setupBusinessProfile');
 
 console.log('ALL_CLIENT_CREDENTIALS_TESTS_PASSED');

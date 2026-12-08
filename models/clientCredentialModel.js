@@ -27,6 +27,10 @@ const clientCredentialSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    encryptedHostingPassword: {
+      type: String,
+      default: '',
+    },
     url: {
       type: String,
       default: '',
