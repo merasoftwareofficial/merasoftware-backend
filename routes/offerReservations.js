@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const { reserveOffer, listReservations, extendReservation } = require('../helpers/offerReservations');
+const { reserveOffer, listReservations, extendReservation, deleteReservations, reservationView } = require('../helpers/offerReservations');
 const User = require('../models/userModel');
 const wrap = handler => async (req, res) => {
   try { return res.json({ success: true, error: false, data: await handler(req) }); }
@@ -23,13 +23,29 @@ router.post('/', wrap(async req => {
 }));
 router.get('/user/:userId', wrap(async req => {
   await adminOnly(req);
+  const Reservation = require('../models/offerReservationModel');
   const list = await listReservations(req.params.userId);
-  const rows = await require('../models/offerReservationModel').find({ userId: req.params.userId }).lean();
+  const [rows, deletedRows] = await Promise.all([
+    Reservation.find({ userId: req.params.userId, deletedAt: null }).lean(),
+    Reservation.find({ userId: req.params.userId, deletedAt: { $ne: null } }).sort({ deletedAt: -1 }).lean(),
+  ]);
   // Admins also see the saved snapshot, extension audit and what happened after the deadline.
-  return { ...list, reservations: list.reservations.map(view => {
-    const row = rows.find(item => String(item._id) === view.id);
-    return { ...view, offerSnapshot: row.offerSnapshot, extensions: row.extensions || [], releases: row.releases || [], resolutionNote: row.resolution?.note || '' };
-  }) };
+  return {
+    ...list,
+    reservations: list.reservations.map(view => {
+      const row = rows.find(item => String(item._id) === view.id);
+      return { ...view, offerSnapshot: row?.offerSnapshot, extensions: row?.extensions || [], releases: row?.releases || [], resolutionNote: row?.resolution?.note || '' };
+    }),
+    deletedReservations: deletedRows.map(row => ({
+      ...reservationView(row, Date.now(), false),
+      deletedAt: row.deletedAt,
+      offerSnapshot: row.offerSnapshot,
+    })),
+  };
+}));
+router.post('/delete', wrap(async req => {
+  sameSiteJson(req); await adminOnly(req);
+  return deleteReservations({ ids: req.body?.ids, actorId: req.userId });
 }));
 router.post('/:id/extend', wrap(async req => {
   sameSiteJson(req); await adminOnly(req);

@@ -288,6 +288,7 @@ async function loadForceApply({ reservationId, orderId, session }) {
   const reservation = await Reservation.findById(reservationId).session(session);
   const order = await Order.findById(orderId).session(session);
   if (!reservation || !order) fail('Reservation or project not found', 404);
+  if (reservation.deletedAt) fail('This reservation was deleted and cannot be applied', 409);
   if (String(reservation.userId) !== String(order.userId)) fail('This reservation belongs to a different customer', 409);
   if (!order.isWebsiteProject || order.isServicePlan || order.orderVisibility === 'cancelled') fail('Force-apply works only on an open project', 409);
   if (reservation.projectId && String(reservation.projectId) !== String(order._id)) fail('This reservation is already used on another project', 409);

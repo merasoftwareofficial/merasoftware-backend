@@ -21,6 +21,8 @@ const schema = new mongoose.Schema({
   releases: [{ _id: false, projectId: mongoose.Schema.Types.ObjectId, actorId: mongoose.Schema.Types.ObjectId,
     at: Date, reason: String, resolution: mongoose.Schema.Types.Mixed }],
   confirmedAt: { type: Date, default: null },
+  deletedAt: { type: Date, default: null },
+  deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'user', default: null },
   manualReconciliation: { actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'user' }, at: Date, reason: String, categoryMismatch: Boolean },
   // What happened to the linked project after an unpaid deadline, set once by the shared operation.
   resolution: {

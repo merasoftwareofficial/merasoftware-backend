@@ -60,7 +60,7 @@ async function listReservations(userId) {
   // Bring any due unpaid project to its post-deadline price before showing it (no-op unless enabled).
   await require('./reservationRepricing').reconcileUserReservations(userId);
   const now = Date.now();
-  const rows = await Reservation.find({ userId }).sort({ reservedAt: -1 }).lean();
+  const rows = await Reservation.find({ userId, deletedAt: null }).sort({ reservedAt: -1 }).lean();
   const underReview = await reviewedReservationIds(userId, rows);
   const linkedProjects = await require('../models/orderProductModel').find({ _id: { $in: rows.filter(row => row.projectId).map(row => row.projectId) } })
     .select('_id orderVisibility').lean();
@@ -96,7 +96,7 @@ async function reserveOffer({ userId, offerSlug, quoteKey, countryCode, phone })
   const enteredPhone = phone ? parsePhone({ countryCode, phone }) : null;
   await activeOwner(userId);
   // A retry remains successful even after the public deadline/catalogue changes.
-  const previous = await Reservation.findOne({ userId, offerSlug }).sort({ reservedAt: -1 });
+  const previous = await Reservation.findOne({ userId, offerSlug, deletedAt: null }).sort({ reservedAt: -1 });
   if (previous && !renewable(previous, Date.now())) return { reservation: reservationView(previous), reused: true, serverNow: new Date() };
   const { offers } = await fetchWebsiteCatalogue();
   const offer = offers.find(row => row.slug === offerSlug);
@@ -111,6 +111,7 @@ async function reserveOffer({ userId, offerSlug, quoteKey, countryCode, phone })
     // Serialize concurrent offers for one owner, so two requests cannot create two leads.
     await User.updateOne({ _id: userId }, { $inc: { __v: 1 } }, { session });
     const existing = periodEndsAt && await Reservation.findOne({ userId, offerSlug, periodEndsAt }).session(session);
+    if (existing?.deletedAt) fail('This offer reservation was closed by our team for this period', 409);
     if (existing) return { reservation: reservationView(existing), reused: true, serverNow: new Date() };
     const now = new Date();
     const refusal = reservationRefusal(offer, now.getTime());
@@ -157,6 +158,7 @@ async function attachProjectReservation({ order, offer, reservationId = null, st
     : await Reservation.findOne({ userId: order.userId, offerSlug: offer.slug, periodEndsAt: new Date(offer.endsAt) }).session(session);
   if (reservationId && !row) fail('This customer reservation is unavailable', 409);
   if (row) {
+    if (row.deletedAt) fail('This customer reservation was deleted and is unavailable', 409);
     if (row.projectId && String(row.projectId) !== String(order._id)) fail('This reservation is already attached to a project', 409);
     if (deadlineOf(row) <= now && !row.confirmedAt && !isPaused(row) && (reservationId || row.origin !== 'admin_project')) fail('This reservation expired. Historical application requires the admin force protocol.', 409);
     if (row.offerSnapshot.quoteKey !== offer.quoteKey) fail('Select the saved reservation to keep its original price and terms', 409);
@@ -228,6 +230,7 @@ async function extendReservation({ reservationId, actorId, until, reason }) {
     await currentAdmin(actorId, session);
     const fresh = await Reservation.findById(reservationId).session(session);
     if (!fresh) fail('Reservation not found', 404);
+    if (fresh.deletedAt) fail('This reservation was deleted', 409);
     if (fresh.confirmedAt) fail('This reservation is already price-locked', 409);
     if (fresh.resolution?.closedAt) fail('The first bill of this project is already settled or closed', 409);
     if (fresh.resolution && fresh.resolution.status !== 'unchanged') fail('The price was already revised. Use force-apply to restore the reserved price.', 409);
@@ -255,6 +258,32 @@ async function extendReservation({ reservationId, actorId, until, reason }) {
   }
   return { reservation: reservationView(row), notice };
 }
+
+async function deleteReservations({ ids, actorId }) {
+  const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).map(id => String(id || '').trim()).filter(Boolean))];
+  if (!uniqueIds.length) fail('Select at least one expired reservation to delete');
+  if (uniqueIds.some(id => !mongoose.isValidObjectId(id))) fail('Invalid reservation selected');
+  const now = new Date();
+  return mongoose.connection.transaction(async session => {
+    await currentAdmin(actorId, session);
+    const rows = await Reservation.find({ _id: { $in: uniqueIds }, deletedAt: null }).session(session);
+    if (!rows.length) fail('No matching reservations found', 404);
+    const blocked = rows.find(row => row.confirmedAt || row.projectId || isPaused(row) || deadlineOf(row) > now);
+    if (blocked) fail('Only expired, unattached reservations can be deleted', 409);
+    await Reservation.updateMany(
+      { _id: { $in: rows.map(r => r._id) }, deletedAt: null },
+      { $set: { deletedAt: now, deletedBy: actorId, remindersEnabled: false } },
+      { session }
+    );
+    await Reservation.updateMany(
+      { _id: { $in: rows.map(r => r._id) }, closureStatus: 'pending' },
+      { $set: { closureStatus: 'late', closureDecidedAt: now } },
+      { session }
+    );
+    return { deletedIds: rows.map(r => String(r._id)), deletedAt: now };
+  });
+}
+
 module.exports = { reserveOffer, listReservations, reservationView, attachProjectReservation, confirmReservationPayment,
-  extendReservation, currentAdmin, deadlineOf, isPaused, reviewedReservationIds, activeOwner, reservationRefusal, reserveWindowHours, holdHours, indiaTime,
+  extendReservation, deleteReservations, currentAdmin, deadlineOf, isPaused, reviewedReservationIds, activeOwner, reservationRefusal, reserveWindowHours, holdHours, indiaTime,
   RESUME_MIN_MS, PENDING_PAYMENT };

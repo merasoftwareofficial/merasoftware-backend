@@ -3,6 +3,7 @@ const userModel = require('../../models/userModel');
 const CredentialPlatform = require('../../models/credentialPlatformModel');
 const ClientCredential = require('../../models/clientCredentialModel');
 const ClientWorkHistory = require('../../models/clientWorkHistoryModel');
+const OfferReservation = require('../../models/offerReservationModel');
 const SetupOption = require('../../models/setupOptionModel');
 const OrderProduct = require('../../models/orderProductModel');
 const Transaction = require('../../models/transactionModel');
@@ -478,7 +479,7 @@ async function listClientWorkHistory(req, res) {
     const client = await ensureClient(req.params.customerId, res);
     if (!client) return;
 
-    const [orders, transactions, uploads, userDoc, credentials, manualLogs] = await Promise.all([
+    const [orders, transactions, uploads, userDoc, credentials, manualLogs, offerReservations] = await Promise.all([
       OrderProduct.find({ userId: client._id, orderVisibility: { $ne: 'deleted' } })
         .populate('productId', 'serviceName productName')
         .sort({ createdAt: -1 })
@@ -503,6 +504,11 @@ async function listClientWorkHistory(req, res) {
         .lean(),
       ClientWorkHistory.find({ customerId: client._id })
         .sort({ date: -1, createdAt: -1 })
+        .limit(30)
+        .lean(),
+      OfferReservation.find({ userId: client._id })
+        .select('_id offerSlug offerSnapshot.title reservedPrice reservedAt')
+        .sort({ reservedAt: -1 })
         .limit(30)
         .lean(),
     ]);
@@ -618,6 +624,19 @@ async function listClientWorkHistory(req, res) {
         timestamp: toTs(ts),
         category: entry.summary?.startsWith('Sent ') ? 'Setup' : 'Note',
         summary: entry.summary,
+        targetTab: null,
+      });
+    });
+
+    offerReservations.forEach((resRow) => {
+      const title = resRow.offerSnapshot?.title || resRow.offerSlug || 'Offer';
+      const priceText = Number(resRow.reservedPrice || 0).toLocaleString('en-IN');
+      timeline.push({
+        id: `offer_${resRow._id}`,
+        date: toIsoDate(resRow.reservedAt),
+        timestamp: toTs(resRow.reservedAt),
+        category: 'Offer',
+        summary: `Reserved offer: ${title} (₹${priceText})`,
         targetTab: null,
       });
     });
