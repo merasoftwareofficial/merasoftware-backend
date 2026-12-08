@@ -3,10 +3,13 @@ const userModel = require('../../models/userModel');
 const BusinessProfileLink = require('../../models/businessProfileLinkModel');
 const SetupOption = require('../../models/setupOptionModel');
 const ClientWorkHistory = require('../../models/clientWorkHistoryModel');
+const AdminSettings = require('../../models/adminSettingsModel');
 const {
   sanitizeSelectedFields,
   pickAllowedProfileFields,
   digestProfileToken,
+  sanitizeBusinessProfileFieldLabels,
+  sanitizePlatformFieldLabels,
 } = require('../../helpers/businessProfileFields');
 
 const DEFAULT_CATEGORIES = [
@@ -164,6 +167,7 @@ async function getPublicBusinessProfileForm(req, res) {
       const dbCats = await SetupOption.find({ type: 'business_category' }).sort({ name: 1 }).select('name').lean();
       categoryOptions = dbCats.length ? dbCats.map((c) => c.name) : DEFAULT_CATEGORIES;
     }
+    const settings = await AdminSettings.getSettings();
 
     return res.status(200).json({
       success: true,
@@ -174,6 +178,7 @@ async function getPublicBusinessProfileForm(req, res) {
         selectedFields: link.selectedFields,
         currentValues,
         categoryOptions,
+        fieldLabels: settings?.businessProfileFieldLabels || {},
       },
     });
   } catch (error) {
@@ -191,30 +196,19 @@ async function submitPublicBusinessProfileForm(req, res) {
     const tokenDigest = digestProfileToken(token);
     const now = new Date();
 
-    // Atomically reserve active link so concurrent submissions cannot race
-    const reserved = await BusinessProfileLink.findOneAndUpdate(
-      {
-        tokenDigest,
-        status: 'active',
-        $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
-      },
-      { $set: { status: 'submitted', submittedAt: now } },
-      { new: false }
-    ).lean();
-
-    if (!reserved) {
-      const existing = await BusinessProfileLink.findOne({ tokenDigest }).select('status expiresAt').lean();
-      if (!existing) {
-        return res.status(404).json({ success: false, error: true, message: 'Form link not found or invalid' });
-      }
-      if (existing.status === 'submitted') {
-        return res.status(409).json({ success: false, error: true, message: 'This form has already been submitted' });
-      }
-      return res.status(410).json({ success: false, error: true, message: 'This form link has expired or been revoked' });
+    const link = await BusinessProfileLink.findOne({ tokenDigest }).lean();
+    if (!link) {
+      return res.status(404).json({ success: false, error: true, message: 'Form link not found or invalid' });
+    }
+    if (link.status === 'submitted') {
+      return res.status(409).json({ success: false, error: true, message: 'This form has already been submitted' });
+    }
+    if (link.status === 'revoked' || (link.expiresAt && new Date(link.expiresAt).getTime() < now.getTime())) {
+      return res.status(410).json({ success: false, error: true, message: 'This form link has expired or been disabled' });
     }
 
-    const incoming = pickAllowedProfileFields(req.body?.values ?? req.body, reserved.selectedFields);
-    const client = await userModel.findById(reserved.customerId).select('_id setupBusinessProfile').lean();
+    const incoming = pickAllowedProfileFields(req.body?.values ?? req.body, link.selectedFields);
+    const client = await userModel.findById(link.customerId).select('_id setupBusinessProfile').lean();
     if (!client) {
       return res.status(404).json({ success: false, error: true, message: 'Client record not found' });
     }
@@ -230,12 +224,27 @@ async function submitPublicBusinessProfileForm(req, res) {
       { $set: { setupBusinessProfile: mergedProfile } }
     );
 
-    const filledCount = Object.values(incoming).filter((v) => String(v || '').trim() !== '').length;
+    const totalCount = link.selectedFields.length;
+    const filledCount = link.selectedFields.filter(
+      (k) => String(mergedProfile[k] || '').trim() !== ''
+    ).length;
+    const pendingCount = Math.max(0, totalCount - filledCount);
+    const allCompleted = totalCount > 0 && pendingCount === 0;
+
+    if (allCompleted) {
+      await BusinessProfileLink.updateOne(
+        { _id: link._id, status: 'active' },
+        { $set: { status: 'submitted', submittedAt: now } }
+      );
+    }
+
     try {
       await ClientWorkHistory.create({
         customerId: client._id,
         date: now.toISOString().slice(0, 10),
-        summary: `Client submitted Business Profile form (${filledCount} field${filledCount === 1 ? '' : 's'} updated)`,
+        summary: allCompleted
+          ? `Client completed Business Profile form (${filledCount}/${totalCount} fields)`
+          : `Client saved partial Business Profile form (${filledCount}/${totalCount} fields)`,
         createdBy: null,
       });
     } catch {
@@ -245,11 +254,94 @@ async function submitPublicBusinessProfileForm(req, res) {
     return res.status(200).json({
       success: true,
       error: false,
-      message: 'Business details saved successfully',
-      data: { submittedAt: now, updatedFieldsCount: filledCount },
+      message: allCompleted
+        ? 'All business details saved successfully'
+        : `Progress saved (${filledCount} of ${totalCount} fields completed)`,
+      data: {
+        submittedAt: allCompleted ? now : null,
+        allCompleted,
+        filledCount,
+        totalCount,
+        pendingCount,
+      },
     });
   } catch (error) {
     console.error('Error submitting public business profile form:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function getFieldLabels(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const settings = await AdminSettings.getSettings();
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: {
+        businessProfileFieldLabels:
+          settings?.businessProfileFieldLabels && typeof settings.businessProfileFieldLabels === 'object'
+            ? settings.businessProfileFieldLabels
+            : {},
+        platformFieldLabels:
+          settings?.platformFieldLabels && typeof settings.platformFieldLabels === 'object'
+            ? settings.platformFieldLabels
+            : {},
+      },
+    });
+  } catch (error) {
+    console.error('Error loading field labels:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function updateFieldLabels(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const settings = await AdminSettings.getSettings();
+    const updateDoc = {};
+
+    if (req.body?.businessProfileFieldLabels !== undefined) {
+      updateDoc.businessProfileFieldLabels = sanitizeBusinessProfileFieldLabels(req.body.businessProfileFieldLabels);
+    }
+
+    if (req.body?.platformFieldLabels !== undefined) {
+      const platformKey = String(req.body?.platformKey || '').trim();
+      const existingPlatform =
+        settings?.platformFieldLabels && typeof settings.platformFieldLabels === 'object'
+          ? { ...settings.platformFieldLabels }
+          : {};
+      if (platformKey) {
+        Object.keys(existingPlatform).forEach((k) => {
+          if (k.startsWith(`${platformKey}.`)) delete existingPlatform[k];
+        });
+        const scopedIncoming = sanitizePlatformFieldLabels(req.body.platformFieldLabels, platformKey);
+        updateDoc.platformFieldLabels = { ...existingPlatform, ...scopedIncoming };
+      } else {
+        updateDoc.platformFieldLabels = sanitizePlatformFieldLabels(req.body.platformFieldLabels);
+      }
+    }
+
+    if (Object.keys(updateDoc).length === 0) {
+      return res.status(400).json({ success: false, error: true, message: 'No field labels provided' });
+    }
+
+    const updated = await AdminSettings.findByIdAndUpdate(
+      settings._id,
+      { $set: updateDoc },
+      { new: true }
+    ).lean();
+
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: {
+        businessProfileFieldLabels: updated?.businessProfileFieldLabels || {},
+        platformFieldLabels: updated?.platformFieldLabels || {},
+      },
+    });
+  } catch (error) {
+    console.error('Error updating field labels:', error);
     return res.status(500).json({ success: false, error: true, message: error.message });
   }
 }
@@ -260,4 +352,6 @@ module.exports = {
   revokeBusinessProfileLink,
   getPublicBusinessProfileForm,
   submitPublicBusinessProfileForm,
+  getFieldLabels,
+  updateFieldLabels,
 };

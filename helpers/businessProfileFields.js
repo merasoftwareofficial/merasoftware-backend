@@ -60,9 +60,37 @@ function digestProfileToken(token) {
   return crypto.createHash('sha256').update(String(token || '')).digest('hex');
 }
 
+function sanitizeBusinessProfileFieldLabels(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean = {};
+  Object.entries(raw).forEach(([key, val]) => {
+    const k = String(key || '').trim();
+    const v = String(val ?? '').trim();
+    if (!ALLOWED_SET.has(k) || !v) return;
+    clean[k] = v;
+  });
+  return clean;
+}
+
+function sanitizePlatformFieldLabels(raw, scopedPlatformKey = '') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const scope = String(scopedPlatformKey || '').trim();
+  const clean = {};
+  Object.entries(raw).forEach(([key, val]) => {
+    const k = String(key || '').trim();
+    const v = String(val ?? '').trim();
+    if (!v || !/^[a-z0-9_]+\.[a-zA-Z0-9_]+$/.test(k)) return;
+    if (scope && !k.startsWith(`${scope}.`)) return;
+    clean[k] = v;
+  });
+  return clean;
+}
+
 module.exports = {
   ALLOWED_BUSINESS_PROFILE_FIELDS,
   sanitizeSelectedFields,
   pickAllowedProfileFields,
   digestProfileToken,
+  sanitizeBusinessProfileFieldLabels,
+  sanitizePlatformFieldLabels,
 };

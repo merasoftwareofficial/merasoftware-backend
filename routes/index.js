@@ -254,6 +254,8 @@ router.post("/admin/clients/:customerId/vault-credentials/send", authToken, clie
 router.get("/admin/clients/:customerId/business-profile", authToken, clientVaultCtrl.getClientBusinessProfile);
 router.put("/admin/clients/:customerId/business-profile", authToken, clientVaultCtrl.updateClientBusinessProfile);
 const businessProfileLinkCtrl = require('../controller/user/businessProfileLinkController');
+router.get("/admin/business-profile-field-labels", authToken, businessProfileLinkCtrl.getFieldLabels);
+router.put("/admin/business-profile-field-labels", authToken, businessProfileLinkCtrl.updateFieldLabels);
 router.post("/admin/clients/:customerId/business-profile-link", authToken, businessProfileLinkCtrl.createBusinessProfileLink);
 router.get("/admin/clients/:customerId/business-profile-links", authToken, businessProfileLinkCtrl.listBusinessProfileLinks);
 router.post("/admin/clients/:customerId/business-profile-links/:linkId/revoke", authToken, businessProfileLinkCtrl.revokeBusinessProfileLink);
