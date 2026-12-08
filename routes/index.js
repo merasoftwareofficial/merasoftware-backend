@@ -253,6 +253,12 @@ router.delete("/admin/clients/:customerId/vault-credentials/:credentialId", auth
 router.post("/admin/clients/:customerId/vault-credentials/send", authToken, clientVaultCtrl.sendClientCredentials);
 router.get("/admin/clients/:customerId/business-profile", authToken, clientVaultCtrl.getClientBusinessProfile);
 router.put("/admin/clients/:customerId/business-profile", authToken, clientVaultCtrl.updateClientBusinessProfile);
+const businessProfileLinkCtrl = require('../controller/user/businessProfileLinkController');
+router.post("/admin/clients/:customerId/business-profile-link", authToken, businessProfileLinkCtrl.createBusinessProfileLink);
+router.get("/admin/clients/:customerId/business-profile-links", authToken, businessProfileLinkCtrl.listBusinessProfileLinks);
+router.post("/admin/clients/:customerId/business-profile-links/:linkId/revoke", authToken, businessProfileLinkCtrl.revokeBusinessProfileLink);
+router.get("/public/business-profile-form/:token", businessProfileLinkCtrl.getPublicBusinessProfileForm);
+router.post("/public/business-profile-form/:token", businessProfileLinkCtrl.submitPublicBusinessProfileForm);
 router.get("/admin/clients/:customerId/work-history", authToken, clientVaultCtrl.listClientWorkHistory);
 router.post("/admin/clients/:customerId/work-history", authToken, clientVaultCtrl.createClientWorkHistory);
 router.put("/admin/clients/:customerId/work-history/:entryId", authToken, clientVaultCtrl.updateClientWorkHistory);
