@@ -49,13 +49,18 @@ assert.strictEqual(typeof ctrl.sendClientCredentials, 'function');
 assert.strictEqual(typeof ctrl.createClientWorkHistory, 'function');
 assert.strictEqual(typeof ctrl.getClientBusinessProfile, 'function');
 assert.strictEqual(typeof ctrl.updateClientBusinessProfile, 'function');
+assert.strictEqual(typeof ctrl.listSetupOptions, 'function');
+assert.strictEqual(typeof ctrl.createSetupOption, 'function');
 
 // 6. Setup Data & Business Profile schema checks (setup-only saves allowed)
 const ClientCredentialModel = require('../models/clientCredentialModel');
+const SetupOptionModel = require('../models/setupOptionModel');
 const userModel = require('../models/userModel');
 assert.ok(ClientCredentialModel.schema.path('platformKey'), 'clientCredentialModel must define platformKey');
 assert.ok(ClientCredentialModel.schema.path('setupData'), 'clientCredentialModel must define setupData');
 assert.ok(ClientCredentialModel.schema.path('encryptedHostingPassword'), 'clientCredentialModel must define encryptedHostingPassword');
+assert.ok(SetupOptionModel.schema.path('type'), 'setupOptionModel must define type');
+assert.ok(SetupOptionModel.schema.path('name'), 'setupOptionModel must define name');
 assert.ok(!ClientCredentialModel.schema.path('username').isRequired, 'username must be optional for setup-only entries');
 assert.ok(!ClientCredentialModel.schema.path('encryptedPassword').isRequired, 'encryptedPassword must be optional for setup-only entries');
 assert.ok(!ClientCredentialModel.schema.path('encryptedHostingPassword').isRequired, 'encryptedHostingPassword must be optional');

@@ -3,6 +3,7 @@ const userModel = require('../../models/userModel');
 const CredentialPlatform = require('../../models/credentialPlatformModel');
 const ClientCredential = require('../../models/clientCredentialModel');
 const ClientWorkHistory = require('../../models/clientWorkHistoryModel');
+const SetupOption = require('../../models/setupOptionModel');
 const OrderProduct = require('../../models/orderProductModel');
 const Transaction = require('../../models/transactionModel');
 const UploadSubmission = require('../../models/uploadSubmissionModel');
@@ -20,6 +21,41 @@ const DEFAULT_PLATFORMS = [
   'Hosting / cPanel',
   'Domain Registrar',
 ];
+
+const DEFAULT_SETUP_OPTIONS = {
+  business_category: [
+    'Dental Clinic',
+    'Healthcare / Clinic',
+    'Salon & Spa',
+    'Real Estate',
+    'Education / Coaching',
+    'Restaurant / Cafe',
+    'Retail / Boutique',
+    'IT / Software',
+    'Fitness / Gym',
+    'CA / Legal / Consulting',
+    'E-Commerce',
+    'Digital Agency',
+  ],
+  hosting_provider: [
+    'Vercel',
+    'Render',
+    'Hostinger',
+    'cPanel',
+    'DigitalOcean',
+    'AWS',
+    'Cloudflare Pages',
+    'Netlify',
+  ],
+  domain_partner: [
+    'GoDaddy',
+    'Hostinger',
+    'Namecheap',
+    'BigRock',
+    'Cloudflare',
+    'Google Domains / Squarespace',
+  ],
+};
 
 function requireAdmin(req, res) {
   if (req.userRole !== 'admin') {
@@ -733,10 +769,107 @@ async function updateClientBusinessProfile(req, res) {
   }
 }
 
+// ── Database-Backed Setup Options (Categories, Hosting, Domain Partners) ──────
+
+async function ensureDefaultSetupOptionsSeeded() {
+  const count = await SetupOption.countDocuments();
+  if (count > 0) return;
+  const ops = [];
+  Object.entries(DEFAULT_SETUP_OPTIONS).forEach(([type, names]) => {
+    names.forEach((name) => {
+      ops.push({
+        updateOne: {
+          filter: { type, normalizedName: name.toLowerCase() },
+          update: {
+            $setOnInsert: {
+              type,
+              name,
+              normalizedName: name.toLowerCase(),
+              isDefault: true,
+            },
+          },
+          upsert: true,
+        },
+      });
+    });
+  });
+  if (ops.length > 0) {
+    await SetupOption.bulkWrite(ops);
+  }
+}
+
+async function listSetupOptions(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    await ensureDefaultSetupOptionsSeeded();
+    const filter = req.query?.type ? { type: String(req.query.type).trim() } : {};
+    const rows = await SetupOption.find(filter).sort({ isDefault: -1, name: 1 }).lean();
+    const grouped = {
+      business_category: [],
+      hosting_provider: [],
+      domain_partner: [],
+    };
+    rows.forEach((row) => {
+      if (grouped[row.type]) {
+        grouped[row.type].push(row.name);
+      }
+    });
+    return res.status(200).json({
+      success: true,
+      error: false,
+      data: grouped,
+    });
+  } catch (error) {
+    console.error('Error listing setup options:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
+async function createSetupOption(req, res) {
+  try {
+    if (!requireAdmin(req, res)) return;
+    const type = String(req.body?.type || '').trim();
+    const name = String(req.body?.name || '').trim();
+    if (!DEFAULT_SETUP_OPTIONS[type]) {
+      return res.status(400).json({ success: false, error: true, message: 'Invalid option type' });
+    }
+    if (!name) {
+      return res.status(400).json({ success: false, error: true, message: 'Option name is required' });
+    }
+    const normalizedName = name.toLowerCase();
+    const existing = await SetupOption.findOne({ type, normalizedName }).lean();
+    if (existing) {
+      return res.status(200).json({
+        success: true,
+        error: false,
+        duplicate: true,
+        data: { id: String(existing._id), type: existing.type, name: existing.name },
+      });
+    }
+    const created = await SetupOption.create({
+      type,
+      name,
+      normalizedName,
+      isDefault: false,
+      createdBy: req.userId || null,
+    });
+    return res.status(201).json({
+      success: true,
+      error: false,
+      data: { id: String(created._id), type: created.type, name: created.name },
+    });
+  } catch (error) {
+    console.error('Error creating setup option:', error);
+    return res.status(500).json({ success: false, error: true, message: error.message });
+  }
+}
+
 module.exports = {
   listPlatforms,
   createPlatform,
   renamePlatform,
+  listSetupOptions,
+  createSetupOption,
   listClientCredentials,
   createClientCredential,
   updateClientCredential,

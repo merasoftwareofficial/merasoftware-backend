@@ -244,6 +244,8 @@ const clientVaultCtrl = require('../controller/user/clientCredentialsController'
 router.get("/admin/credential-platforms", authToken, clientVaultCtrl.listPlatforms);
 router.post("/admin/credential-platforms", authToken, clientVaultCtrl.createPlatform);
 router.put("/admin/credential-platforms/:id", authToken, clientVaultCtrl.renamePlatform);
+router.get("/admin/setup-options", authToken, clientVaultCtrl.listSetupOptions);
+router.post("/admin/setup-options", authToken, clientVaultCtrl.createSetupOption);
 router.get("/admin/clients/:customerId/vault-credentials", authToken, clientVaultCtrl.listClientCredentials);
 router.post("/admin/clients/:customerId/vault-credentials", authToken, clientVaultCtrl.createClientCredential);
 router.put("/admin/clients/:customerId/vault-credentials/:credentialId", authToken, clientVaultCtrl.updateClientCredential);
