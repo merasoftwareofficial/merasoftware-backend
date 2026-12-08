@@ -225,3 +225,49 @@ test('getSystemMessageOptions filters by lead eligibility and saveSystemMessageO
   assert.equal(saved.subject, 'Updated System Subject');
   assert.equal(saved.text, 'Hi {{name}}, updated system message.');
 });
+
+test('sendDirectLeadMessage fills converted client package values and blocks missing placeholders on bare leads', async () => {
+  const Lead = require('../models/leadModel');
+  const Order = require('../models/orderProductModel');
+  const { sendDirectLeadMessage } = require('../helpers/leadMessage');
+  const emailController = require('../helpers/emailController');
+
+  const realSendSystemMail = emailController.sendSystemMail;
+  const calls = [];
+  emailController.sendSystemMail = async (ev, mail) => { calls.push({ ev, mail }); return 'sent'; };
+
+  try {
+    const bareLead = await Lead.create({ name: 'Bare Lead', phone: '9876543299', email: 'bare@example.test', status: 'Inquiry' });
+    await assert.rejects(
+      () => sendDirectLeadMessage(bareLead.toObject(), {
+        channel: 'whatsapp',
+        text: 'Hello {{name}},\nYour **{{package}}** has started.\nBest regards',
+      }),
+      err => err.status === 400 && /\{\{package\}\}/.test(err.message),
+    );
+
+    const clientUser = await User.create({ name: 'Jasmeet', email: 'jasmeet@example.test', phone: '9356393094', roles: ['customer'] });
+    await Order.create({
+      userId: clientUser._id,
+      orderItems: [{ name: 'Digital Growth Package', quantity: 1, price: 5000 }],
+      price: 5000,
+    });
+    const convertedLead = await Lead.create({
+      name: 'Jasmeet',
+      phone: '9356393094',
+      email: 'jasmeet@example.test',
+      status: 'Won',
+      convertedToUserId: clientUser._id,
+    });
+
+    const res = await sendDirectLeadMessage(convertedLead.toObject(), {
+      channel: 'whatsapp',
+      text: 'Hello {{name}},\nYour **{{package}}** has started.\nBest regards',
+    }, admin._id);
+    assert.equal(res.status, 'sent');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].mail.values.package, 'Digital Growth Package');
+  } finally {
+    emailController.sendSystemMail = realSendSystemMail;
+  }
+});

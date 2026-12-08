@@ -287,3 +287,42 @@ test('5. Backdated monthly plan generates past due cycles on historical dates an
   }
   assert.equal((await Order.findById(order._id).lean()).serviceCompletedCycles, allInvs.length);
 });
+
+test('6. Trail package_default preserves extra Send-only-if conditions on instant and reminders without overriding package rules', async () => {
+  const { createTrail } = require('../helpers/communicationTrails');
+  const Rule = require('../models/communicationActionRuleModel');
+
+  const trail = await createTrail({
+    triggers: ['plan.started'],
+    scope: 'all',
+    conditionPolicy: 'package_default',
+    control: 'auto',
+    instant: {
+      audience: 'client',
+      conditionPolicy: 'package_default',
+      conditions: ['limit_min'],
+      conditionValues: { limit_min: 1 },
+      client: { channel: 'whatsapp', subject: '', text: 'Welcome! You have uploads left.', templates: [{ id: 't1', name: 'Default', channel: 'whatsapp', subject: '', text: 'Welcome! You have uploads left.', isDefault: true }] },
+    },
+    reminders: [{
+      id: 1,
+      audience: 'client',
+      countDaysFrom: 'trigger_date',
+      conditionPolicy: 'package_default',
+      conditions: ['upload_pending', 'limit_min'],
+      conditionValues: { limit_min: 2 },
+      clientSteps: [{ amount: 1, unit: 'days', pos: 'after', channel: 'whatsapp', text: 'Upload reminder' }],
+    }],
+  }, admin._id);
+
+  const rules = await Rule.find({ trailId: trail._id }).lean();
+  const instRule = rules.find(r => r.kind === 'template');
+  const remRule = rules.find(r => r.kind === 'reminder');
+  assert.ok(instRule, 'instant template rule should exist');
+  assert.ok(remRule, 'reminder rule should exist');
+  assert.equal(instRule.conditionPolicy, 'package_default');
+  assert.equal(remRule.conditionPolicy, 'package_default');
+  assert.equal(instRule.minRemainingLimit, 1);
+  assert.deepEqual(remRule.conditions, ['upload_pending']);
+  assert.equal(remRule.minRemainingLimit, 2);
+});

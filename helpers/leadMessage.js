@@ -140,7 +140,32 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
   if (cleanChannel !== 'whatsapp' && !cleanSubject) fail('Please enter an email subject.', 400);
 
   const type = TYPES[event] || TYPES['lead.message'];
-  const values = type ? await type.values(lead) : { name: greetingName(lead) };
+  let values = type ? await type.values(lead) : { name: greetingName(lead) };
+  if (lead.convertedToUserId) {
+    const User = require('../models/userModel');
+    const Order = require('../models/orderProductModel');
+    const Invoice = require('../models/invoiceModel');
+    const { buildActionMessageValues } = require('./actionRuleWorker');
+    const [clientDoc, order, invoice] = await Promise.all([
+      User.findById(lead.convertedToUserId).select('name email phone').lean(),
+      Order.findOne({ userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean(),
+      Invoice.findOne({ userId: lead.convertedToUserId, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean(),
+    ]);
+    const richValues = buildActionMessageValues({
+      client: clientDoc || lead,
+      order: order || null,
+      invoice: invoice || null,
+      action: event,
+    });
+    values = { ...richValues, ...values, name: greetingName(lead) || clientDoc?.name || '' };
+  }
+
+  const { placeholders } = require('./emailMarkup');
+  const missing = placeholders(cleanText).filter(k => k !== 'name' && !String(values[k] ?? '').trim());
+  if (missing.length) {
+    fail(`Missing values for ${missing.map(k => `{{${k}}}`).join(', ')} on this lead. Edit or remove those placeholders before sending.`, 400);
+  }
+
   const requiredLinks = type?.requiredLinks ? type.requiredLinks(lead) : [];
   const to = emailOf(lead) ? [emailOf(lead)] : [];
   if (cleanChannel === 'email' && !to.length) fail('Lead has no valid email address.', 409);

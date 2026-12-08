@@ -333,9 +333,7 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
   const targets = instant.audience === 'both' ? ['client', 'admin'] : [instant.audience];
   const compiledActions = expandTriggerAliases(actionsList);
   const instPolicy = instant.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
-  const condFields = instPolicy === 'force_trail'
-    ? mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues)
-    : mapCondition('any', 50, ['any'], {});
+  const condFields = mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues);
   for (const who of targets) {
     const msg = who === 'client' ? instant.client : instant.admin;
     const def = defaultTemplateOf(msg);
@@ -376,9 +374,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
     const compiledActions = expandTriggerAliases(startActions);
     const scopeObj = mapScope(trailScopeMode, trailPackages, startActions, overrideUniversal);
     const remPolicy = rem.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
-    const condFields = remPolicy === 'force_trail'
-      ? mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues)
-      : mapCondition('any', 50, ['any'], {});
+    const condFields = mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues);
     const timingMode = rem.timingMode === 'package' ? 'package' : 'manual';
     const baseDate = timingMode === 'package'
       ? 'due_date'
