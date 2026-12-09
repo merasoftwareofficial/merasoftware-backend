@@ -9,6 +9,8 @@ const { syncProjectFinalInvoice } = require('./projectFinalInvoice');
 const { deductWalletInstant, refundWalletInstant, createPaymentTransaction } = require('./transactionService');
 const { markOrderApproved } = require('./orderLifecycle');
 const { logRejected, ACTOR_TYPE } = require('./orderLifecycleLog');
+const { minimumAdvanceAmount } = require('./offerPaymentPolicy');
+const { buildAdvanceInstallments } = require('./projectInstallments');
 
 const same = (a, b) => String(a?._id || a) === String(b?._id || b);
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
@@ -234,7 +236,41 @@ async function recordAdminProjectPaymentInSession({ order, actorId, payment, pre
   return applyReceived(order, result.invoice, installment, result.transaction, session, ACTOR_TYPE.ADMIN, true, preparedPrice);
 }
 
-async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEvidence, paidAt = null }) {
+async function prepareAdvanceScheduleForUnpaidOrder({ order, advanceAmount, installmentCount, session }) {
+  if (advanceAmount === undefined || advanceAmount === null || advanceAmount === '') return;
+  if (order.isPartialPayment || cents(order.paidAmount) > 0) fail('Advance split can only be set before the first payment is recorded');
+  const totalAmount = getOrderTotal(order);
+  const minAdvance = order.paymentPolicy ? minimumAdvanceAmount({ paymentPolicy: order.paymentPolicy }, totalAmount) : null;
+  if (minAdvance == null) fail('Advance payment is not enabled for this project');
+  const rawAdvance = Number(advanceAmount);
+  const rounded = Math.round(rawAdvance * 100) / 100;
+  if (!Number.isFinite(rawAdvance) || Math.abs(rawAdvance * 100 - Math.round(rawAdvance * 100)) > 0.00001
+    || rounded < minAdvance || rounded > totalAmount) {
+    fail(`Advance payment must be between ₹${minAdvance} and ₹${totalAmount}`);
+  }
+  if (rounded >= totalAmount) return;
+  const count = Number(installmentCount) === 3 ? 3 : 2;
+  const secondThreshold = order.paymentPolicy?.balanceDueBasis === 'progress'
+    ? order.paymentPolicy.balanceDueProgress
+    : undefined;
+  order.installments = buildAdvanceInstallments(totalAmount, count, rounded, { secondThreshold });
+  order.isPartialPayment = true;
+  order.currentInstallment = 1;
+  const initialInvoice = await Invoice.findOne({
+    orderId: order._id,
+    invoiceType: 'project',
+    installmentNumber: null,
+    status: { $in: ['unpaid', 'overdue'] },
+  }).session(session);
+  if (initialInvoice) {
+    initialInvoice.amount = rounded;
+    initialInvoice.installmentNumber = 1;
+    await initialInvoice.save({ session });
+  }
+  await order.save({ session });
+}
+
+async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEvidence, paidAt = null, advanceAmount = undefined, installmentCount = undefined }) {
   return require('./reservationRepricing').withCurrentReservationPrice(orderId, async (session, prepared) => {
     const actor = await User.findById(actorId).session(session);
     if (!actor?.roles?.includes('admin') || actor.isActive === false || actor.deletedAt) fail('Current portal admin access required', 403);
@@ -243,6 +279,7 @@ async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEv
     if (order.orderVisibility !== 'pending-approval') fail(`Order is already ${order.orderVisibility}`);
     if (await Transaction.exists({ orderId: order._id, type: 'payment', status: 'completed' }).session(session)) fail('This project already has a recorded payment. Use the payment ledger.');
     await require('./reservationRepricing').guardReservationPayment(order, session, prepared);
+    await prepareAdvanceScheduleForUnpaidOrder({ order, advanceAmount, installmentCount, session });
     return recordAdminProjectPaymentInSession({ order, actorId, payment, preparedEvidence, session, preparedPrice: prepared, paidAt });
   });
 }
@@ -251,7 +288,7 @@ async function recordAdminProjectPayment({ orderId, actorId, payment, preparedEv
  * Admin-only: records payment for the current due installment (#2, #3, etc.) on an approved project,
  * optionally with a backdated `paidAt`. Reuses `dueInvoice`, `markProjectInvoicePaid`, and `applyReceived`.
  */
-async function recordAdminInstallmentPayment({ orderId, actorId, payment, preparedEvidence, paidAt = null, installmentNumber = null }) {
+async function recordAdminInstallmentPayment({ orderId, actorId, payment, preparedEvidence, paidAt = null, installmentNumber = null, advanceAmount = undefined, installmentCount = undefined }) {
   return require('./reservationRepricing').withCurrentReservationPrice(orderId, async (session, prepared) => {
     const actor = await User.findById(actorId).session(session);
     if (!actor?.roles?.includes('admin') || actor.isActive === false || actor.deletedAt) fail('Current portal admin access required', 403);
@@ -260,6 +297,7 @@ async function recordAdminInstallmentPayment({ orderId, actorId, payment, prepar
     if (order.orderVisibility !== 'approved') fail('Project must be approved before recording installment payments');
     if (order.paymentComplete) fail('This project is already fully paid');
     await require('./reservationRepricing').guardReservationPayment(order, session, prepared);
+    await prepareAdvanceScheduleForUnpaidOrder({ order, advanceAmount, installmentCount, session });
     const { invoice, installment } = await dueInvoice(order, installmentNumber != null ? { installmentNumber } : {}, session);
     const amount = (cents(invoice.amount) - cents(invoice.amountPaid)) / 100;
     validAmount(amount);

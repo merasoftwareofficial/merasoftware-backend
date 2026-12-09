@@ -224,7 +224,15 @@ const adminCreateProjectOrderController = async (req, res) => {
       ? minimumAdvanceAmount({ paymentPolicy: commercial.paymentPolicy }, finalPrice)
       : null;
     let selectedAdvance = null;
-    if (minAdvance != null && req.body.advanceAmount !== undefined && req.body.advanceAmount !== null && req.body.advanceAmount !== "") {
+    const hasAdvanceInput = req.body.advanceAmount !== undefined && req.body.advanceAmount !== null && req.body.advanceAmount !== "";
+    if (hasAdvanceInput) {
+      if (minAdvance == null) {
+        return res.status(400).json({
+          message: "Advance payment is not enabled for this package or offer",
+          error: true,
+          success: false,
+        });
+      }
       const rawAdvance = Number(req.body.advanceAmount);
       const rounded = Math.round(rawAdvance * 100) / 100;
       if (!Number.isFinite(rawAdvance) || Math.abs(rawAdvance * 100 - Math.round(rawAdvance * 100)) > 0.00001
@@ -287,7 +295,10 @@ const adminCreateProjectOrderController = async (req, res) => {
     if (isPartialPayment) {
       if (minAdvance != null && selectedAdvance != null && selectedAdvance < finalPrice) {
         const count = Number(installmentCount) === 3 ? 3 : 2;
-        orderData.installments = buildAdvanceInstallments(finalPrice, count, selectedAdvance);
+        const secondThreshold = commercial?.paymentPolicy?.balanceDueBasis === 'progress'
+          ? commercial.paymentPolicy.balanceDueProgress
+          : undefined;
+        orderData.installments = buildAdvanceInstallments(finalPrice, count, selectedAdvance, { secondThreshold });
       } else {
         orderData.installments = buildInstallments(finalPrice, installmentCount);
       }

@@ -629,3 +629,81 @@ test('admin-made monthly package that starts later, on payment approval: start m
   for (let i = 0; i < 40 && !(await orderModel.findById(plan._id).lean()).serviceStartNotifiedAt; i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.ok((await orderModel.findById(plan._id).lean()).serviceStartNotifiedAt, 'automatic start claimed by the existing path');
 });
+
+test('SSOT advance payment: pay_later package refuses advanceAmount; advance package splits with secondThreshold; unpaid order records advance via approveProjectOrder', async () => {
+  const { savePackage, quotePackage } = require('../helpers/salesPackages');
+  const { approveProjectOrder } = (() => ({ approveProjectOrder: require('../controller/order/approveProjectOrder') }))();
+  app.post('/approve-project-order/:orderId/approval', authToken, approveProjectOrder);
+
+  // 1) Package with pay_later overrides an advance offer -> sending advanceAmount must be rejected (400), never silently billed full.
+  const payLaterPkg = await savePackage({
+    name: 'Pay Later Overrides Offer', description: 'Pay later', status: 'published', category: 'standard_websites',
+    billing: 'one_time', portalUploads: false, paymentOptions: ['full'],
+    paymentRule: { mode: 'pay_later', dueDays: 7 },
+    regularPrice: 5000, discountedPrice: 3000, offerExtraPrice: 0, offerSlug: '',
+    inclusions: ['Site'], terms: [], linkedPlanIds: [], order: 10, pages: [], id: '',
+  }, true, []);
+  const q1 = quotePackage(payLaterPkg, []);
+  const rejectedAdvance = await create({
+    sellingPrice: q1.quote.finalPrice,
+    paymentType: 'partial',
+    advanceAmount: 200,
+    packageId: payLaterPkg.id,
+    packageQuoteKey: q1.quoteKey,
+  });
+  assert.equal(rejectedAdvance.status, 400);
+  assert.match(rejectedAdvance.message, /advance payment is not enabled/i);
+
+  // 2) Package with advance (min ₹200, balanceDueBasis: progress 80%) -> admin creates with ₹200 advance recorded now.
+  const advPkg = await savePackage({
+    name: 'Advance Startup Package', description: 'Advance', status: 'published', category: 'standard_websites',
+    billing: 'one_time', portalUploads: false, paymentOptions: ['full'],
+    paymentRule: { mode: 'advance', advanceType: 'fixed', advanceValue: 200, dueDays: 7, balanceDueBasis: 'progress', balanceDueProgress: 80 },
+    regularPrice: 5000, discountedPrice: 2099, offerExtraPrice: 0, offerSlug: '',
+    inclusions: ['Site'], terms: [], linkedPlanIds: [], order: 11, pages: [], id: '',
+  }, true, []);
+  const q2 = quotePackage(advPkg, []);
+  const createdAdv = await create({
+    sellingPrice: q2.quote.finalPrice,
+    paymentType: 'partial',
+    installmentCount: '2',
+    advanceAmount: 200,
+    packageId: advPkg.id,
+    packageQuoteKey: q2.quoteKey,
+    recordPayment: { paymentMethod: 'cash', notes: 'Advance ₹200' },
+  });
+  assert.equal(createdAdv.status, 201, createdAdv.message);
+  const advOrder = await orderModel.findById(createdAdv.data._id).lean();
+  assert.equal(advOrder.isPartialPayment, true);
+  assert.equal(advOrder.paidAmount, 200);
+  assert.equal(advOrder.remainingAmount, 1899);
+  assert.equal(advOrder.installments.length, 2);
+  assert.equal(advOrder.installments[0].amount, 200);
+  assert.equal(advOrder.installments[0].paid, true);
+  assert.equal(advOrder.installments[1].amount, 1899);
+  assert.equal(advOrder.installments[1].progressThreshold, 80);
+
+  // 3) Unpaid pending-approval advance project -> admin records ₹200 advance via approveProjectOrder.
+  const unpaidAdv = await create({
+    sellingPrice: q2.quote.finalPrice,
+    paymentType: 'full',
+    packageId: advPkg.id,
+    packageQuoteKey: q2.quoteKey,
+  });
+  assert.equal(unpaidAdv.status, 201, unpaidAdv.message);
+  assert.equal(unpaidAdv.data.orderVisibility, 'pending-approval');
+  const approved = await api(`/approve-project-order/${unpaidAdv.data._id}/approval`, {
+    mode: 'approve_with_payment',
+    paymentMethod: 'cash',
+    notes: 'Later advance ₹200',
+    advanceAmount: 200,
+    installmentCount: 2,
+  });
+  assert.equal(approved.status, 200, approved.message);
+  const afterApprove = await orderModel.findById(unpaidAdv.data._id).lean();
+  assert.equal(afterApprove.orderVisibility, 'approved');
+  assert.equal(afterApprove.isPartialPayment, true);
+  assert.equal(afterApprove.paidAmount, 200);
+  assert.equal(afterApprove.remainingAmount, 1899);
+  assert.equal(afterApprove.installments[1].progressThreshold, 80);
+});

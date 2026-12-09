@@ -49,7 +49,7 @@ const approveProjectOrder = async (req, res) => {
       });
     }
 
-    const { mode, paymentMethod, transactionReference, paymentDetails, notes, paymentDate } = req.body;
+    const { mode, paymentMethod, transactionReference, paymentDetails, notes, paymentDate, advanceAmount, installmentCount } = req.body;
     if (!APPROVAL_MODES.includes(mode)) {
       return res.status(400).json({
         message: "Invalid approval mode",
@@ -121,6 +121,8 @@ const approveProjectOrder = async (req, res) => {
       payment: { paymentMethod, transactionReference, paymentDetails: paymentDetails || {}, notes },
       preparedEvidence,
       paidAt,
+      advanceAmount,
+      installmentCount,
     });
     return res.status(200).json({
       message: "Payment recorded and project approved",
@@ -145,7 +147,7 @@ const recordInstallmentOrder = async (req, res) => {
     if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
       return res.status(400).json({ message: "Valid orderId is required", error: true, success: false });
     }
-    const { paymentMethod, transactionReference, paymentDetails, notes, paymentDate, installmentNumber } = req.body || {};
+    const { paymentMethod, transactionReference, paymentDetails, notes, paymentDate, installmentNumber, advanceAmount, installmentCount } = req.body || {};
     if (!paymentMethod || !PAYMENT_METHODS.includes(paymentMethod)) {
       return res.status(400).json({ message: "Valid payment method is required to record payment", error: true, success: false });
     }
@@ -166,6 +168,8 @@ const recordInstallmentOrder = async (req, res) => {
       preparedEvidence,
       paidAt,
       installmentNumber: installmentNumber != null ? Number(installmentNumber) : null,
+      advanceAmount,
+      installmentCount,
     });
     return res.status(200).json({
       message: "Installment payment recorded",
