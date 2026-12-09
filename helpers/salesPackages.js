@@ -206,6 +206,11 @@ function validatePackage(raw) {
   const inactivityCondition = !isMonthly && inactivityDeactivateDays > 0
     ? (INACTIVITY_CONDITIONS.includes(raw.inactivityCondition) ? raw.inactivityCondition : 'incomplete')
     : undefined;
+  const inactivityCountdownDays = !isMonthly && inactivityDeactivateDays > 0
+    ? (raw.inactivityCountdownDays !== undefined && raw.inactivityCountdownDays !== null && raw.inactivityCountdownDays !== ''
+      ? parsePaymentDueDays(raw.inactivityCountdownDays, { label: 'Inactivity countdown days' })
+      : 3)
+    : 0;
   return {
     id: raw.id, name: cleanText(raw.name, 120, 'package name'), description: cleanText(raw.description, 3000, 'description'),
     category: raw.category, status: raw.status, regularPrice, discountedPrice,
@@ -214,7 +219,7 @@ function validatePackage(raw) {
     linkedPlanIds: [...new Set(raw.linkedPlanIds)], order: raw.order, pages: [...new Set(pages)],
     ...(isMonthly && raw.paymentDueDays !== undefined && raw.paymentDueDays !== null && raw.paymentDueDays !== '' ? { paymentDueDays } : {}),
     ...(paymentRule ? { paymentRule } : {}),
-    ...(!isMonthly && inactivityDeactivateDays > 0 ? { inactivityDeactivateDays, inactivityCondition } : {}),
+    ...(!isMonthly && inactivityDeactivateDays > 0 ? { inactivityDeactivateDays, inactivityCondition, inactivityCountdownDays } : {}),
     ...(raw.includeUniversalTerms === false ? { includeUniversalTerms: false } : {}),
     ...(design ? { design } : {}),
     ...(purchase || {}),

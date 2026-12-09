@@ -74,7 +74,10 @@ function messageText(draft) {
     body = restore(
       protect(raw)
         .replace(/^##\s+(.+)$/gm, '*$1*')
-        .replace(/\*\*(.+?)\*\*/g, '*$1*'),
+        .replace(/\*\*([^*\n]+?)\*\*/g, (_, inner) => {
+          const [, lead = '', core = '', trail = ''] = inner.match(/^(\s*)([\s\S]*?)(\s*)$/) || [];
+          return core ? `${lead}*${core}*${trail}` : inner;
+        }),
     );
   } else {
     body = draft.plain || raw;

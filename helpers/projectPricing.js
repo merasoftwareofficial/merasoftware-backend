@@ -115,6 +115,9 @@ async function resolveProjectPricing({ body, category, basePrice, features, refe
         ...(packageItem.billing !== 'monthly' && Number(packageItem.inactivityDeactivateDays) > 0 ? {
           inactivityDeactivateDays: Number(packageItem.inactivityDeactivateDays),
           inactivityCondition: packageItem.inactivityCondition || 'incomplete',
+          ...(packageItem.inactivityCountdownDays !== undefined && packageItem.inactivityCountdownDays !== null
+            ? { inactivityCountdownDays: Number(packageItem.inactivityCountdownDays) }
+            : {}),
         } : {}),
         // A package priced from its category and add-ons: the parts it was sold with, frozen here so the invoice can
         // list them whatever the package or the catalogue becomes later (helpers/generateInvoiceDocumentPdf.js).

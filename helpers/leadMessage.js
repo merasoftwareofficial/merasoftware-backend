@@ -132,7 +132,52 @@ async function recordOnTimeline(draftId) {
   } } });
 }
 
-async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message' } = {}, actorId = null) {
+async function getClientOrdersForLead(lead) {
+  if (!lead?.convertedToUserId) return [];
+  const User = require('../models/userModel');
+  const Order = require('../models/orderProductModel');
+  const Invoice = require('../models/invoiceModel');
+  const { buildActionMessageValues } = require('./actionRuleWorker');
+  const [clientDoc, orders] = await Promise.all([
+    User.findById(lead.convertedToUserId).select('name email phone').lean(),
+    Order.find({
+      userId: lead.convertedToUserId,
+      orderVisibility: { $ne: 'cancelled' },
+      status: { $ne: 'cancelled' },
+    }).sort({ createdAt: -1 }).lean(),
+  ]);
+  if (!orders.length) return [];
+  const orderIds = orders.map(o => o._id);
+  const invoices = await Invoice.find({
+    orderId: { $in: orderIds },
+    status: { $ne: 'cancelled' },
+  }).sort({ createdAt: -1 }).lean();
+  const invByOrder = new Map();
+  for (const inv of invoices) {
+    const k = String(inv.orderId);
+    if (!invByOrder.has(k)) invByOrder.set(k, inv);
+  }
+  return orders.map(order => {
+    const inv = invByOrder.get(String(order._id)) || null;
+    const richValues = buildActionMessageValues({
+      client: clientDoc || lead,
+      order,
+      invoice: inv,
+      action: 'lead.message',
+    });
+    const label = order?.orderItems?.[0]?.name || order?.servicePlanSnapshot?.serviceName || (order.isServicePlan ? 'Service Plan' : 'Project');
+    const st = order.isServicePlan ? (order.servicePlanStatus || order.status) : order.status;
+    return {
+      id: String(order._id),
+      label: st ? `${label} (${st})` : label,
+      isServicePlan: Boolean(order.isServicePlan),
+      status: st || '',
+      values: { ...richValues, name: greetingName(lead) || clientDoc?.name || '' },
+    };
+  });
+}
+
+async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message', orderId = null, customValues = null, skipMissing = false } = {}, actorId = null) {
   const cleanText = String(text || '').trim();
   if (!cleanText) fail('Please write a message first.', 400);
   const cleanChannel = ['whatsapp', 'email', 'both'].includes(channel) ? channel : 'whatsapp';
@@ -146,11 +191,16 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
     const Order = require('../models/orderProductModel');
     const Invoice = require('../models/invoiceModel');
     const { buildActionMessageValues } = require('./actionRuleWorker');
-    const [clientDoc, order, invoice] = await Promise.all([
+    const orderQuery = orderId
+      ? { _id: orderId, userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } }
+      : { userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } };
+    const [clientDoc, order] = await Promise.all([
       User.findById(lead.convertedToUserId).select('name email phone').lean(),
-      Order.findOne({ userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean(),
-      Invoice.findOne({ userId: lead.convertedToUserId, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean(),
+      Order.findOne(orderQuery).sort({ createdAt: -1 }).lean(),
     ]);
+    const invoice = order
+      ? await Invoice.findOne({ orderId: order._id, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean()
+      : await Invoice.findOne({ userId: lead.convertedToUserId, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
     const richValues = buildActionMessageValues({
       client: clientDoc || lead,
       order: order || null,
@@ -158,11 +208,28 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
       action: event,
     });
     values = { ...richValues, ...values, name: greetingName(lead) || clientDoc?.name || '' };
+  } else {
+    const { buildActionMessageValues } = require('./actionRuleWorker');
+    const baseValues = buildActionMessageValues({ client: lead, order: null, invoice: null, action: event });
+    values = { ...baseValues, ...values, name: greetingName(lead) || '' };
+  }
+
+  // Safe generic fallbacks for non-specific placeholders so templates don't fail unnecessarily.
+  if (!String(values.package || '').trim()) values.package = 'your package';
+  if (!String(values.packageName || '').trim()) values.packageName = 'your package';
+  if (!String(values.plan || '').trim()) values.plan = 'your plan';
+  if (!String(values.planName || '').trim()) values.planName = 'your plan';
+  if (!String(values.project || '').trim()) values.project = 'your project';
+
+  if (customValues && typeof customValues === 'object' && !Array.isArray(customValues)) {
+    for (const [k, v] of Object.entries(customValues)) {
+      if (typeof v === 'string' && v.trim()) values[k] = v.trim();
+    }
   }
 
   const { placeholders } = require('./emailMarkup');
   const missing = placeholders(cleanText).filter(k => k !== 'name' && !String(values[k] ?? '').trim());
-  if (missing.length) {
+  if (missing.length && !skipMissing) {
     fail(`Missing values for ${missing.map(k => `{{${k}}}`).join(', ')} on this lead. Edit or remove those placeholders before sending.`, 400);
   }
 
@@ -327,6 +394,7 @@ module.exports = {
   changeMessageType,
   recordOnTimeline,
   sendDirectLeadMessage,
+  getClientOrdersForLead,
   getSystemMessageOptions,
   saveSystemMessageOption,
 };

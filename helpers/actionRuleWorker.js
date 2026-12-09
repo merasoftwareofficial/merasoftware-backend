@@ -1016,6 +1016,7 @@ const KNOWN_PLACEHOLDERS = new Set([
   'progress', 'remainingLimit', 'workStatus',
   'rejectionReason', 'reason',
   'deactivationDays', 'deactivationDate',
+  'remainingDays', 'remaining_days', 'elapsedDays', 'elapsed_days',
 ]);
 function normalizePlaceholders(text) {
   return String(text || '')
@@ -1313,6 +1314,61 @@ function resolveWorkStatus(order, remLimit) {
   return '0% completed';
 }
 
+const formatDayCount = count => {
+  const n = Math.max(0, Number(count) || 0);
+  return `${n} ${n === 1 ? 'day' : 'days'}`;
+};
+
+function resolveOpenDueDate({ order, invoice, dueInst }) {
+  if (dueInst?.dueDate) return dueInst.dueDate;
+  if (invoice && !['paid', 'cancelled'].includes(invoice.status) && invoice.dueDate) return invoice.dueDate;
+  if (order?.isServicePlan && order?.servicePlanStatus === 'active' && order?.serviceNextBillingDate) {
+    return order.serviceNextBillingDate;
+  }
+  return null;
+}
+
+function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, now }) {
+  const nowMs = +new Date(now);
+  let targetDate = activeDeactEndsAt || null;
+  if (!targetDate && order?.isServicePlan && order?.servicePlanStatus === 'active') {
+    const isFixedTenure = Number(order.serviceTotalCycles || 0) > 0;
+    targetDate = order.servicePlanEndDate
+      || ((!isFixedTenure && (order.serviceAutoRenew === false || order.serviceAutoRenewalStoppedAt)) ? order.serviceNextBillingDate : null);
+  }
+  if (!targetDate) {
+    const openDue = resolveOpenDueDate({ order, invoice, dueInst });
+    if (openDue) {
+      const dueMs = +new Date(openDue);
+      if (Number.isFinite(dueMs) && dueMs < nowMs) {
+        targetDate = resolveGraceCutoff({ order, invoice, dueDate: openDue }) || openDue;
+      } else {
+        targetDate = openDue;
+      }
+    }
+  }
+  if (!targetDate) return '';
+  const targetMs = +new Date(targetDate);
+  if (!Number.isFinite(targetMs)) return '';
+  return formatDayCount(Math.max(0, Math.ceil((targetMs - nowMs) / DAY)));
+}
+
+function resolveElapsedDaysText({ order, invoice, dueInst, now }) {
+  const nowMs = +new Date(now);
+  const openDue = resolveOpenDueDate({ order, invoice, dueInst });
+  if (openDue) {
+    const dueMs = +new Date(openDue);
+    if (Number.isFinite(dueMs) && dueMs < nowMs) {
+      return formatDayCount(Math.max(1, Math.ceil((nowMs - dueMs) / DAY)));
+    }
+  }
+  const anchor = order?.serviceCurrentCycleStartDate || order?.approvedAt || order?.createdAt || invoice?.createdAt || null;
+  if (!anchor) return '';
+  const anchorMs = +new Date(anchor);
+  if (!Number.isFinite(anchorMs)) return '';
+  return formatDayCount(Math.max(0, Math.floor((nowMs - anchorMs) / DAY)));
+}
+
 function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', clientCredentials = '', now = new Date() } = {}) {
   const planName =
     order?.salesPackage?.packageName ||
@@ -1344,6 +1400,8 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? String(Math.max(0, Math.ceil((+new Date(activeDeactEndsAt) - +now) / DAY)))
     : '';
   const deactivationDate = activeDeactEndsAt ? day(activeDeactEndsAt) : '';
+  const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, now });
+  const elapsedDays = resolveElapsedDaysText({ order, invoice, dueInst, now });
   const formattedAmount = hasExplicitAmount ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '';
   const isPlanOrder = Boolean(order?.isServicePlan || (order?.salesPackage && !order?.isWebsiteProject));
   const detailLink = order?._id ? portalLink(isPlanOrder ? `/plan-details/${order._id}` : `/project-details/${order._id}`) : '';
@@ -1375,6 +1433,10 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     reason: rejectionReason,
     deactivationDays,
     deactivationDate,
+    remainingDays,
+    remaining_days: remainingDays,
+    elapsedDays,
+    elapsed_days: elapsedDays,
     amount: formattedAmount,
     price: formattedAmount,
     total: formattedAmount,

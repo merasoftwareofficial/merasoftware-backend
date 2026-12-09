@@ -463,6 +463,40 @@ test('8. Automatic 3-day pre-expiry, inactivity deactivation, and paid deactivat
     null,
   );
 
+  // 2b) Custom inactivityCountdownDays = 10 on a 30-day one-time package -> shows at 10 days left, null at 12 days left
+  const customWindowProject = {
+    ...oneTimeProject,
+    approvedAt: new Date(+now - 20 * DAY),
+    projectSnapshot: { salesAgreement: { package: { inactivityDeactivateDays: 30, inactivityCondition: 'incomplete', inactivityCountdownDays: 10 } } },
+  };
+  const customAlert = buildPaymentDueAlert({ order: customWindowProject, invoice: null, rules: [], now });
+  assert.equal(customAlert.kind, 'deactivating_soon');
+  assert.equal(customAlert.daysRemaining, 10);
+  assert.equal(customAlert.ribbonWindowDays, 10);
+  assert.equal(
+    buildPaymentDueAlert({
+      order: { ...customWindowProject, approvedAt: new Date(+now - 18 * DAY) },
+      invoice: null,
+      rules: [],
+      now,
+    }),
+    null,
+  );
+
+  // 2c) inactivityCountdownDays = 0 -> disables countdown
+  assert.equal(
+    buildPaymentDueAlert({
+      order: {
+        ...oneTimeProject,
+        projectSnapshot: { salesAgreement: { package: { inactivityDeactivateDays: 10, inactivityCondition: 'incomplete', inactivityCountdownDays: 0 } } },
+      },
+      invoice: null,
+      rules: [],
+      now,
+    }),
+    null,
+  );
+
   // 3) Paid order with active deactivationCountdown -> deactivation alert
   const countdownAlert = buildPaymentDueAlert({
     order: {

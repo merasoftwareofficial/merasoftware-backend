@@ -1,5 +1,5 @@
 const leadModel = require("../../models/leadModel");
-const { prepare, sendDirectLeadMessage, getSystemMessageOptions, saveSystemMessageOption } = require("../../helpers/leadMessage");
+const { prepare, sendDirectLeadMessage, getClientOrdersForLead, getSystemMessageOptions, saveSystemMessageOption } = require("../../helpers/leadMessage");
 const { MESSAGES, blockForLead } = require("../../helpers/leadContactBlock");
 
 const reply = (res, status, message, extra = {}) => res.status(status).json({ message, error: status >= 400, success: status < 400, ...extra });
@@ -30,8 +30,11 @@ leadMessageController.optionsController = async (req, res) => {
     if (req.userRole !== "admin") return reply(res, 403, "Forbidden");
     const lead = await leadModel.findOne({ _id: req.params.leadId, deletedAt: null }).lean();
     if (!lead) return reply(res, 404, "Lead not found");
-    const data = await getSystemMessageOptions(lead);
-    return reply(res, 200, "System message options", { data });
+    const [data, clientOrders] = await Promise.all([
+      getSystemMessageOptions(lead),
+      getClientOrdersForLead(lead),
+    ]);
+    return reply(res, 200, "System message options", { data, clientOrders });
   } catch (error) {
     return reply(res, error.status || 400, error.message || "Could not load system messages");
   }

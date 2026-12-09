@@ -159,9 +159,12 @@ function buildLifecycleCountdownAlert({ order, rules = [], nowMs }) {
       if (Number.isFinite(anchor.getTime())) {
         const { orderUploadStatus } = require('./actionRuleWorker');
         if (condition !== 'upload_pending' || orderUploadStatus(order).hasPendingUploads) {
+          const countdownWindowDays = pkg?.inactivityCountdownDays !== undefined && pkg?.inactivityCountdownDays !== null
+            ? Number(pkg.inactivityCountdownDays)
+            : DEFAULT_RIBBON_WINDOW_DAYS;
           const deactivateMs = anchor.getTime() + inactivityDays * DAY;
           const msLeft = deactivateMs - nowMs;
-          if (msLeft >= 0 && msLeft <= DEFAULT_RIBBON_WINDOW_DAYS * DAY) {
+          if (countdownWindowDays > 0 && msLeft >= 0 && msLeft <= countdownWindowDays * DAY) {
             const daysRemaining = Math.max(0, Math.ceil(msLeft / DAY));
             return {
               kind: 'deactivating_soon',
@@ -178,7 +181,7 @@ function buildLifecycleCountdownAlert({ order, rules = [], nowMs }) {
               graceEndAction: null,
               daysRemaining,
               daysOverdue: 0,
-              ribbonWindowDays: DEFAULT_RIBBON_WINDOW_DAYS,
+              ribbonWindowDays: countdownWindowDays,
               isServicePlan: false,
               isPaused: false,
               isExpired: false,
