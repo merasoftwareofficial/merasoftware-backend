@@ -175,6 +175,7 @@ const cancelProjectOrder = async (req, res) => {
     const {
       reason,
       referenceIds = {},
+      paymentDetailsByMethod = {},
       refundAmount = null,
       refundMode = "source",
       manualLegs = null,
@@ -212,7 +213,7 @@ const cancelProjectOrder = async (req, res) => {
       order,
       actorId: req.userId,
       reason,
-      refundOptions: { referenceIds, refundAmount, refundMode, manualLegs, refundReason },
+      refundOptions: { referenceIds, paymentDetailsByMethod, refundAmount, refundMode, manualLegs, refundReason },
     });
 
     // Then each chosen service, with its own refund figure. The project is already cancelled by
@@ -229,6 +230,7 @@ const cancelProjectOrder = async (req, res) => {
           reason,
           refundOptions: {
             referenceIds: options.referenceIds || {},
+            paymentDetailsByMethod: options.paymentDetailsByMethod || {},
             refundAmount: options.refundAmount ?? null,
             refundMode: options.refundMode || "source",
             manualLegs: options.manualLegs || null,

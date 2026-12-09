@@ -5,6 +5,7 @@ const { refundWalletInstant } = require("./transactionService");
 const { reverseProjectInvoicePayment } = require("./paymentRecording");
 const { syncProjectFinalInvoice } = require("./projectFinalInvoice");
 const { syncServiceBillingStatement } = require("./serviceBillingStatement");
+const { validateExternalPaymentEvidence } = require("./paymentEvidence");
 
 // Refund SSOT for a cancelled order.
 //
@@ -60,8 +61,8 @@ const buildRefundBreakdown = async (orderId) => {
     totalPaid,
     alreadyRefunded,
     refundable: Math.max(0, totalPaid - alreadyRefunded),
-    // External legs need a reference id from the admin; wallet legs do not.
-    requiresReference: legs.some((leg) => leg.method !== "wallet"),
+    // External non-cash legs need method-specific evidence from the admin; wallet & cash do not.
+    requiresReference: legs.some((leg) => leg.method !== "wallet" && leg.method !== "cash"),
   };
 };
 
@@ -271,12 +272,13 @@ const reverseOrderSettlement = async (order, amount) => {
   }
 };
 
-// Refund every leg of one order. `referenceIds` maps a non-wallet method to the reference the
-// admin got when they sent that money by hand — required for those legs, ignored for wallet.
+// Refund every leg of one order. `referenceIds` + `paymentDetailsByMethod` carry method-specific
+// evidence for external legs (SSOT: paymentEvidence.js) — cash and wallet require no reference.
 const refundOrderToSource = async ({
   order,
   actorId,
   referenceIds = {},
+  paymentDetailsByMethod = {},
   refundAmount = null,
   refundMode = "source",
   manualLegs = null,
@@ -333,13 +335,17 @@ const refundOrderToSource = async ({
     );
   }
 
-  // Every external leg must carry a reference before any money moves — a half-refunded order
-  // is worse than one that was refused outright. Only legs actually being paid out need one.
+  // Validate every external leg BEFORE any money moves — a half-refunded order is worse
+  // than one that was refused outright. Cash and wallet require no external reference.
+  const validatedEvidenceByMethod = new Map();
   for (const leg of payoutLegs) {
     if (leg.method === "wallet") continue;
-    if (!String(referenceIds[leg.method] || "").trim()) {
-      throw new Error(`A reference id is required for the ${leg.method} refund`);
-    }
+    const validated = validateExternalPaymentEvidence({
+      paymentMethod: leg.method,
+      reference: referenceIds[leg.method],
+      details: paymentDetailsByMethod?.[leg.method] || {},
+    });
+    validatedEvidenceByMethod.set(leg.method, validated);
   }
 
   await reverseOrderSettlement(order, requested);
@@ -360,17 +366,20 @@ const refundOrderToSource = async ({
         amount: leg.amount,
         transactionId: transaction.transactionId,
         referenceId: null,
+        paymentDetails: null,
         refundedAt: new Date(),
       });
       continue;
     }
 
     // Money the admin already sent outside this system. Recorded, not moved.
+    const evidence = validatedEvidenceByMethod.get(leg.method) || { reference: null, paymentDetails: null };
     refunds.push({
       method: leg.method,
       amount: leg.amount,
       transactionId: null,
-      referenceId: String(referenceIds[leg.method]).trim(),
+      referenceId: evidence.reference,
+      paymentDetails: evidence.paymentDetails,
       refundedAt: new Date(),
     });
   }

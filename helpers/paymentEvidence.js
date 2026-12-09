@@ -1,9 +1,9 @@
 const transactionModel = require("../models/transactionModel");
-const { prepareUpiPaymentEvidence } = require("./upiPaymentEvidence");
+const { normalizeUpiReference, prepareUpiPaymentEvidence } = require("./upiPaymentEvidence");
 
 // Payment-method SSOT for every payment an ADMIN records by hand (create project, approve
-// project, mark invoice paid, wallet recharge). Each method asks for exactly what that method
-// actually produces — no generic "reference" box:
+// project, mark invoice paid, wallet recharge, and project refund). Each method asks for
+// exactly what that method actually produces — no generic "reference" box:
 //   cash / wallet   → nothing
 //   upi             → UPI reference, digits only, at least 12 (upiPaymentEvidence.js)
 //   bank_transfer   → transfer mode (NEFT/IMPS/RTGS) + transaction ID / UTR, letters + numbers
@@ -11,6 +11,7 @@ const { prepareUpiPaymentEvidence } = require("./upiPaymentEvidence");
 // The frontend mirror is frontend/src/helpers/paymentMethodRules.js — keep the two in step.
 const ADMIN_PAYMENT_METHODS = ["upi", "bank_transfer", "cheque", "cash", "wallet"];
 const BANK_TRANSFER_MODES = ["neft", "imps", "rtgs"];
+const UPI_REFERENCE_PATTERN = /^\d{12,}$/;
 const BANK_REFERENCE_PATTERN = /^[A-Z0-9]{6,22}$/;
 const CHEQUE_NUMBER_PATTERN = /^\d{6}$/;
 
@@ -88,8 +89,64 @@ const preparePaymentEvidence = async ({
   return { reference: null, paymentEvidence: undefined };
 };
 
+// Pure format/completeness validation for external payment details (no DB duplicate check).
+// Used by outgoing refunds (orderRefundService.js) so refunds follow the exact same rules
+// per method without colliding with incoming payment transaction indexes.
+const validateExternalPaymentEvidence = ({ paymentMethod, reference, details = {} }) => {
+  if (paymentMethod === "cash" || paymentMethod === "wallet") {
+    const note = String(reference || "").trim();
+    return { reference: note || null, paymentDetails: null };
+  }
+
+  if (paymentMethod === "upi") {
+    const upiRef = normalizeUpiReference(reference);
+    if (!UPI_REFERENCE_PATTERN.test(upiRef)) {
+      throw badRequest("UPI reference ID must contain at least 12 digits");
+    }
+    return { reference: upiRef, paymentDetails: null };
+  }
+
+  if (paymentMethod === "bank_transfer") {
+    const mode = String(details?.transferMode || "").trim().toLowerCase();
+    if (!BANK_TRANSFER_MODES.includes(mode)) {
+      throw badRequest("Choose the bank transfer mode (NEFT, IMPS or RTGS)");
+    }
+    const bankReference = String(reference || "").trim().toUpperCase();
+    if (!BANK_REFERENCE_PATTERN.test(bankReference)) {
+      throw badRequest("Transaction ID / UTR must be 6–22 letters or numbers, without spaces or symbols");
+    }
+    return { reference: bankReference, paymentDetails: { transferMode: mode } };
+  }
+
+  if (paymentMethod === "cheque") {
+    const chequeNumber = String(reference || "").trim();
+    if (!CHEQUE_NUMBER_PATTERN.test(chequeNumber)) {
+      throw badRequest("Cheque number must be exactly 6 digits");
+    }
+    const chequeBankName = String(details?.chequeBankName || "").trim().replace(/\s+/g, " ");
+    if (chequeBankName.length < 2 || chequeBankName.length > 80) {
+      throw badRequest("Enter the bank name printed on the cheque");
+    }
+    const chequeDate = details?.chequeDate ? new Date(details.chequeDate) : null;
+    if (!chequeDate || Number.isNaN(chequeDate.getTime())) {
+      throw badRequest("Enter the cheque date");
+    }
+    return {
+      reference: chequeNumber,
+      paymentDetails: { chequeBankName, chequeDate: String(details.chequeDate).trim() },
+    };
+  }
+
+  const fallbackRef = String(reference || "").trim();
+  if (!fallbackRef) {
+    throw badRequest(`A reference id is required for the ${paymentMethod} refund`);
+  }
+  return { reference: fallbackRef, paymentDetails: null };
+};
+
 module.exports = {
   ADMIN_PAYMENT_METHODS,
   BANK_TRANSFER_MODES,
   preparePaymentEvidence,
+  validateExternalPaymentEvidence,
 };

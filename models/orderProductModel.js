@@ -606,6 +606,7 @@ const orderSchema = new mongoose.Schema({
             // external legs (the admin's bank/UPI reference the customer can look up).
             transactionId: { type: String, default: null },
             referenceId: { type: String, default: null },
+            paymentDetails: { type: mongoose.Schema.Types.Mixed, default: null },
             refundedAt: { type: Date, default: Date.now }
         }],
         default: []

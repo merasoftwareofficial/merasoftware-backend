@@ -26,11 +26,25 @@ const SIGN_OFF = ['Best regards,', 'Mera Software Team'];
 const SYSTEM_SIGN_OFF = ['Best regards,', 'System Notification'];
 const REFUND_METHODS = { wallet: 'Wallet', upi: 'UPI', cash: 'Cash', bank_transfer: 'Bank Transfer', cheque: 'Cheque', bonus: 'Bonus', combined: 'Combined', demo: 'Demo Credit' };
 
+function formatRefundDetail(entry) {
+  if (entry.method === 'wallet') return 'Credited to your wallet';
+  if (entry.method === 'cash') return entry.referenceId ? `Note: ${entry.referenceId}` : 'Paid in cash';
+  if (entry.method === 'bank_transfer') {
+    const mode = entry.paymentDetails?.transferMode ? `${String(entry.paymentDetails.transferMode).toUpperCase()} ` : '';
+    return `${mode}Reference: ${entry.referenceId || 'N/A'}`;
+  }
+  if (entry.method === 'cheque') {
+    const bank = entry.paymentDetails?.chequeBankName ? ` (${entry.paymentDetails.chequeBankName})` : '';
+    return `Cheque #${entry.referenceId || 'N/A'}${bank}`;
+  }
+  return `Reference: ${entry.referenceId || 'N/A'}`;
+}
+
 function refundTable(refunds) {
   const rows = refunds.map(entry => [
     REFUND_METHODS[entry.method] || entry.method || 'Refund',
     money(entry.amount),
-    entry.method === 'wallet' ? 'Credited to your wallet' : `Reference: ${entry.referenceId || 'N/A'}`,
+    formatRefundDetail(entry),
   ]);
   const total = refunds.reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
   return tableBlock('Refund Details', rows, ['Total Refunded', money(total), '']);
