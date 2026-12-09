@@ -978,8 +978,20 @@ async function actionEligibility(run, target = {}) {
     if (target.emails?.length && target.emails.some(e => !adminEmails.has(String(e).toLowerCase()))) return { allowed: false, reason: 'Admin email destination changed.' };
     return { allowed: true, candidate: check };
   }
-  if (target.phone && digits(target.phone).slice(-10) !== digits(check.client.phone).slice(-10)) return { allowed: false, reason: 'WhatsApp destination changed.' };
-  if (target.emails?.length && (target.emails.length !== 1 || String(target.emails[0]).toLowerCase() !== String(check.client.email || '').toLowerCase())) return { allowed: false, reason: 'Email destination changed.' };
+  const mainPhone = check.client?.phone || check.lead?.phone || '';
+  const personEmail = check.client?.email || check.lead?.email || '';
+  if (target.phone && digits(target.phone).slice(-10) !== digits(mainPhone).slice(-10)) {
+    const { altNumberFor } = require('./contactNumbers');
+    const { normalizeStoredPhone } = require('./whatsappQueue');
+    const alt = await altNumberFor(
+      { event: 'reminder.automated', leadId: run.leadId || null },
+      { email: personEmail, mainPhone },
+    );
+    if (!alt || normalizeStoredPhone(target.phone) !== alt) {
+      return { allowed: false, reason: 'WhatsApp destination changed.' };
+    }
+  }
+  if (target.emails?.length && (target.emails.length !== 1 || String(target.emails[0]).toLowerCase() !== String(personEmail).toLowerCase())) return { allowed: false, reason: 'Email destination changed.' };
   return { allowed: true, candidate: check };
 }
 

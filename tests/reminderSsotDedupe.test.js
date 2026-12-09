@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 const User = require('../models/userModel');
+const Lead = require('../models/leadModel');
+const Invoice = require('../models/invoiceModel');
 const Rule = require('../models/communicationActionRuleModel');
 const Run = require('../models/communicationReminderRunModel');
 const { Queue } = require('../whatsapp/src/models.js');
@@ -17,7 +19,7 @@ let customer;
 before(async () => {
   db = await MongoMemoryServer.create();
   await mongoose.connect(db.getUri(), { dbName: 'reminder-ssot-dedupe-test' });
-  await Promise.all([User.init(), Rule.init(), Run.init(), Queue.init()]);
+  await Promise.all([User.init(), Lead.init(), Invoice.init(), Rule.init(), Run.init(), Queue.init()]);
 });
 
 after(async () => {
@@ -93,4 +95,71 @@ test('editing or disabling a rule cancels superseded scheduled runs and pending 
   assert.equal(staleCheck.ok, false);
 
   await setRuleEnabled(rule._id, false);
+});
+
+test('actionEligibility allows valid altPhone when ALT_PHONE_SENDING_ENABLED is true and rejects removed/disabled altPhone', async () => {
+  const prevAlt = process.env.ALT_PHONE_SENDING_ENABLED;
+  process.env.ALT_PHONE_SENDING_ENABLED = 'true';
+  try {
+    const lead = await Lead.create({
+      name: 'Manveer Singh',
+      email: 'manveer@example.test',
+      phone: '+919876543210',
+      altPhone: '9094610100',
+      status: 'Won',
+      convertedToUserId: customer._id,
+    });
+    const rule = await createRule({
+      action: 'invoice.created',
+      control: 'auto',
+      enabled: true,
+      stopOn: ['payment.received'],
+      steps: [{ timingRef: 'after_action', unit: 'days', days: 0, channel: 'whatsapp', text: 'Reminder' }],
+    }, admin._id);
+    const inv = await Invoice.create({
+      userId: customer._id,
+      orderId: new mongoose.Types.ObjectId(),
+      invoiceNumber: 'INV-ALT-1',
+      invoiceType: 'project',
+      amount: 1000,
+      status: 'unpaid',
+      dueDate: new Date(),
+    });
+    const invId = inv._id;
+    const run = await Run.create({
+      ruleId: rule._id,
+      ruleRevision: rule.revision,
+      source: 'action',
+      action: 'invoice.created',
+      occurrenceKey: `invoice.created:${invId}`,
+      step: 0,
+      entityId: invId,
+      clientId: customer._id,
+      dueAt: new Date(Date.now() - 60_000),
+      subject: 'Payment due',
+      text: 'Reminder',
+      channel: 'whatsapp',
+      status: 'queued',
+    });
+
+    const mainOk = await worker.actionEligibility(run, { phone: '919876543210' });
+    const altOk = await worker.actionEligibility(run, { phone: '919094610100' });
+    const unknownNo = await worker.actionEligibility(run, { phone: '919999999999' });
+    assert.equal(mainOk.allowed, true);
+    assert.equal(altOk.allowed, true);
+    assert.equal(unknownNo.allowed, false);
+
+    // Turning off ALT_PHONE_SENDING_ENABLED or removing altPhone rejects it cleanly.
+    process.env.ALT_PHONE_SENDING_ENABLED = 'false';
+    const altDisabled = await worker.actionEligibility(run, { phone: '919094610100' });
+    assert.equal(altDisabled.allowed, false);
+
+    process.env.ALT_PHONE_SENDING_ENABLED = 'true';
+    await Lead.updateOne({ _id: lead._id }, { $set: { altPhone: '' } });
+    const altRemoved = await worker.actionEligibility(run, { phone: '919094610100' });
+    assert.equal(altRemoved.allowed, false);
+  } finally {
+    if (prevAlt === undefined) delete process.env.ALT_PHONE_SENDING_ENABLED;
+    else process.env.ALT_PHONE_SENDING_ENABLED = prevAlt;
+  }
 });
