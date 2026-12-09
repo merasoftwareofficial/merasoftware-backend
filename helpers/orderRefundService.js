@@ -136,7 +136,10 @@ const buildRefundSuggestion = (order, refundable) => {
   };
 };
 
-// How the refund is divided across the methods it came in through.
+// Methods an admin can choose in manual refund mode (mirrors orderProductModel refunds.method enum).
+const ALLOWED_MANUAL_REFUND_METHODS = ["upi", "bank_transfer", "cheque", "cash", "wallet"];
+
+// How the refund is divided across payment methods.
 //
 // Three modes, because "refund to source" is right almost always but not quite always:
 //
@@ -145,10 +148,9 @@ const buildRefundSuggestion = (order, refundable) => {
 //   wallet_first — fill the wallet leg first, then the rest. Use ONLY when the customer asked
 //                for it: it converts their bank money into wallet credit they can no longer
 //                withdraw, which is a real loss to them if they did not choose it.
-//   manual       — the admin sets each leg. Still bounded by the same rule below.
+//   manual       — the admin chooses any supported method(s) and amount(s) summing to `requested`.
 //
-// One rule holds in every mode: a leg can never receive more than it originally paid. Sending
-// wallet money out to a bank, or bank money beyond what that bank sent, is not a refund.
+// In source and wallet_first, no leg can receive more than it originally paid.
 const buildPayoutLegs = ({ legs, refundable, requested, mode = "source", manualLegs = null }) => {
   const byMethod = new Map(legs.map((leg) => [leg.method, Number(leg.amount || 0)]));
 
@@ -169,19 +171,32 @@ const buildPayoutLegs = ({ legs, refundable, requested, mode = "source", manualL
   };
 
   if (mode === "manual") {
-    if (!manualLegs || typeof manualLegs !== "object") {
+    if (!manualLegs || typeof manualLegs !== "object" || Array.isArray(manualLegs)) {
       throw new Error("Manual refund requires an amount for each method");
     }
-    const payouts = legs.map((leg) => ({
-      method: leg.method,
-      amount: Math.round(Number(manualLegs[leg.method] || 0)),
-    }));
-    for (const leg of payouts) {
-      if (!Number.isFinite(leg.amount) || leg.amount < 0) {
-        throw new Error(`The ${leg.method} refund must be zero or more`);
+    const allowedMethods = new Set([
+      ...ALLOWED_MANUAL_REFUND_METHODS,
+      ...legs.map((leg) => leg.method),
+    ]);
+    const payouts = [];
+    for (const [method, rawAmount] of Object.entries(manualLegs)) {
+      if (!allowedMethods.has(method)) {
+        throw new Error(`Unsupported refund method: ${method}`);
+      }
+      if (rawAmount === "" || rawAmount === null || rawAmount === undefined) continue;
+      const amount = Math.round(Number(rawAmount));
+      if (!Number.isFinite(amount) || amount < 0) {
+        throw new Error(`The ${method} refund must be zero or more`);
+      }
+      if (amount > 0) {
+        payouts.push({ method, amount });
       }
     }
-    return guard(payouts);
+    const total = payouts.reduce((sum, leg) => sum + leg.amount, 0);
+    if (total !== requested) {
+      throw new Error(`Refund parts must add up to ${requested} (they add up to ${total})`);
+    }
+    return payouts;
   }
 
   if (mode === "wallet_first") {
