@@ -403,3 +403,81 @@ test('7. Phase 5: One-time auto_cancel (zero-paid only), past before_due skip, a
   assert.equal(runs.length, 1, 'Past before_due step must be skipped on real event');
   assert.equal(runs[0].text, '2d after');
 });
+
+test('8. Automatic 3-day pre-expiry, inactivity deactivation, and paid deactivationCountdown alerts', async () => {
+  const { buildPaymentDueAlert } = require('../helpers/paymentDueRibbon');
+  const now = new Date('2026-12-10T10:00:00.000Z');
+
+  // 1) Fixed-tenure service plan expiring in 2 days (no unpaid invoice) -> expiring_soon
+  const expiringPlan = {
+    _id: new mongoose.Types.ObjectId(),
+    orderVisibility: 'approved',
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    serviceTotalCycles: 3,
+    servicePlanEndDate: new Date(+now + 2 * DAY),
+    orderItems: [{ name: 'Growth Plan' }],
+  };
+  const expAlert = buildPaymentDueAlert({ order: expiringPlan, invoice: null, rules: [], now });
+  assert.equal(expAlert.kind, 'expiring_soon');
+  assert.equal(expAlert.daysRemaining, 2);
+  assert.equal(expAlert.amountDue, 0);
+
+  // Outside 3-day default window (5 days left) -> null
+  assert.equal(
+    buildPaymentDueAlert({
+      order: { ...expiringPlan, servicePlanEndDate: new Date(+now + 5 * DAY) },
+      invoice: null,
+      rules: [],
+      now,
+    }),
+    null,
+  );
+
+  // 2) Paid one-time project with inactivityDeactivateDays = 10 at Day 8 -> deactivating_soon (2 days left)
+  const oneTimeProject = {
+    _id: new mongoose.Types.ObjectId(),
+    orderVisibility: 'approved',
+    isWebsiteProject: true,
+    isServicePlan: false,
+    projectDeactivated: false,
+    projectProgress: 40,
+    paidAmount: 2500,
+    approvedAt: new Date(+now - 8 * DAY),
+    orderItems: [{ name: 'Starter Site' }],
+    projectSnapshot: { salesAgreement: { package: { inactivityDeactivateDays: 10, inactivityCondition: 'incomplete' } } },
+  };
+  const inactAlert = buildPaymentDueAlert({ order: oneTimeProject, invoice: null, rules: [], now });
+  assert.equal(inactAlert.kind, 'deactivating_soon');
+  assert.equal(inactAlert.daysRemaining, 2);
+  assert.equal(inactAlert.deactivationDaysRemaining, 2);
+
+  // At Day 3 (7 days left > 3d window) -> null
+  assert.equal(
+    buildPaymentDueAlert({
+      order: { ...oneTimeProject, approvedAt: new Date(+now - 3 * DAY) },
+      invoice: null,
+      rules: [],
+      now,
+    }),
+    null,
+  );
+
+  // 3) Paid order with active deactivationCountdown -> deactivation alert
+  const countdownAlert = buildPaymentDueAlert({
+    order: {
+      _id: new mongoose.Types.ObjectId(),
+      orderVisibility: 'approved',
+      isServicePlan: true,
+      servicePlanStatus: 'active',
+      orderItems: [{ name: 'Pro Plan' }],
+      orderState: { deactivationDaysRemaining: 2, showDeactivationBanner: true },
+    },
+    invoice: null,
+    rules: [],
+    now,
+  });
+  assert.equal(countdownAlert.kind, 'deactivation');
+  assert.equal(countdownAlert.deactivationDaysRemaining, 2);
+  assert.equal(countdownAlert.amountDue, 0);
+});

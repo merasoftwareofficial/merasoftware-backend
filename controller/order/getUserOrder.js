@@ -28,7 +28,7 @@ const getUserOrders = async (req, res) => {
             orderProductModel
                 .find({ userId: userObjectId })
                 .sort({ createdAt: -1 })
-                .select("installments currentInstallment")
+                .select("installments currentInstallment approvedAt paidAmount paymentComplete")
         );
 
         // Flag project orders whose currently-due installment invoice is unpaid/overdue, so the

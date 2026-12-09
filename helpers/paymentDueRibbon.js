@@ -78,26 +78,149 @@ function orderDisplayTitle(order) {
 }
 
 /**
- * SSOT builder for client portal payment due / overdue warning ribbon.
- * Returns null when nothing is due, outside the pre-due window, paid, cancelled,
- * or awaiting payment approval (UPI pending).
+ * Derives an automatic 3-day pre-expiry / pre-deactivation countdown when there is no open unpaid invoice.
+ * Reuses the exact eligibility rules from servicePlanRenewalCron.js and orderStatusEngine.js.
+ */
+function buildLifecycleCountdownAlert({ order, rules = [], nowMs }) {
+  if (!['approved', 'visible'].includes(order.orderVisibility)) return null;
+  const orderId = String(order._id);
+  const orderName = orderDisplayTitle(order);
+  const deactivationDaysRemaining = order?.orderState?.deactivationDaysRemaining ?? null;
+
+  if (deactivationDaysRemaining !== null && order?.orderState?.showDeactivationBanner !== false) {
+    return {
+      kind: 'deactivation',
+      orderId,
+      orderName,
+      invoiceId: null,
+      invoiceNumber: '',
+      installmentNumber: null,
+      amountDue: 0,
+      dueDate: null,
+      graceEndDate: null,
+      graceDaysRemaining: 0,
+      graceEndAction: null,
+      daysRemaining: Math.max(0, Number(deactivationDaysRemaining)),
+      daysOverdue: 0,
+      ribbonWindowDays: DEFAULT_RIBBON_WINDOW_DAYS,
+      isServicePlan: Boolean(order.isServicePlan),
+      isPaused: false,
+      isExpired: false,
+      deactivationDaysRemaining: Math.max(0, Number(deactivationDaysRemaining)),
+    };
+  }
+
+  if (order.isServicePlan && order.servicePlanStatus === 'active') {
+    const isFixedTenure = Number(order.serviceTotalCycles || 0) > 0;
+    const rawExpiry = order.servicePlanEndDate
+      || ((!isFixedTenure && (order.serviceAutoRenew === false || order.serviceAutoRenewalStoppedAt)) ? order.serviceNextBillingDate : null);
+    const expiry = rawExpiry ? new Date(rawExpiry) : null;
+    if (expiry && Number.isFinite(expiry.getTime())) {
+      const msLeft = expiry.getTime() - nowMs;
+      const windowDays = resolveRibbonWindowDays(order, rules);
+      if (msLeft >= 0 && msLeft <= windowDays * DAY) {
+        return {
+          kind: 'expiring_soon',
+          orderId,
+          orderName,
+          invoiceId: null,
+          invoiceNumber: '',
+          installmentNumber: null,
+          amountDue: 0,
+          dueDate: null,
+          expiryDate: expiry.toISOString(),
+          graceEndDate: null,
+          graceDaysRemaining: 0,
+          graceEndAction: null,
+          daysRemaining: Math.max(0, Math.ceil(msLeft / DAY)),
+          daysOverdue: 0,
+          ribbonWindowDays: windowDays,
+          isServicePlan: true,
+          isPaused: false,
+          isExpired: false,
+          deactivationDaysRemaining: null,
+        };
+      }
+    }
+  }
+
+  if (
+    order.isWebsiteProject &&
+    !order.isServicePlan &&
+    !order.projectDeactivated &&
+    Number(order.projectProgress || 0) < 100 &&
+    (Number(order.paidAmount || 0) > 0 || Boolean(order.paymentComplete))
+  ) {
+    const pkg = order.projectSnapshot?.salesAgreement?.package;
+    const inactivityDays = Number(pkg?.inactivityDeactivateDays || 0);
+    if (inactivityDays > 0) {
+      const condition = pkg?.inactivityCondition || 'incomplete';
+      const anchor = new Date(order.approvedAt || order.createdAt || nowMs);
+      if (Number.isFinite(anchor.getTime())) {
+        const { orderUploadStatus } = require('./actionRuleWorker');
+        if (condition !== 'upload_pending' || orderUploadStatus(order).hasPendingUploads) {
+          const deactivateMs = anchor.getTime() + inactivityDays * DAY;
+          const msLeft = deactivateMs - nowMs;
+          if (msLeft >= 0 && msLeft <= DEFAULT_RIBBON_WINDOW_DAYS * DAY) {
+            const daysRemaining = Math.max(0, Math.ceil(msLeft / DAY));
+            return {
+              kind: 'deactivating_soon',
+              orderId,
+              orderName,
+              invoiceId: null,
+              invoiceNumber: '',
+              installmentNumber: null,
+              amountDue: 0,
+              dueDate: null,
+              deactivationDate: new Date(deactivateMs).toISOString(),
+              graceEndDate: null,
+              graceDaysRemaining: 0,
+              graceEndAction: null,
+              daysRemaining,
+              daysOverdue: 0,
+              ribbonWindowDays: DEFAULT_RIBBON_WINDOW_DAYS,
+              isServicePlan: false,
+              isPaused: false,
+              isExpired: false,
+              deactivationDaysRemaining: daysRemaining,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * SSOT builder for client portal payment due / overdue warning ribbon and automatic
+ * 3-day pre-expiry / pre-deactivation countdowns.
  */
 function buildPaymentDueAlert({ order, invoice, rules = [], hasPendingPayment = false, now = new Date() }) {
-  if (!order || !invoice) return null;
+  if (!order) return null;
   if (['cancelled', 'payment-rejected'].includes(order.orderVisibility)) return null;
   if (order.servicePlanStatus === 'cancelled') return null;
   if (hasPendingPayment) return null;
-  if (!OPEN_INVOICE_STATUSES.includes(invoice.status)) return null;
+
+  const nowMs = new Date(now).getTime();
+
+  if (!invoice || !OPEN_INVOICE_STATUSES.includes(invoice.status)) {
+    return buildLifecycleCountdownAlert({ order, rules, nowMs });
+  }
 
   const amount = Number(invoice.amount || 0);
   const amountPaid = Number(invoice.amountPaid || 0);
   const amountDue = Math.round(Math.max(0, amount - amountPaid) * 100) / 100;
-  if (!(amountDue > 0)) return null;
+  if (!(amountDue > 0)) {
+    return buildLifecycleCountdownAlert({ order, rules, nowMs });
+  }
 
   const due = invoice.dueDate ? new Date(invoice.dueDate) : null;
-  if (!due || !Number.isFinite(due.getTime())) return null;
+  if (!due || !Number.isFinite(due.getTime())) {
+    return buildLifecycleCountdownAlert({ order, rules, nowMs });
+  }
 
-  const nowMs = new Date(now).getTime();
   const msDiff = due.getTime() - nowMs;
   const daysRemaining = msDiff > 0 ? Math.ceil(msDiff / DAY) : Math.floor(msDiff / DAY);
   const ribbonWindowDays = resolveRibbonWindowDays(order, rules);
