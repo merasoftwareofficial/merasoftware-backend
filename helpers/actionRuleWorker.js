@@ -1544,7 +1544,26 @@ async function dispatchDue(now = new Date(), limit = 100) {
 }
 
 // Plans due-date steps for upcoming monthly cycles before the renewal invoice is created.
-async function planProjectedMonthlyRuns() {
+/**
+ * Batch-upserts reminder runs using the unique (ruleId, ruleRevision, occurrenceKey, step) key.
+ * Chunks writes to stay well below MongoDB's BSON bulk limit while avoiding per-run round-trips.
+ */
+async function upsertRunsBulk(runs) {
+  if (!Array.isArray(runs) || !runs.length) return;
+  const CHUNK_SIZE = 1000;
+  for (let i = 0; i < runs.length; i += CHUNK_SIZE) {
+    const ops = runs.slice(i, i + CHUNK_SIZE).map(run => ({
+      updateOne: {
+        filter: { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step },
+        update: { $setOnInsert: run },
+        upsert: true,
+      },
+    }));
+    await Run.bulkWrite(ops, { ordered: false });
+  }
+}
+
+async function planProjectedMonthlyRuns(trailId = null) {
   const projectedActions = Object.keys(ACTIONS).filter(key => ACTIONS[key]?.supportsProjectedBilling);
   const rules = await Rule.find({
     ...activeRuleFilter(),
@@ -1555,6 +1574,7 @@ async function planProjectedMonthlyRuns() {
     control: { $in: ['auto', 'review'] },
     'scope.kind': { $in: ['all', 'monthly', 'package', 'include', 'exclude'] },
     'steps.timingRef': { $in: ['before_due', 'on_due', 'after_due'] },
+    ...(trailId ? { trailId } : {}),
   }).lean();
   if (!rules.length) return 0;
   const { packageReminderCandidate } = require('./packageReminderEligibility');
@@ -1572,6 +1592,7 @@ async function planProjectedMonthlyRuns() {
   const istToday = getZonedParts(new Date(), 'Asia/Kolkata');
   const todayStart = zonedWallTimeToUtc(istToday.year, istToday.month, istToday.day, 0, 0, 'Asia/Kolkata');
   const ruleIds = rules.map(rule => rule._id);
+  const pendingRuns = [];
   let planned = 0;
   for (const order of orders) {
     const candidate = packageReminderCandidate(order, null, { includeStandalonePlans: true });
@@ -1620,13 +1641,13 @@ async function planProjectedMonthlyRuns() {
         if (!startedAfterActivation && run.dueAt < cutoff) continue;
         const stepKey = `${run.ruleId}:${run.ruleRevision}:${run.step}`;
         if (existingKeys.has(stepKey)) continue;
-        const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-        await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
+        pendingRuns.push(run);
         existingKeys.add(stepKey);
         planned++;
       }
     }
   }
+  await upsertRunsBulk(pendingRuns);
   return planned;
 }
 
@@ -1876,6 +1897,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     report.items.push(item);
   };
   const orderTitle = o => o?.orderItems?.[0]?.name || o?.servicePlanSnapshot?.serviceName || 'Project / Plan';
+  const pendingSyncRuns = [];
 
   if (orderRules.length) {
     const { dueInstallment } = require('./projectDuePayment');
@@ -1967,10 +1989,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           status: dryRun ? 'ready' : 'scheduled',
         });
         if (!dryRun) {
-          for (const run of planned) {
-            const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-            await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
-          }
+          pendingSyncRuns.push(...planned);
           report.scheduledCount++;
           bumpTrig(rule.action, 'scheduled');
         }
@@ -2047,10 +2066,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           status: dryRun ? 'ready' : 'scheduled',
         });
         if (!dryRun) {
-          for (const run of runs) {
-            const id = { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: run.step };
-            await Run.updateOne(id, { $setOnInsert: run }, { upsert: true });
-          }
+          pendingSyncRuns.push(...runs);
           report.scheduledCount++;
           bumpTrig(rule.action, 'scheduled');
         }
@@ -2058,8 +2074,12 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     }
   }
 
+  if (!dryRun) {
+    await upsertRunsBulk(pendingSyncRuns);
+  }
+
   if (!dryRun && selectedKeySet === null) {
-    const projectedCount = await planProjectedMonthlyRuns().catch(() => 0);
+    const projectedCount = await planProjectedMonthlyRuns(trailId).catch(() => 0);
     if (projectedCount > 0) {
       report.scheduledCount += projectedCount;
       bumpTrig('invoice.created', 'matched');
