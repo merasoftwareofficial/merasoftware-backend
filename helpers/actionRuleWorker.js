@@ -338,6 +338,12 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate, deactivationDate, inactivityCondition, preDueReminderDays, graceReminderDays };
 }
 
+function hasActiveGracePeriod({ order, invoice = null, dueDate = null, graceEndDate = null, now = Date.now() }) {
+  if (resolveDueDaysFromOrder(order) <= 0) return false;
+  const end = graceEndDate || resolveGraceCutoff({ order, invoice, dueDate });
+  return Boolean(end && +new Date(end) >= +new Date(now));
+}
+
 function ruleConditionsOf(rule) {
   if (Array.isArray(rule?.conditions) && rule.conditions.length) return rule.conditions;
   return [rule?.condition || 'anytime'];
@@ -355,6 +361,7 @@ function ruleMatchesContext(rule, ctx) {
   if (conds.includes('installment_due') && (!ctx.isInstallmentDue || ctx.isPendingApproval)) return false;
   if (conds.includes('upload_pending') && ctx.hasUploaded) return false;
   if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(ctx.order) <= 0) return false;
+  if (conds.includes('within_grace_period') && !hasActiveGracePeriod({ order: ctx.order, invoice: ctx.invoice, dueDate: ctx.dueDate, graceEndDate: ctx.graceEndDate })) return false;
   if (rule.conditionPolicy !== 'force_trail' && rule.baseDate === 'deactivation_date' && ctx.order) {
     if (ctx.order.projectDeactivated || Number(ctx.progress || 0) >= 100) return false;
     if (ctx.inactivityCondition === 'upload_pending' && ctx.hasUploaded) return false;
@@ -796,7 +803,7 @@ async function processEvents(limit = 200) {
 
 // The check right before sending: the reason for the message must still be true, even if the
 // stop action came through a path that records no event.
-async function stillValid(run) {
+async function stillValid(run, now = new Date()) {
   const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
     .select('_id revision trailId kind startMode stageId nextStageId condition conditionPolicy conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
@@ -929,6 +936,13 @@ async function stillValid(run) {
   }
   if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(order) <= 0) {
     return { ok: false, reason: 'Package does not have a grace period.' };
+  }
+  if (conds.includes('within_grace_period')) {
+    const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
+    const dueDate = resolveOpenDueDate({ order, invoice, dueInst }) || invoice?.dueDate || order?.serviceNextBillingDate || null;
+    if (!hasActiveGracePeriod({ order, invoice, dueDate, now })) {
+      return { ok: false, reason: 'Grace period has ended.' };
+    }
   }
   if (Number(rule.minProgress || 0) > 0 && order && Number(order.projectProgress || 0) < Number(rule.minProgress)) {
     return { ok: false, reason: 'Project progress is below rule threshold.' };
@@ -1465,7 +1479,7 @@ async function dispatchRun(runId, now = new Date()) {
   if (!run) return 'not-due';
   const finish = (status, fields = {}) => Run.updateOne({ _id: run._id, status: 'preparing', lockOwner: owner }, { $set: { status, ...fields }, $unset: { lockOwner: 1, lockUntil: 1 } });
   try {
-    const check = await stillValid(run);
+    const check = await stillValid(run, now);
     if (!check.ok) { await finish('cancelled', { reason: check.reason }); return 'cancelled'; }
     const { client, invoice, order, transaction, contacts } = check;
     const needsCredentials = /clientCredentials/i.test(`${run.subject || ''} ${run.text || ''}`);

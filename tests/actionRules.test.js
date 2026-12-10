@@ -2544,3 +2544,64 @@ test('has_grace_period condition: exposed for payment due triggers and filters o
   assert.equal(sent.length, 1);
   assert.match(String(sent[0].mail?.text || sent[0].text || sent[0].message || ''), /Grace reminder/);
 });
+
+test('within_grace_period condition: allows permanent repeat while grace is active and auto-stops after grace ends', async () => {
+  const { list: listActions } = require('../helpers/communicationActions');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const Order = require('../models/orderProductModel');
+  const { invoiceCreated } = require('../helpers/actionEvents');
+
+  const catalog = await listActions({ view: 'catalog' });
+  assert.ok(catalog.conditions.some(c => c.key === 'within_grace_period'));
+  const invTrigger = catalog.triggers.find(t => t.triggerKey === 'invoice.created');
+  assert.ok(invTrigger.conditions.some(c => c.key === 'within_grace_period'));
+
+  const trail = await createTrail({
+    triggers: ['invoice.created'],
+    scope: 'all',
+    reminders: [{
+      audience: 'client',
+      conditions: ['unpaid', 'within_grace_period'],
+      countDaysFrom: 'due_date',
+      clientSteps: [{ pos: 'on', unit: 'days', amount: 0, channel: 'whatsapp', text: 'Active grace {{amount}}' }],
+      repeatMode: 'permanent',
+      repeatEveryDays: 1,
+      stopOn: ['payment.received'],
+    }],
+  }, admin._id);
+  await Rule.updateMany({ trailId: trail._id }, { $set: { activatedAt: new Date(Date.now() - 40 * DAY) } });
+
+  const dueDate = new Date(Date.now() - 1000);
+  const order = await Order.create({
+    userId: customer._id,
+    orderItems: [{ name: 'Active Grace Pkg', qty: 1, price: 1000 }],
+    price: 1000,
+    totalAmount: 1000,
+    salesPackage: { packageSlug: 'active-grace-pkg', package: { paymentDueDays: 2 } },
+  });
+  const inv = await Invoice.create({
+    userId: customer._id,
+    orderId: order._id,
+    invoiceNumber: 'INV-ACTIVE-GRACE-1',
+    invoiceType: 'project',
+    status: 'unpaid',
+    amount: 1000,
+    dueDate,
+  });
+
+  await invoiceCreated(inv);
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ entityId: inv._id, status: 'scheduled' }), 2);
+
+  // Day 0 (within 2-day grace): sends and schedules Day 1 permanent repeat
+  await worker.dispatchDue(new Date(dueDate.getTime() + 60000));
+  assert.equal(sent.length, 1);
+  assert.equal(await Run.countDocuments({ entityId: inv._id, status: 'scheduled' }), 1);
+
+  // Day 3 (after 2-day grace ended): stillValid blocks send, cancels run, and stops permanent repeat
+  await worker.dispatchDue(new Date(dueDate.getTime() + 3 * DAY));
+  assert.equal(sent.length, 1);
+  assert.equal(await Run.countDocuments({ entityId: inv._id, status: 'scheduled' }), 0);
+  const cancelledRun = await Run.findOne({ entityId: inv._id, status: 'cancelled' }).lean();
+  assert.equal(cancelledRun.reason, 'Grace period has ended.');
+});

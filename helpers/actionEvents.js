@@ -6,6 +6,7 @@ const INVOICE_DUE_CONDITIONS = [
   { key: 'unpaid', label: 'Only if payment is still unpaid' },
   { key: 'installment_due', label: 'Only if current installment is due (unpaid)' },
   { key: 'has_grace_period', label: 'Only if package has a grace period' },
+  { key: 'within_grace_period', label: 'Only while grace period is active' },
 ];
 const UPI_PENDING_CONDITIONS = [
   ...ALWAYS_ONLY,

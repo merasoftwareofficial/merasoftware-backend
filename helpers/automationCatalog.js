@@ -74,6 +74,15 @@ const CONDITION_CATALOG = [
     usableIn: ['reminder', 'escalation'],
   },
   {
+    key: 'within_grace_period',
+    ruleKey: 'within_grace_period',
+    label: 'Only while grace period is active',
+    group: 'Payments & Invoices',
+    description: 'True when the package has a grace period and the grace end date has not passed yet (auto-stops repeats when grace ends).',
+    entityTypes: ['invoice', 'order'],
+    usableIn: ['reminder', 'escalation'],
+  },
+  {
     key: 'upload_pending',
     ruleKey: 'upload_pending',
     label: 'Client data upload is pending',

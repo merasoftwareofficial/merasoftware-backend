@@ -303,7 +303,7 @@ function mapCondition(rawCondition, value, rawConditions = null, rawValues = nul
     else if (cond === 'progress_max') maxProgress = Math.min(100, Math.max(0, Number(valOf('progress_max') || 0)));
     else if (cond === 'limit_min') minRemainingLimit = Math.min(1000, Math.max(0, Number(valOf('limit_min') || 0)));
     else if (cond === 'limit_max') maxRemainingLimit = Math.min(1000, Math.max(0, Number(valOf('limit_max') || 0)));
-    else if (['not_stopped', 'unpaid', 'pending_approval', 'installment_due', 'upload_pending', 'paid', 'has_grace_period'].includes(cond)) {
+    else if (['not_stopped', 'unpaid', 'pending_approval', 'installment_due', 'upload_pending', 'paid', 'has_grace_period', 'within_grace_period'].includes(cond)) {
       if (!statusConds.includes(cond)) statusConds.push(cond);
     }
   }
