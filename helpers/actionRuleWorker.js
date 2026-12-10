@@ -1708,15 +1708,47 @@ async function planProjectedMonthlyRuns(trailId = null) {
   const istToday = getZonedParts(new Date(), 'Asia/Kolkata');
   const todayStart = zonedWallTimeToUtc(istToday.year, istToday.month, istToday.day, 0, 0, 'Asia/Kolkata');
   const ruleIds = rules.map(rule => rule._id);
-  const pendingRuns = [];
-  let planned = 0;
+  const orderCandidates = [];
   for (const order of orders) {
     const candidate = packageReminderCandidate(order, null, { includeStandalonePlans: true });
     if (!candidate) continue;
+    orderCandidates.push({ order, candidate, occurrenceKey: `projected:${order._id}:${candidate.cycle}` });
+  }
+  if (!orderCandidates.length) return 0;
+
+  const candidateOrderIds = orderCandidates.map(c => c.order._id);
+  const occurrenceKeys = orderCandidates.map(c => c.occurrenceKey);
+  const Transaction = require('../models/transactionModel');
+  const [openInvs, pendingTxns, existingRows] = await Promise.all([
+    needsPaidCheck
+      ? Invoice.find({ orderId: { $in: candidateOrderIds }, invoiceType: { $in: BILLED }, status: { $in: OPEN } }).select('orderId').lean()
+      : Promise.resolve([]),
+    needsPendingCheck
+      ? Transaction.find({ orderId: { $in: candidateOrderIds }, status: 'pending', paymentStatus: 'pending-approval' }).select('orderId').lean()
+      : Promise.resolve([]),
+    Run.find({ ruleId: { $in: ruleIds }, occurrenceKey: { $in: occurrenceKeys } }).select('ruleId ruleRevision occurrenceKey step').lean(),
+  ]);
+  const openOrderSet = new Set(openInvs.map(i => String(i.orderId)));
+  const pendingTxnOrderSet = new Set(pendingTxns.map(t => String(t.orderId)));
+  const existingKeysByOcc = new Map();
+  for (const row of existingRows) {
+    let set = existingKeysByOcc.get(row.occurrenceKey);
+    if (!set) {
+      set = new Set();
+      existingKeysByOcc.set(row.occurrenceKey, set);
+    }
+    set.add(`${row.ruleId}:${row.ruleRevision}:${row.step}`);
+  }
+
+  const pendingRuns = [];
+  let planned = 0;
+  for (const { order, candidate, occurrenceKey } of orderCandidates) {
     const packageSlug = packageSlugOf(order);
-    const hasUploaded = needsUploadCheck ? await orderHasUpload(order) : false;
-    const isPendingApproval = needsPendingCheck ? await orderHasPendingApproval(order) : false;
-    const isPaid = needsPaidCheck ? await orderFullyPaid(order) : false;
+    const hasUploaded = needsUploadCheck ? orderHasUpload(order) : false;
+    const isPendingApproval = needsPendingCheck
+      ? ((Array.isArray(order.installments) && order.installments.some(inst => inst?.paymentStatus === 'pending-approval')) || pendingTxnOrderSet.has(String(order._id)))
+      : false;
+    const isPaid = needsPaidCheck ? (!openOrderSet.has(String(order._id)) && !orderHasUnpaidFields(order)) : false;
     const remainingLimit = orderRemainingLimit(order);
     const progress = Number(order.projectProgress || 0);
     const ctx = {
@@ -1725,9 +1757,7 @@ async function planProjectedMonthlyRuns(trailId = null) {
       dueDate: candidate.due, graceEndDate: candidate.graceEndDate || candidate.due,
       expiryDate: candidate.due, deadlineDate: order.expectedCompletionDate || candidate.due,
     };
-    const occurrenceKey = `projected:${order._id}:${candidate.cycle}`;
-    const existingRows = await Run.find({ ruleId: { $in: ruleIds }, occurrenceKey }).select('ruleId ruleRevision step').lean();
-    const existingKeys = new Set(existingRows.map(row => `${row.ruleId}:${row.ruleRevision}:${row.step}`));
+    const existingKeys = existingKeysByOcc.get(occurrenceKey) || new Set();
     const matchedForOrder = [];
     for (const rule of rules) {
       if (!rule.activatedAt) continue;
@@ -1915,12 +1945,17 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     byTrigMap.set(action, entry);
   };
 
+  const scopeKinds = orderRules.map(r => r.scope?.kind || 'all');
+  const onlyMonthlyScope = orderRules.length > 0 && scopeKinds.every(k => k === 'monthly');
+  const onlyOneTimeScope = orderRules.length > 0 && scopeKinds.every(k => k === 'one_time');
   const [orders, invoices] = await Promise.all([
     orderRules.length
       ? Order.find({
           orderVisibility: { $ne: 'cancelled' },
           status: { $nin: ['completed', 'cancelled'] },
           servicePlanStatus: { $ne: 'cancelled' },
+          ...(onlyMonthlyScope ? { isServicePlan: true } : {}),
+          ...(onlyOneTimeScope ? { isServicePlan: { $ne: true } } : {}),
         }).select(ORDER_CONTEXT_SELECT).sort({ updatedAt: -1 }).limit(500).lean()
       : Promise.resolve([]),
     invoiceRules.length

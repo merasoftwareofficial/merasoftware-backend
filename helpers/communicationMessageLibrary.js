@@ -248,7 +248,7 @@ function patchReminderSteps(steps, idStr, fields) {
   return changed;
 }
 
-async function syncLibraryItemToTrails(item) {
+async function syncLibraryItemToTrails(item, { contentChanged = true, prevFields = null } = {}) {
   const idStr = String(item._id).toLowerCase();
   const fields = {
     name: item.name,
@@ -259,7 +259,9 @@ async function syncLibraryItemToTrails(item) {
   const trails = await Trail.find();
   if (!trails.length) return 0;
 
-  const { updateTrail } = require('./communicationTrails');
+  const Rule = require('../models/communicationActionRuleModel');
+  const Run = require('../models/communicationReminderRunModel');
+  const { ACTIONS } = require('./actionEvents');
   let synced = 0;
 
   for (const trail of trails) {
@@ -293,8 +295,44 @@ async function syncLibraryItemToTrails(item) {
     if (instantChanged) trail.markModified('instant');
     if (remChanged) trail.markModified('reminders');
     if (stagesChanged) trail.markModified('stages');
-    const obj = trail.toObject();
-    await updateTrail(trail._id, obj, trail.createdBy).catch(() => trail.save());
+    await trail.save();
+
+    if (contentChanged && prevFields?.text) {
+      const rules = await Rule.find({ trailId: trail._id });
+      const updatedRuleIds = [];
+      for (const rule of rules) {
+        if (!Array.isArray(rule.steps)) continue;
+        let ruleTouched = false;
+        const fallbackLabel = ACTIONS[rule.action]?.label || (rule.kind === 'template' ? 'Notification' : 'Reminder');
+        rule.steps = rule.steps.map(step => {
+          if (step?.text !== prevFields.text || step?.channel !== prevFields.channel) return step;
+          ruleTouched = true;
+          return {
+            ...(step.toObject ? step.toObject() : step),
+            channel: fields.channel,
+            subject: fields.channel === 'whatsapp' ? '' : (fields.subject || step.subject || fallbackLabel),
+            text: fields.text,
+          };
+        });
+        if (ruleTouched) {
+          rule.markModified('steps');
+          await rule.save();
+          updatedRuleIds.push(rule._id);
+        }
+      }
+      if (updatedRuleIds.length) {
+        await Run.updateMany(
+          { ruleId: { $in: updatedRuleIds }, status: 'scheduled', text: prevFields.text, channel: prevFields.channel },
+          {
+            $set: {
+              channel: fields.channel,
+              subject: fields.channel === 'whatsapp' ? '' : (fields.subject || prevFields.subject || 'Reminder'),
+              text: fields.text,
+            },
+          },
+        );
+      }
+    }
     synced++;
   }
   return synced;
@@ -304,6 +342,12 @@ async function updateLibraryItem(id, raw = {}, actorId = null) {
   if (!id || !mongoose.isValidObjectId(id)) fail('Saved item not found.', 404);
   const existing = await Library.findById(id);
   if (!existing) fail('Saved item not found.', 404);
+
+  const prevFields = {
+    channel: existing.channel,
+    subject: String(existing.subject || ''),
+    text: String(existing.text || ''),
+  };
 
   const nextName = raw.name !== undefined ? cleanName(raw.name) : existing.name;
   if (!nextName) fail(`Enter a ${existing.kind} name.`);
@@ -323,7 +367,11 @@ async function updateLibraryItem(id, raw = {}, actorId = null) {
   existing.updatedBy = actorId || existing.updatedBy;
   await existing.save();
 
-  await syncLibraryItemToTrails(existing);
+  const contentChanged =
+    existing.channel !== prevFields.channel ||
+    String(existing.subject || '') !== prevFields.subject ||
+    String(existing.text || '') !== prevFields.text;
+  await syncLibraryItemToTrails(existing, { contentChanged, prevFields });
   return toDTO(existing.toObject());
 }
 
