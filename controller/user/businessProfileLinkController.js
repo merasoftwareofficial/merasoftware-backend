@@ -10,6 +10,9 @@ const {
   digestProfileToken,
   sanitizeBusinessProfileFieldLabels,
   sanitizePlatformFieldLabels,
+  sanitizeBusinessProfileSchema,
+  getEffectiveBusinessProfileSchema,
+  getAllowedFieldKeys,
 } = require('../../helpers/businessProfileFields');
 
 const DEFAULT_CATEGORIES = [
@@ -47,7 +50,8 @@ async function createBusinessProfileLink(req, res) {
       return res.status(404).json({ success: false, error: true, message: 'Client not found' });
     }
 
-    const selectedFields = sanitizeSelectedFields(req.body?.selectedFields);
+    const settings = await AdminSettings.getSettings();
+    const selectedFields = sanitizeSelectedFields(req.body?.selectedFields, getAllowedFieldKeys(settings));
     if (selectedFields.length === 0) {
       return res.status(400).json({
         success: false,
@@ -179,6 +183,7 @@ async function getPublicBusinessProfileForm(req, res) {
         currentValues,
         categoryOptions,
         fieldLabels: settings?.businessProfileFieldLabels || {},
+        sections: getEffectiveBusinessProfileSchema(settings),
       },
     });
   } catch (error) {
@@ -283,6 +288,7 @@ async function getFieldLabels(req, res) {
           settings?.businessProfileFieldLabels && typeof settings.businessProfileFieldLabels === 'object'
             ? settings.businessProfileFieldLabels
             : {},
+        businessProfileSchema: getEffectiveBusinessProfileSchema(settings),
         platformFieldLabels:
           settings?.platformFieldLabels && typeof settings.platformFieldLabels === 'object'
             ? settings.platformFieldLabels
@@ -303,6 +309,13 @@ async function updateFieldLabels(req, res) {
 
     if (req.body?.businessProfileFieldLabels !== undefined) {
       updateDoc.businessProfileFieldLabels = sanitizeBusinessProfileFieldLabels(req.body.businessProfileFieldLabels);
+    }
+
+    if (req.body?.businessProfileSchema !== undefined) {
+      const sanitizedSchema = sanitizeBusinessProfileSchema(req.body.businessProfileSchema);
+      if (sanitizedSchema) {
+        updateDoc.businessProfileSchema = sanitizedSchema;
+      }
     }
 
     if (req.body?.platformFieldLabels !== undefined) {
@@ -337,6 +350,7 @@ async function updateFieldLabels(req, res) {
       error: false,
       data: {
         businessProfileFieldLabels: updated?.businessProfileFieldLabels || {},
+        businessProfileSchema: getEffectiveBusinessProfileSchema(updated),
         platformFieldLabels: updated?.platformFieldLabels || {},
       },
     });

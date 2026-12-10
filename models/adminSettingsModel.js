@@ -31,8 +31,9 @@ const adminSettingsSchema = new mongoose.Schema({
   },
   // Global billing identity. Team notification recipients remain on user.adminContact.
   invoiceProfile: { type: businessProfileSchema, default: () => ({}) },
-  // Global custom display labels for Business Profile & Platform Setup fields
+  // Global custom display labels & dynamic schema for Business Profile & Platform Setup fields
   businessProfileFieldLabels: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+  businessProfileSchema: { type: mongoose.Schema.Types.Mixed, default: null },
   platformFieldLabels: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   // Other admin settings can be added here
 }, {
