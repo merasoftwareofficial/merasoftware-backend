@@ -388,6 +388,8 @@ async function list(options = {}) {
         canStop: !!meta.canStop,
         defaultStopOn: meta.defaultStopOn || [],
         conditions: meta.conditions || [{ key: 'anytime', label: 'Anytime (always)' }],
+        baseDates: meta.baseDates || ['trigger_date'],
+        systemActions: meta.systemActions || null,
         origins: [],
       });
     }

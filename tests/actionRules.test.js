@@ -2478,6 +2478,8 @@ test('has_grace_period condition: exposed for payment due triggers and filters o
   const instTrigger = catalog.triggers.find(t => t.triggerKey === 'installment.due');
   assert.ok(invTrigger.conditions.some(c => c.key === 'has_grace_period'));
   assert.ok(instTrigger.conditions.some(c => c.key === 'has_grace_period'));
+  assert.deepEqual(invTrigger.baseDates, ['due_date', 'grace_end_date', 'trigger_date']);
+  assert.ok(Array.isArray(invTrigger.systemActions) && invTrigger.systemActions.length > 0);
 
   const trail = await createTrail({
     triggers: ['invoice.created'],
