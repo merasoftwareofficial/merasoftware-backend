@@ -1027,7 +1027,7 @@ const websiteLink = path => safeUrl(process.env.PORTFOLIO_WEBSITE_URL, path);
 
 const KNOWN_PLACEHOLDERS = new Set([
   'name', 'customerName', 'email', 'customerEmail', 'phone',
-  'amount', 'price', 'total', 'totalValue', 'invoiceNumber',
+  'amount', 'invoiceAmount', 'packageTotal', 'paidAmount', 'remainingAmount', 'paymentType', 'price', 'total', 'totalValue', 'invoiceNumber',
   'dueDate', 'graceDays', 'graceEndDate',
   'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink', 'link', 'orderLink',
   'project', 'plan', 'planName', 'package', 'packageName', 'duration', 'period',
@@ -1420,7 +1420,38 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
   const deactivationDate = activeDeactEndsAt ? day(activeDeactEndsAt) : '';
   const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, now });
   const elapsedDays = resolveElapsedDaysText({ order, invoice, dueInst, now });
-  const formattedAmount = hasExplicitAmount ? `₹${invoiceAmount.toLocaleString('en-IN')}` : '';
+  const formatRupees = value => `₹${Math.max(0, Number(value || 0)).toLocaleString('en-IN')}`;
+  const ordinalLabel = (value) => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) return '';
+    const mod100 = n % 100;
+    const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+    return `${n}${suffix}`;
+  };
+  const formattedAmount = hasExplicitAmount ? formatRupees(invoiceAmount) : '';
+  const hasOrderTotal = Boolean(order && Number.isFinite(Number(order.totalAmount)));
+  const orderTotalNum = hasOrderTotal ? Number(order.totalAmount) : null;
+  const orderPaidNum = order && Number.isFinite(Number(order.paidAmount))
+    ? Number(order.paidAmount)
+    : (invoice && Number.isFinite(Number(invoice.amountPaid)) ? Number(invoice.amountPaid) : null);
+  const packageTotal = hasOrderTotal ? formatRupees(orderTotalNum) : formattedAmount;
+  const paidAmount = orderPaidNum !== null ? formatRupees(orderPaidNum) : '';
+  const isSettledPayment = action === 'payment.received' || invoice?.status === 'paid';
+  const remainingAmount = hasOrderTotal
+    ? formatRupees(Math.max(0, orderTotalNum - (orderPaidNum ?? 0) - (isSettledPayment ? 0 : invoiceAmount)))
+    : invoice
+    ? formatRupees(Math.max(0, Number(invoice.amount || 0) - Number(invoice.amountPaid || 0) - (isSettledPayment ? 0 : invoiceAmount)))
+    : '';
+  const instNum = Number(invoice?.installmentNumber || dueInst?.installmentNumber || 0);
+  const paymentType = instNum > 0
+    ? (instNum === 1 && (order?.isPartialPayment || (Array.isArray(order?.installments) && order.installments.length > 1))
+      ? 'Advance (1st Installment)'
+      : `${ordinalLabel(instNum)} Installment`)
+    : (invoice?.serviceCycleNumber || order?.isServicePlan)
+    ? (Number(invoice?.serviceCycleNumber) > 1 ? `Cycle ${Number(invoice.serviceCycleNumber)} Renewal` : 'Plan Payment')
+    : (order || invoice)
+    ? 'Full Payment'
+    : '';
   const isPlanOrder = Boolean(order?.isServicePlan || (order?.salesPackage && !order?.isWebsiteProject));
   const detailLink = order?._id ? portalLink(isPlanOrder ? `/plan-details/${order._id}` : `/project-details/${order._id}`) : '';
   const invoiceLink = invoice ? portalLink(`/invoice-detail/${invoice._id}`) : detailLink;
@@ -1456,6 +1487,11 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     elapsedDays,
     elapsed_days: elapsedDays,
     amount: formattedAmount,
+    invoiceAmount: formattedAmount,
+    packageTotal,
+    paidAmount,
+    remainingAmount,
+    paymentType,
     price: formattedAmount,
     total: formattedAmount,
     totalValue: formattedAmount,

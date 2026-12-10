@@ -2607,3 +2607,50 @@ test('within_grace_period condition: allows permanent repeat while grace is acti
   const cancelledRun = await Run.findOne({ entityId: inv._id, status: 'cancelled' }).lean();
   assert.equal(cancelledRun.reason, 'Grace period has ended.');
 });
+
+test('buildActionMessageValues exposes invoiceAmount, packageTotal, paidAmount, remainingAmount, paymentType', () => {
+  const client = { name: 'Sahilpreet Kaur', email: 's@example.com' };
+  const advanceOrder = {
+    _id: 'ord1',
+    totalAmount: 10999,
+    paidAmount: 0,
+    isPartialPayment: true,
+    installments: [{ installmentNumber: 1, amount: 200 }, { installmentNumber: 2, amount: 10799 }],
+  };
+  const advanceInvoice = { _id: 'inv1', amount: 200, amountPaid: 0, status: 'unpaid', installmentNumber: 1 };
+
+  const onCreate = worker.buildActionMessageValues({
+    client,
+    order: advanceOrder,
+    invoice: advanceInvoice,
+    action: 'invoice.created',
+  });
+  assert.equal(onCreate.invoiceAmount, '₹200');
+  assert.equal(onCreate.amount, '₹200');
+  assert.equal(onCreate.packageTotal, '₹10,999');
+  assert.equal(onCreate.paidAmount, '₹0');
+  assert.equal(onCreate.remainingAmount, '₹10,799');
+  assert.equal(onCreate.paymentType, 'Advance (1st Installment)');
+
+  const onPaid = worker.buildActionMessageValues({
+    client,
+    order: { ...advanceOrder, paidAmount: 200 },
+    invoice: { ...advanceInvoice, amountPaid: 200, status: 'paid' },
+    action: 'payment.received',
+  });
+  assert.equal(onPaid.invoiceAmount, '₹200');
+  assert.equal(onPaid.paidAmount, '₹200');
+  assert.equal(onPaid.remainingAmount, '₹10,799');
+
+  const fullVals = worker.buildActionMessageValues({
+    client,
+    order: { _id: 'ord2', totalAmount: 4999, paidAmount: 0 },
+    invoice: { _id: 'inv2', amount: 4999, amountPaid: 0, status: 'unpaid' },
+    action: 'invoice.created',
+  });
+  assert.equal(fullVals.invoiceAmount, '₹4,999');
+  assert.equal(fullVals.packageTotal, '₹4,999');
+  assert.equal(fullVals.paidAmount, '₹0');
+  assert.equal(fullVals.remainingAmount, '₹0');
+  assert.equal(fullVals.paymentType, 'Full Payment');
+});
