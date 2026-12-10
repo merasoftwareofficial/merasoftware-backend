@@ -5,7 +5,7 @@ const { SYSTEM_ACTION_KEYS } = require('./automationCatalog');
 
 const MAX_SENDS = 60;
 const TIMING_REFS = ['after_action', 'before_due', 'on_due', 'after_due'];
-const CONDITIONS = ['anytime', 'not_stopped', 'unpaid', 'pending_approval', 'paid', 'installment_due', 'upload_pending'];
+const CONDITIONS = ['anytime', 'not_stopped', 'unpaid', 'pending_approval', 'paid', 'installment_due', 'upload_pending', 'has_grace_period'];
 const BASE_DATES = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'];
 const ORIGIN_SURFACES = ['Admin', 'Client', 'Website', 'System'];
 const SCOPE_KINDS = ['all', 'monthly', 'one_time', 'package', 'include', 'exclude', 'offer_payment'];
@@ -243,7 +243,8 @@ const autoName = rule => {
     : stepLabel(first, rule.kind);
   const cond = rule.condition === 'unpaid' ? ' · if unpaid'
     : rule.condition === 'paid' ? ' · if paid'
-      : rule.condition === 'upload_pending' ? ' · if upload pending' : '';
+      : rule.condition === 'upload_pending' ? ' · if upload pending'
+        : rule.condition === 'has_grace_period' ? ' · if package has grace period' : '';
   const scope = rule.scope?.kind === 'package' ? ` · ${rule.scope.packageSlug}`
     : rule.scope?.kind === 'monthly' ? ' · monthly'
       : rule.scope?.kind === 'one_time' ? ' · one-time'

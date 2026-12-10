@@ -2465,3 +2465,82 @@ test('backdated markProjectInvoicePaid marks payment.received isBackdated, skips
   await worker.dispatchDue(new Date(Date.now() + 60000));
   assert.equal(sent.length, 1);
 });
+
+test('has_grace_period condition: exposed for payment due triggers and filters orders without grace days', async () => {
+  const { list: listActions } = require('../helpers/communicationActions');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const Order = require('../models/orderProductModel');
+  const { invoiceCreated } = require('../helpers/actionEvents');
+
+  const catalog = await listActions({ view: 'catalog' });
+  assert.ok(catalog.conditions.some(c => c.key === 'has_grace_period'));
+  const invTrigger = catalog.triggers.find(t => t.triggerKey === 'invoice.created');
+  const instTrigger = catalog.triggers.find(t => t.triggerKey === 'installment.due');
+  assert.ok(invTrigger.conditions.some(c => c.key === 'has_grace_period'));
+  assert.ok(instTrigger.conditions.some(c => c.key === 'has_grace_period'));
+
+  const trail = await createTrail({
+    triggers: ['invoice.created'],
+    scope: 'all',
+    reminders: [{
+      audience: 'client',
+      conditions: ['unpaid', 'has_grace_period'],
+      clientSteps: [{ pos: 'after', unit: 'days', amount: 0, channel: 'whatsapp', text: 'Grace reminder {{amount}}' }],
+      stopOn: ['payment.received'],
+    }],
+  }, admin._id);
+  await Rule.updateMany({ trailId: trail._id }, { $set: { activatedAt: new Date(Date.now() - 40 * DAY) } });
+
+  const orderWithGrace = await Order.create({
+    userId: customer._id,
+    orderItems: [{ name: 'Grace Pkg', qty: 1, price: 1000 }],
+    price: 1000,
+    totalAmount: 1000,
+    salesPackage: { packageSlug: 'grace-pkg', package: { paymentDueDays: 5 } },
+  });
+  const orderNoGrace = await Order.create({
+    userId: customer._id,
+    orderItems: [{ name: 'No Grace Pkg', qty: 1, price: 1000 }],
+    price: 1000,
+    totalAmount: 1000,
+    salesPackage: { packageSlug: 'no-grace-pkg', package: { paymentDueDays: 0 } },
+  });
+
+  const invWithGrace = await Invoice.create({
+    userId: customer._id,
+    orderId: orderWithGrace._id,
+    invoiceNumber: 'INV-GRACE-1',
+    invoiceType: 'project',
+    status: 'unpaid',
+    amount: 1000,
+    dueDate: new Date(Date.now() - 60000),
+  });
+  const invNoGrace = await Invoice.create({
+    userId: customer._id,
+    orderId: orderNoGrace._id,
+    invoiceNumber: 'INV-NOGRACE-1',
+    invoiceType: 'project',
+    status: 'unpaid',
+    amount: 1000,
+    dueDate: new Date(Date.now() - 60000),
+  });
+
+  await invoiceCreated(invWithGrace);
+  await invoiceCreated(invNoGrace);
+
+  await worker.processEvents();
+  assert.equal(await Run.countDocuments({ entityId: invWithGrace._id, status: 'scheduled' }), 1);
+  assert.equal(await Run.countDocuments({ entityId: invNoGrace._id, status: 'scheduled' }), 0);
+
+  // Send-time stillValid guard also blocks if package grace days become 0
+  const scheduledRun = await Run.findOne({ entityId: invWithGrace._id, status: 'scheduled' }).lean();
+  await Order.updateOne({ _id: orderWithGrace._id }, { $set: { 'salesPackage.package.paymentDueDays': 0 } });
+  const blockedCheck = await worker.stillValid(scheduledRun);
+  assert.equal(blockedCheck.ok, false);
+  assert.equal(blockedCheck.reason, 'Package does not have a grace period.');
+
+  await Order.updateOne({ _id: orderWithGrace._id }, { $set: { 'salesPackage.package.paymentDueDays': 5 } });
+  await worker.dispatchDue(new Date(Date.now() + 60000));
+  assert.equal(sent.length, 1);
+  assert.match(String(sent[0].mail?.text || sent[0].text || sent[0].message || ''), /Grace reminder/);
+});

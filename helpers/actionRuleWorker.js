@@ -10,7 +10,7 @@ const Lead = require('../models/leadModel');
 const { ACTIONS, enabled, expandTriggerAliases } = require('./actionEvents');
 const { SELECTABLE_LEAD_STATUSES, WON } = require('./leadStatuses');
 const { teamContacts, teamRecipients } = require('./teamContacts');
-const { resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueDate');
+const { resolveDueDaysFromOrder, resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueDate');
 
 // Action rules (Reminder.md §4). Every minute (index.js, ACTION_RULES_ENABLED):
 // 1. each new action event stops matching scheduled runs, then plans runs for its enabled rules;
@@ -354,6 +354,7 @@ function ruleMatchesContext(rule, ctx) {
   if (conds.includes('paid') && !ctx.isPaid) return false;
   if (conds.includes('installment_due') && (!ctx.isInstallmentDue || ctx.isPendingApproval)) return false;
   if (conds.includes('upload_pending') && ctx.hasUploaded) return false;
+  if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(ctx.order) <= 0) return false;
   if (rule.conditionPolicy !== 'force_trail' && rule.baseDate === 'deactivation_date' && ctx.order) {
     if (ctx.order.projectDeactivated || Number(ctx.progress || 0) >= 100) return false;
     if (ctx.inactivityCondition === 'upload_pending' && ctx.hasUploaded) return false;
@@ -925,6 +926,9 @@ async function stillValid(run) {
   }
   if (conds.includes('upload_pending') && order && orderHasUpload(order)) {
     return { ok: false, reason: 'No remaining uploads pending.' };
+  }
+  if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(order) <= 0) {
+    return { ok: false, reason: 'Package does not have a grace period.' };
   }
   if (Number(rule.minProgress || 0) > 0 && order && Number(order.projectProgress || 0) < Number(rule.minProgress)) {
     return { ok: false, reason: 'Project progress is below rule threshold.' };
