@@ -5,8 +5,9 @@ const { SYSTEM_ACTION_KEYS } = require('./automationCatalog');
 
 const MAX_SENDS = 60;
 const TIMING_REFS = ['after_action', 'before_due', 'on_due', 'after_due'];
+const PACKAGE_STAGES = ['pre_due', 'on_due', 'grace', 'pre_deactivation', 'on_deactivation'];
 const CONDITIONS = ['anytime', 'not_stopped', 'unpaid', 'pending_approval', 'paid', 'installment_due', 'upload_pending', 'has_grace_period', 'within_grace_period'];
-const BASE_DATES = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date'];
+const BASE_DATES = ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date', 'deactivation_date'];
 const ORIGIN_SURFACES = ['Admin', 'Client', 'Website', 'System'];
 const SCOPE_KINDS = ['all', 'monthly', 'one_time', 'package', 'include', 'exclude', 'offer_payment'];
 const DO_ALSO_TYPES = ['change_lead_stage', 'add_lead_note', 'stop_reminders'];
@@ -14,7 +15,7 @@ const RULE_KINDS = ['template', 'reminder', 'system_action', 'stage_handoff'];
 const fail = message => { const error = new Error(message); error.status = 400; throw error; };
 const int = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
-function normalizeStep(step = {}, index = 0, isTemplate = false) {
+function normalizeStep(step = {}, index = 0, isTemplate = false, timingMode = 'manual') {
   const timingRef = isTemplate ? 'after_action' : (step.timingRef || 'after_action');
   if (!TIMING_REFS.includes(timingRef)) fail(`Message ${index + 1}: invalid timing reference.`);
   const unit = !isTemplate && step.unit === 'hours' ? 'hours' : 'days';
@@ -29,8 +30,10 @@ function normalizeStep(step = {}, index = 0, isTemplate = false) {
   if (!text) fail(`Message ${index + 1}: write the message.`);
   const subject = String(step.subject || '').trim();
   if (step.channel !== 'whatsapp' && !subject) fail(`Message ${index + 1}: an email needs a subject.`);
+  const packageStage = PACKAGE_STAGES.includes(step.packageStage) ? step.packageStage : 'on_due';
   return {
     timingRef,
+    ...(timingMode === 'package' ? { packageStage } : {}),
     unit,
     days,
     hours,
@@ -122,12 +125,14 @@ function cleanRule(raw = {}) {
     ? [...new Set((Array.isArray(raw.scope?.excludedPackages) ? raw.scope.excludedPackages : []).map(s => String(s || '').trim()).filter(Boolean))]
     : [];
 
+  const timingMode = !isNonMessage && kind === 'reminder' && raw.timingMode === 'package' ? 'package' : 'manual';
+  const conditionPolicy = raw.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
   const steps = Array.isArray(raw.steps) ? raw.steps : [];
   if (!isNonMessage && (!steps.length || steps.length > 10)) fail('Add 1 to 10 messages.');
   const isTemplate = kind === 'template';
   const clean = isNonMessage
     ? []
-    : (isTemplate ? [steps[0]] : steps).map((step, index) => normalizeStep(step, index, isTemplate));
+    : (isTemplate ? [steps[0]] : steps).map((step, index) => normalizeStep(step, index, isTemplate, timingMode));
   if (!isTemplate && !isNonMessage) {
     const hoursOf = st => (st.unit === 'hours' ? (st.hours || 0) : (st.days || 0) * 24);
     const rank = st => (
@@ -202,6 +207,8 @@ function cleanRule(raw = {}) {
     minRemainingLimit,
     maxRemainingLimit,
     baseDate,
+    ...(timingMode === 'package' ? { timingMode } : {}),
+    ...(conditionPolicy === 'force_trail' ? { conditionPolicy } : {}),
     timeoutAfterDays,
     anchorStep,
     systemActions,

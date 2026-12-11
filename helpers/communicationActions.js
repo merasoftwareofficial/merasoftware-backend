@@ -30,10 +30,14 @@ async function loadScopePackages() {
     ]);
     const pkgItems = (Array.isArray(catalogue) ? catalogue : [])
       .filter(p => p && (p.slug || p.id))
-      .map(p => ({ slug: p.slug || p.id, name: p.name || p.slug || p.id }));
+      .map(p => ({
+        slug: p.slug || p.id,
+        name: p.name || p.slug || p.id,
+        billing: p.billing === 'monthly' ? 'monthly' : 'one_time',
+      }));
     const planItems = (Array.isArray(plans) ? plans : [])
       .filter(p => p && p._id)
-      .map(p => ({ slug: `plan:${String(p._id)}`, name: `Plan: ${p.serviceName || String(p._id)}` }));
+      .map(p => ({ slug: `plan:${String(p._id)}`, name: `Plan: ${p.serviceName || String(p._id)}`, billing: 'monthly' }));
     const items = [...pkgItems, ...planItems];
     scopePackagesCache = { items, expiresAt: Date.now() + SCOPE_PACKAGES_TTL_MS, inflight: null };
     return items;
@@ -383,6 +387,7 @@ async function list(options = {}) {
         entityType: meta.entityType || 'none',
         supportsScope: !!meta.supportsScope,
         supportsPackageRules: !!meta.supportsPackageRules,
+        packageTimingKind: meta.packageTimingKind || null,
         supportsProgress: !!meta.supportsProgress,
         supportsLimit: !!meta.supportsLimit,
         canStop: !!meta.canStop,
@@ -513,6 +518,8 @@ function buildTriggers(actions, allRules) {
       when: meta.when || '',
       entityType: meta.entityType || 'none',
       supportsScope: !!meta.supportsScope,
+      supportsPackageRules: !!meta.supportsPackageRules,
+      packageTimingKind: meta.packageTimingKind || null,
       supportsProgress: !!meta.supportsProgress,
       supportsLimit: !!meta.supportsLimit,
       canStop: !!meta.canStop,

@@ -151,7 +151,7 @@ function normalizeReminderStep(raw = {}) {
     amount: Number.isFinite(amount) ? Math.max(0, amount) : 3,
     unit: st.unit === 'hours' ? 'hours' : 'days',
     pos: st.pos === 'on' || st.pos === 'after' ? st.pos : 'before',
-    packageStage: ['pre_due', 'on_due', 'grace'].includes(st.packageStage) ? st.packageStage : 'on_due',
+    packageStage: ['pre_due', 'on_due', 'grace', 'pre_deactivation', 'on_deactivation'].includes(st.packageStage) ? st.packageStage : 'on_due',
     channel: cleanChannel(st.channel),
     subject: unescapePlaceholders(st.subject).trim().slice(0, 300),
     text: unescapePlaceholders(st.text).trim(),
@@ -254,10 +254,26 @@ function mapScope(scopeMode, selectedPackages, actionsList, overrideUniversal = 
   return { kind: 'all', overrideUniversal: ov };
 }
 
-function mapStep(step = {}, baseDate = 'due_date', timingMode = 'manual') {
-  const pkgStage = ['pre_due', 'on_due', 'grace'].includes(step.packageStage) ? step.packageStage : 'on_due';
+function resolvePackageTimingKind(actionsList = [], scopeMode = 'all') {
+  for (const raw of Array.isArray(actionsList) ? actionsList : []) {
+    const kind = ACTIONS[normalizeTriggerKey(raw)]?.packageTimingKind || null;
+    if (kind === 'monthly_billing' && scopeMode !== 'onetime') return 'monthly_billing';
+    if (kind === 'onetime_inactivity' && scopeMode !== 'monthly') return 'onetime_inactivity';
+  }
+  return null;
+}
+
+function mapStep(step = {}, baseDate = 'due_date', timingMode = 'manual', pkgTimingKind = null) {
   if (timingMode === 'package') {
-    const pkgTimingRef = pkgStage === 'pre_due' ? 'before_due' : pkgStage === 'grace' ? 'after_due' : 'on_due';
+    const isOneTimePkg = pkgTimingKind === 'onetime_inactivity';
+    const pkgStage = isOneTimePkg
+      ? (['pre_deactivation', 'on_deactivation'].includes(step.packageStage) ? step.packageStage : 'pre_deactivation')
+      : (['pre_due', 'on_due', 'grace'].includes(step.packageStage) ? step.packageStage : 'on_due');
+    const pkgTimingRef = (pkgStage === 'pre_due' || pkgStage === 'pre_deactivation')
+      ? 'before_due'
+      : pkgStage === 'grace'
+        ? 'after_due'
+        : 'on_due';
     return {
       timingRef: pkgTimingRef,
       packageStage: pkgStage,
@@ -269,6 +285,7 @@ function mapStep(step = {}, baseDate = 'due_date', timingMode = 'manual') {
       text: String(step.text || '').trim(),
     };
   }
+  const pkgStage = ['pre_due', 'on_due', 'grace', 'pre_deactivation', 'on_deactivation'].includes(step.packageStage) ? step.packageStage : 'on_due';
   const pos = step.pos || 'before';
   const timingRef = (baseDate === 'trigger_date' && pos === 'after')
     ? 'after_action'
@@ -406,9 +423,10 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
     const scopeObj = mapScope(trailScopeMode, trailPackages, startActions, overrideUniversal);
     const remPolicy = rem.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
     const condFields = mapCondition(rem.condition, rem.conditionValue, rem.conditions, rem.conditionValues);
-    const timingMode = rem.timingMode === 'package' ? 'package' : 'manual';
+    const pkgTimingKind = resolvePackageTimingKind(startActions, trailScopeMode);
+    const timingMode = rem.timingMode === 'package' && pkgTimingKind ? 'package' : 'manual';
     const baseDate = timingMode === 'package'
-      ? 'due_date'
+      ? (pkgTimingKind === 'onetime_inactivity' ? 'deactivation_date' : 'due_date')
       : (['trigger_date', 'due_date', 'grace_end_date', 'expiry_date', 'deadline_date', 'deactivation_date'].includes(rem.countDaysFrom) ? rem.countDaysFrom : 'due_date');
     const stopOn = [...new Set((Array.isArray(rem.stopOn) ? rem.stopOn : []).map(normalizeTriggerKey).filter(k => Boolean(ACTIONS[k])))];
     const compiledStopOn = expandTriggerAliases(stopOn);
@@ -434,10 +452,10 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
         const tmpl = rawSteps[0] || {};
         const timingSource = (isAdmin && rem.audience === 'both' && rawClientSteps.length) ? rawClientSteps : rawSteps;
         builtSteps = timingSource
-          .map(slot => mapStep({ ...slot, channel: tmpl.channel, subject: tmpl.subject, text: tmpl.text }, baseDate, timingMode))
+          .map(slot => mapStep({ ...slot, channel: tmpl.channel, subject: tmpl.subject, text: tmpl.text }, baseDate, timingMode, pkgTimingKind))
           .filter(st => st.text);
       } else {
-        builtSteps = rawSteps.map(st => mapStep(st, baseDate, timingMode)).filter(st => st.text);
+        builtSteps = rawSteps.map(st => mapStep(st, baseDate, timingMode, pkgTimingKind)).filter(st => st.text);
       }
 
       if (!builtSteps.length) continue;

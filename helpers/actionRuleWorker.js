@@ -263,6 +263,14 @@ function matchesRemainingLimit(order, remainingLimit, minLimit, maxLimit) {
 
 const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenew serviceAutoRenewalStoppedAt servicePlanEndDate serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject isActive planStatus createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment remainingAmount currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown projectDeactivated projectDeactivatedAt automationPause rejectionReason';
 
+function isMonthlyOrder(order, invoice = null) {
+  if (invoice?.invoiceType === 'plan_renewal') return true;
+  if (order?.isServicePlan === true) return true;
+  const spBilling = order?.salesPackage?.package?.billing || order?.salesPackage?.billing || '';
+  if (spBilling) return spBilling === 'monthly';
+  return Boolean(order?.salesPackage);
+}
+
 function resolveOneTimePackageConfig(order) {
   return order?.projectSnapshot?.salesAgreement?.package || order?.salesPackage?.package || null;
 }
@@ -336,7 +344,7 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   const isInstallmentDue = !!dueInst || !!(invoice?.installmentNumber && OPEN.includes(invoice.status));
   const progress = Number(order?.projectProgress ?? event.details?.progress ?? 0);
   const remainingLimit = orderRemainingLimit(order) ?? (event.details?.remainingLimit ?? null);
-  const isMonthly = invoice?.invoiceType === 'plan_renewal' || !!order?.salesPackage || !!order?.isServicePlan;
+  const isMonthly = isMonthlyOrder(order, invoice);
   const isOfferPayment = !!order?.paymentPolicy;
   const offerOffsets = Array.isArray(order?.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [];
   const packageSlug = packageSlugOf(order);
@@ -349,10 +357,13 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   const deactivationDate = resolveOneTimeDeactivationDate(order);
   const oneTimePkg = resolveOneTimePackageConfig(order);
   const inactivityCondition = oneTimePkg?.inactivityCondition === 'incomplete' ? 'incomplete' : 'upload_pending';
+  const inactivityCountdownDays = oneTimePkg?.inactivityCountdownDays !== undefined && oneTimePkg?.inactivityCountdownDays !== null
+    ? Number(oneTimePkg.inactivityCountdownDays)
+    : 3;
   const monthlyPkg = order?.salesPackage?.package?.monthly || order?.projectSnapshot?.salesAgreement?.package?.monthly || null;
   const preDueReminderDays = monthlyPkg?.preDueReminderDays !== undefined ? Number(monthlyPkg.preDueReminderDays) : null;
   const graceReminderDays = monthlyPkg?.graceReminderDays !== undefined ? Number(monthlyPkg.graceReminderDays) : null;
-  return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate, deactivationDate, inactivityCondition, preDueReminderDays, graceReminderDays };
+  return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate, deactivationDate, inactivityCondition, inactivityCountdownDays, preDueReminderDays, graceReminderDays };
 }
 
 function hasActiveGracePeriod({ order, invoice = null, dueDate = null, graceEndDate = null, now = Date.now() }) {
@@ -379,7 +390,9 @@ function ruleMatchesContext(rule, ctx) {
   if (conds.includes('upload_pending') && ctx.hasUploaded) return false;
   if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(ctx.order) <= 0) return false;
   if (conds.includes('within_grace_period') && !hasActiveGracePeriod({ order: ctx.order, invoice: ctx.invoice, dueDate: ctx.dueDate, graceEndDate: ctx.graceEndDate })) return false;
-  if (rule.conditionPolicy !== 'force_trail' && rule.baseDate === 'deactivation_date' && ctx.order) {
+  const isDeactivationRule = rule.baseDate === 'deactivation_date'
+    || (rule.timingMode === 'package' && (rule.steps || []).some(st => st.packageStage === 'pre_deactivation' || st.packageStage === 'on_deactivation'));
+  if (rule.conditionPolicy !== 'force_trail' && isDeactivationRule && ctx.order) {
     if (ctx.order.projectDeactivated || Number(ctx.progress || 0) >= 100) return false;
     if (ctx.inactivityCondition === 'upload_pending' && ctx.hasUploaded) return false;
   }
@@ -460,17 +473,26 @@ function stepDueAt(step, occurredAt, dueDate) {
 }
 
 function packageStepDueAt(step, stepBase, ctx) {
+  const stage = step.packageStage || (step.timingRef === 'before_due' ? 'pre_due' : step.timingRef === 'after_due' ? 'grace' : 'on_due');
+  if (stage === 'pre_deactivation' || stage === 'on_deactivation') {
+    if (ctx?.isMonthly || !ctx?.deactivationDate) return null;
+    const deactMs = +new Date(ctx.deactivationDate);
+    if (!Number.isFinite(deactMs)) return null;
+    if (stage === 'on_deactivation') return new Date(deactMs);
+    const countdownDays = Number(ctx?.inactivityCountdownDays ?? 3);
+    if (!Number.isFinite(countdownDays) || countdownDays <= 0) return null;
+    return new Date(deactMs - countdownDays * DAY);
+  }
   if (!stepBase) return null;
   const baseMs = +new Date(stepBase);
   if (!Number.isFinite(baseMs)) return null;
-  const stage = step.packageStage || (step.timingRef === 'before_due' ? 'pre_due' : step.timingRef === 'after_due' ? 'grace' : 'on_due');
   if (stage === 'pre_due') {
     const preDays = Number(ctx?.preDueReminderDays);
     if (!ctx?.isMonthly || !Number.isFinite(preDays) || preDays <= 0) return null;
     return new Date(baseMs - preDays * DAY);
   }
   if (stage === 'grace') {
-    if (!ctx?.isMonthly || ctx?.graceReminderDays === null || ctx?.graceReminderDays === undefined) return null;
+    if (!ctx?.isMonthly || resolveDueDaysFromOrder(ctx?.order) <= 0 || ctx?.graceReminderDays === null || ctx?.graceReminderDays === undefined) return null;
     const graceDays = Number(ctx.graceReminderDays);
     if (!Number.isFinite(graceDays) || graceDays < 0) return null;
     return new Date(baseMs + graceDays * DAY);
@@ -833,7 +855,7 @@ async function processEvents(limit = 200) {
 // stop action came through a path that records no event.
 async function stillValid(run, now = new Date()) {
   const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
-    .select('_id revision trailId kind startMode stageId nextStageId condition conditionPolicy conditions minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
+    .select('_id revision trailId kind startMode stageId nextStageId condition conditionPolicy conditions baseDate timingMode steps minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
   if (Number.isInteger(run.ruleRevision) && Number.isInteger(rule.revision) && run.ruleRevision !== rule.revision) {
     return { ok: false, reason: 'Rule updated to a newer revision.' };
@@ -961,6 +983,18 @@ async function stillValid(run, now = new Date()) {
   }
   if (conds.includes('upload_pending') && order && orderHasUpload(order)) {
     return { ok: false, reason: 'No remaining uploads pending.' };
+  }
+  const isDeactivationRule = rule.baseDate === 'deactivation_date'
+    || (rule.timingMode === 'package' && (rule.steps || []).some(st => st.packageStage === 'pre_deactivation' || st.packageStage === 'on_deactivation'));
+  if (rule.conditionPolicy !== 'force_trail' && isDeactivationRule && order) {
+    if (order.projectDeactivated || Number(order.projectProgress || 0) >= 100) {
+      return { ok: false, reason: 'Project is already completed or deactivated.' };
+    }
+    const oneTimePkg = resolveOneTimePackageConfig(order);
+    const inactCond = oneTimePkg?.inactivityCondition === 'incomplete' ? 'incomplete' : 'upload_pending';
+    if (inactCond === 'upload_pending' && orderHasUpload(order)) {
+      return { ok: false, reason: 'Client data already uploaded (package inactivity rule).' };
+    }
   }
   if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(order) <= 0) {
     return { ok: false, reason: 'Package does not have a grace period.' };
@@ -1886,7 +1920,7 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
   for (const invoice of invoices) {
     const order = invoice.orderId ? await Order.findById(invoice.orderId).lean() : null;
     if (order && (order.orderVisibility === 'cancelled' || order.status === 'cancelled')) continue;
-    const isMonthly = invoice.invoiceType === 'plan_renewal' || !!order?.salesPackage || !!order?.isServicePlan;
+    const isMonthly = isMonthlyOrder(order, invoice);
     const isOfferPayment = !!order?.paymentPolicy;
     const offerOffsets = Array.isArray(order?.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [];
     const packageSlug = packageSlugOf(order);
