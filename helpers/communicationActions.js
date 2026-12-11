@@ -164,7 +164,7 @@ const TRIGGER_BY_ACTION_ID = {
   A11: 'upload.completed',
   A12: 'upload.completed',
   A13: 'upload.completed',
-  A14: 'upload.completed',
+  A14: 'plan.upload_updated',
   A23: 'upload.completed',
   A24: 'upload.completed',
   A25: 'upload.completed',
@@ -390,6 +390,7 @@ async function list(options = {}) {
         conditions: meta.conditions || [{ key: 'anytime', label: 'Anytime (always)' }],
         baseDates: meta.baseDates || ['trigger_date'],
         systemActions: meta.systemActions || null,
+        actors: Array.isArray(meta.actors) ? meta.actors : ['admin', 'user'],
         origins: [],
       });
     }
@@ -519,6 +520,7 @@ function buildTriggers(actions, allRules) {
       conditions: meta.conditions || [{ key: 'anytime', label: 'Anytime (always)' }],
       baseDates: meta.baseDates || ['trigger_date'],
       systemActions: meta.systemActions || null,
+      actors: Array.isArray(meta.actors) ? meta.actors : ['admin', 'user'],
       origins,
       rules: allRules.filter(r => r.action === triggerKey),
       builtIn: { templates, reminders: [] },

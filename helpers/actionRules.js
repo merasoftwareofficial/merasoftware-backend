@@ -143,20 +143,25 @@ function cleanRule(raw = {}) {
   const rawRepeatMode = raw.repeat?.mode;
   const repeatMode = (isTemplate || isNonMessage) ? 'off'
     : (['off', 'permanent', 'limited', 'until_due'].includes(rawRepeatMode) ? rawRepeatMode : ((raw.repeat?.times || 0) > 0 ? 'limited' : 'off'));
+  const repeatUnit = raw.repeat?.unit === 'hours' ? 'hours' : 'days';
+  const isHourlyRepeat = repeatMode !== 'off' && repeatUnit === 'hours';
   const everyDays = repeatMode !== 'off' ? Number(raw.repeat?.everyDays || 1) : 1;
-  const perDay = repeatMode !== 'off' ? Number(raw.repeat?.perDay ?? 1) : 1;
+  const everyHours = isHourlyRepeat ? Number(raw.repeat?.everyHours || 1) : 1;
+  const perDay = repeatMode !== 'off' ? (isHourlyRepeat ? 1 : Number(raw.repeat?.perDay ?? 1)) : 1;
   const forDays = repeatMode === 'limited' ? Number(raw.repeat?.forDays || 0) : 0;
   const times = (isTemplate || isNonMessage) || repeatMode === 'off' ? 0
-    : (repeatMode === 'permanent' || repeatMode === 'until_due') ? 0
+    : (repeatMode === 'permanent' || repeatMode === 'until_due' || isHourlyRepeat) ? 0
       : (raw.repeat?.times !== undefined ? Number(raw.repeat.times) : Math.min(60, Math.max(1, Math.floor((forDays || 1) / Math.max(1, everyDays)))));
-  if (repeatMode === 'limited' && !int(times, 0, 60)) fail('Repeat can be 0 to 60 times.');
-  if (repeatMode !== 'off' && !int(everyDays, 1, 90)) fail('Repeat every 1 to 90 days.');
-  if (repeatMode !== 'off' && !int(perDay, 1, 4)) fail('Repeat can be 1 to 4 times a day.');
-  if (repeatMode === 'limited' && clean.length + times * perDay > MAX_SENDS) fail(`At most ${MAX_SENDS} messages per action.`);
+  if (repeatMode === 'limited' && !isHourlyRepeat && !int(times, 0, 60)) fail('Repeat can be 0 to 60 times.');
+  if (repeatMode === 'limited' && isHourlyRepeat && !int(forDays, 1, 180)) fail('Repeat duration must be 1 to 180 days.');
+  if (repeatMode !== 'off' && !isHourlyRepeat && !int(everyDays, 1, 90)) fail('Repeat every 1 to 90 days.');
+  if (isHourlyRepeat && !int(everyHours, 1, 24)) fail('Repeat every 1 to 24 hours.');
+  if (repeatMode !== 'off' && !isHourlyRepeat && !int(perDay, 1, 4)) fail('Repeat can be 1 to 4 times a day.');
+  if (repeatMode === 'limited' && !isHourlyRepeat && clean.length + times * perDay > MAX_SENDS) fail(`At most ${MAX_SENDS} messages per action.`);
 
   const stopOn = isTemplate ? [] : [...new Set(Array.isArray(raw.stopOn) ? raw.stopOn : [])];
   if (stopOn.some(key => !ACTIONS[key])) fail('Choose a valid stop action.');
-  if (!isTemplate && !isNonMessage && (repeatMode === 'permanent' || repeatMode === 'until_due' || clean.length + times > 1) && !stopOn.length) fail('A reminder needs a stop action.');
+  if (!isTemplate && !isNonMessage && (repeatMode === 'permanent' || repeatMode === 'until_due' || isHourlyRepeat || clean.length + times > 1) && !stopOn.length) fail('A reminder needs a stop action.');
 
   const rawDoAlso = Array.isArray(raw.doAlso) ? raw.doAlso : [];
   if (rawDoAlso.length > 5) fail('At most 5 automatic steps per rule.');
@@ -206,6 +211,20 @@ function cleanRule(raw = {}) {
       const windowStart = typeof raw.repeat?.windowStart === 'string' && /^\d{2}:\d{2}$/.test(raw.repeat.windowStart.trim()) ? raw.repeat.windowStart.trim() : '';
       const windowEnd = typeof raw.repeat?.windowEnd === 'string' && /^\d{2}:\d{2}$/.test(raw.repeat.windowEnd.trim()) ? raw.repeat.windowEnd.trim() : '';
       const timezoneMode = raw.repeat?.timezoneMode === 'client_local' ? 'client_local' : 'ist';
+      if (isHourlyRepeat) {
+        return {
+          mode: repeatMode,
+          unit: 'hours',
+          forDays: repeatMode === 'limited' ? forDays : 0,
+          everyDays: 1,
+          everyHours,
+          times: 0,
+          perDay: 1,
+          windowStart,
+          windowEnd,
+          timezoneMode,
+        };
+      }
       if (repeatMode === 'permanent' || repeatMode === 'until_due') {
         return { mode: repeatMode, forDays: 0, everyDays, times: 0, perDay, windowStart, windowEnd, timezoneMode };
       }

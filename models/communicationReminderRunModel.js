@@ -27,6 +27,7 @@ const run = new Schema({
   anchorAt: Date,
   expectedAmount: Number,
   dueAt: { type: Date, required: true },
+  repeatEndAt: { type: Date, default: null },
   subject: { type: String, required() { return !this.runKind || this.runKind === 'message'; }, default: '' },
   text: { type: String, required() { return !this.runKind || this.runKind === 'message'; }, default: '' },
   channel: { type: String, enum: ['whatsapp', 'email', 'both', 'system'], required: true, default: 'whatsapp' },

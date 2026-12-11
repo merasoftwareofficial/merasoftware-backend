@@ -206,6 +206,7 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
     : [normalizeReminderStep({})];
   const repeatForDays = Number(r.repeatForDays);
   const repeatEveryDays = Number(r.repeatEveryDays);
+  const repeatEveryHours = Number(r.repeatEveryHours);
   const repeatPerDay = Number(r.repeatPerDay);
   const conditionValue = Number(r.conditionValue);
   const safeForDays = Number.isFinite(repeatForDays) ? Math.max(1, repeatForDays) : 7;
@@ -226,6 +227,7 @@ function normalizeReminderBlock(raw = {}, fallbackId = 1, defaultBaseDate = 'due
     repeatMode,
     repeatForDays: safeForDays,
     repeatEveryDays: Number.isFinite(repeatEveryDays) ? Math.max(1, repeatEveryDays) : 2,
+    repeatEveryHours: Number.isFinite(repeatEveryHours) ? Math.min(24, Math.max(1, Math.round(repeatEveryHours))) : 1,
     repeatPerDay: Number.isFinite(repeatPerDay) ? Math.min(4, Math.max(1, repeatPerDay)) : 1,
     repeatWindowStart: normalizeTimeHHMM(r.repeatWindowStart),
     repeatWindowEnd: normalizeTimeHHMM(r.repeatWindowEnd),
@@ -318,17 +320,46 @@ function mapCondition(rawCondition, value, rawConditions = null, rawValues = nul
   };
 }
 
+function actorsForTriggers(triggerKeys = []) {
+  const set = new Set();
+  for (const raw of Array.isArray(triggerKeys) ? triggerKeys : []) {
+    const k = normalizeTriggerKey(raw);
+    const list = ACTIONS[k]?.actors;
+    if (Array.isArray(list) && list.length) {
+      for (const a of list) set.add(a);
+    } else {
+      set.add('admin');
+      set.add('user');
+    }
+  }
+  if (!set.size) {
+    set.add('admin');
+    set.add('user');
+  }
+  return set;
+}
+
 function compileInstant(instant, actionsList, scopeObj, actionControls, out, stageMeta = { stageId: 0, startMode: 'event' }) {
   if (!instant || instant.audience === 'off') return;
   const ctrls = typeof actionControls === 'string'
     ? { admin: actionControls, user: actionControls }
     : (actionControls || { admin: 'auto', user: 'auto' });
-  const variants = ctrls.admin === ctrls.user
-    ? (ctrls.admin === 'off' ? [] : [{ control: ctrls.admin, originFilter: [] }])
-    : [
-        ...(ctrls.admin !== 'off' ? [{ control: ctrls.admin, originFilter: ADMIN_ORIGINS }] : []),
-        ...(ctrls.user !== 'off' ? [{ control: ctrls.user, originFilter: USER_ORIGINS }] : []),
-      ];
+  const actorSet = actorsForTriggers(actionsList);
+  const hasAdmin = actorSet.has('admin');
+  const hasUser = actorSet.has('user');
+  let variants;
+  if (hasAdmin && hasUser) {
+    variants = ctrls.admin === ctrls.user
+      ? (ctrls.admin === 'off' ? [] : [{ control: ctrls.admin, originFilter: [] }])
+      : [
+          ...(ctrls.admin !== 'off' ? [{ control: ctrls.admin, originFilter: ADMIN_ORIGINS }] : []),
+          ...(ctrls.user !== 'off' ? [{ control: ctrls.user, originFilter: USER_ORIGINS }] : []),
+        ];
+  } else if (hasAdmin) {
+    variants = ctrls.admin === 'off' ? [] : [{ control: ctrls.admin, originFilter: [] }];
+  } else {
+    variants = ctrls.user === 'off' ? [] : [{ control: ctrls.user, originFilter: [] }];
+  }
   if (!variants.length) return;
   const targets = instant.audience === 'both' ? ['client', 'admin'] : [instant.audience];
   const compiledActions = expandTriggerAliases(actionsList);
@@ -385,22 +416,9 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
       ? rem.repeatMode
       : (rem.repeatMode === 'until_due' && (timingMode === 'package' || baseDate !== 'trigger_date') ? 'until_due' : 'off');
     const repeatPerDay = Math.min(4, Math.max(1, Number(rem.repeatPerDay || 1)));
+    const repeatEveryHours = Math.min(24, Math.max(1, Math.round(Number(rem.repeatEveryHours || 1))));
     const repeatWindowStart = normalizeTimeHHMM(rem.repeatWindowStart);
-    const repeatWindowEnd = repeatPerDay > 1 ? normalizeTimeHHMM(rem.repeatWindowEnd) : '';
-    if (repeatMode !== 'off' && repeatPerDay > 1 && repeatWindowStart && (!repeatWindowEnd || repeatWindowEnd <= repeatWindowStart)) {
-      fail('Choose a valid end time after start time when sending multiple reminders per day.');
-    }
-    const repeat = repeatMode === 'off'
-      ? { mode: 'off', forDays: 0, times: 0, perDay: 1, windowStart: '', windowEnd: '', timezoneMode: 'ist' }
-      : {
-          mode: repeatMode,
-          forDays: repeatMode === 'limited' ? Math.max(1, Number(rem.repeatForDays || 1)) : 0,
-          everyDays: Math.max(1, Number(rem.repeatEveryDays || 1)),
-          perDay: repeatPerDay,
-          windowStart: repeatWindowStart,
-          windowEnd: repeatWindowEnd,
-          timezoneMode: rem.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
-        };
+    const rawWindowEnd = normalizeTimeHHMM(rem.repeatWindowEnd);
 
     const audiences = rem.audience === 'both' ? ['client', 'admin'] : [rem.audience === 'admin' ? 'admin' : 'client'];
     const rawClientSteps = Array.isArray(rem.clientSteps) ? rem.clientSteps : [];
@@ -427,6 +445,40 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
         const last = builtSteps[builtSteps.length - 1];
         anchorStep = { timingRef: last.timingRef, unit: last.unit, days: last.days, hours: last.hours };
       }
+
+      const isHourlyAudience = timingMode !== 'package'
+        && builtSteps.every(st => st.timingRef !== 'on_due' && st.unit === 'hours');
+      const repeatWindowEnd = (isHourlyAudience || repeatPerDay > 1) ? rawWindowEnd : '';
+      if (repeatMode !== 'off' && isHourlyAudience && (repeatWindowStart || repeatWindowEnd)) {
+        if (!repeatWindowStart || !repeatWindowEnd || repeatWindowEnd <= repeatWindowStart) {
+          fail('Choose both Start time and End time (End after Start) for hourly repeat active window.');
+        }
+      } else if (repeatMode !== 'off' && !isHourlyAudience && repeatPerDay > 1 && repeatWindowStart && (!repeatWindowEnd || repeatWindowEnd <= repeatWindowStart)) {
+        fail('Choose a valid end time after start time when sending multiple reminders per day.');
+      }
+      const repeat = repeatMode === 'off'
+        ? { mode: 'off', forDays: 0, times: 0, perDay: 1, windowStart: '', windowEnd: '', timezoneMode: 'ist' }
+        : isHourlyAudience
+          ? {
+              mode: repeatMode,
+              unit: 'hours',
+              forDays: repeatMode === 'limited' ? Math.max(1, Number(rem.repeatForDays || 1)) : 0,
+              everyDays: 1,
+              everyHours: repeatEveryHours,
+              perDay: 1,
+              windowStart: repeatWindowStart,
+              windowEnd: repeatWindowEnd,
+              timezoneMode: rem.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
+            }
+          : {
+              mode: repeatMode,
+              forDays: repeatMode === 'limited' ? Math.max(1, Number(rem.repeatForDays || 1)) : 0,
+              everyDays: Math.max(1, Number(rem.repeatEveryDays || 1)),
+              perDay: repeatPerDay,
+              windowStart: repeatWindowStart,
+              windowEnd: repeatWindowEnd,
+              timezoneMode: rem.repeatTimezone === 'client_local' ? 'client_local' : 'ist',
+            };
 
       const normalizedSteps = builtSteps.map(st => ({
         ...st,
@@ -536,7 +588,6 @@ function validateAndCompileTrail(raw = {}) {
   const conditionPolicy = raw.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
   const actionControls = resolveActionControls(raw);
   const { enabled, rawAdmin: adminActionControl, rawUser: userActionControl } = actionControls;
-  const control = !enabled ? 'off' : ((adminActionControl === 'review' || userActionControl === 'review') ? 'review' : 'auto');
   // Scheduled Reminders always run `auto` while the Trail is enabled (never blocked by Instant `review` mode).
   const reminderControl = enabled ? 'auto' : 'off';
   const instant = normalizeInstantBlock(raw.instant);
@@ -618,6 +669,15 @@ function validateAndCompileTrail(raw = {}) {
       reminder: stageReminder,
     });
   }
+
+  const activeInstantTriggers = [
+    ...triggers,
+    ...stages.filter(st => st.instant?.audience && st.instant.audience !== 'off').flatMap(st => st.triggers || []),
+  ];
+  const trailActors = actorsForTriggers(activeInstantTriggers);
+  const hasReview = (trailActors.has('admin') && adminActionControl === 'review')
+    || (trailActors.has('user') && userActionControl === 'review');
+  const control = !enabled ? 'off' : (hasReview ? 'review' : 'auto');
 
   return {
     trailFields: { triggers, scope, selectedPackages, overrideUniversal, conditionPolicy, instant, reminders, stages, control, adminActionControl, userActionControl, enabled },

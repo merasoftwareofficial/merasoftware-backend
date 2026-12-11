@@ -127,6 +127,23 @@ function nextWindowSlotAfter(afterMs, everyDays, perDay, windowStart, windowEnd,
   return nextSlots[0] || new Date(afterMs + Math.max(1, everyDays) * DAY);
 }
 
+function nextHourlySlotAfter(afterMs, everyHours, windowStart, windowEnd, timeZone) {
+  const candMs = afterMs + Math.max(1, Number(everyHours || 1)) * HOUR;
+  const sMin = parseHHMM(windowStart);
+  const eMin = parseHHMM(windowEnd);
+  if (sMin === null || eMin === null || eMin <= sMin) return new Date(candMs);
+  const parts = getZonedParts(new Date(candMs), timeZone);
+  const candMin = parts.hour * 60 + parts.minute;
+  if (candMin < sMin) {
+    return zonedWallTimeToUtc(parts.year, parts.month, parts.day, Math.floor(sMin / 60), sMin % 60, timeZone);
+  }
+  if (candMin > eMin) {
+    const nextCal = addLocalCalendarDays(parts.year, parts.month, parts.day, 1);
+    return zonedWallTimeToUtc(nextCal.year, nextCal.month, nextCal.day, Math.floor(sMin / 60), sMin % 60, timeZone);
+  }
+  return new Date(candMs);
+}
+
 function orderHasUnpaidFields(order) {
   if (!order) return false;
   if (Array.isArray(order.installments) && order.installments.some(inst => !inst?.paid)) return true;
@@ -564,7 +581,17 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
   const nowRepeatFloor = Date.now();
   const isBackdatedRepeat = !String(event.key || '').startsWith('projected:') && event.details?.isBackdated === true;
   const repeatAnchorMs = isBackdatedRepeat ? Math.max(+last.dueAt, nowRepeatFloor) : +last.dueAt;
-  if (repeatMode !== 'off' && windowStart) {
+  const isHourlyRepeat = repeatMode !== 'off' && rule.repeat?.unit === 'hours';
+  if (isHourlyRepeat) {
+    const everyHours = Math.max(1, Number(rule.repeat?.everyHours || 1));
+    const repeatEndAt = repeatMode === 'limited'
+      ? new Date(repeatAnchorMs + Math.max(1, Number(rule.repeat?.forDays || 1)) * DAY)
+      : (repeatMode === 'until_due' && effectiveBase ? new Date(effectiveBase) : null);
+    const nextDue = nextHourlySlotAfter(repeatAnchorMs, everyHours, windowStart, windowEnd, tz);
+    if (!repeatEndAt || +nextDue <= +repeatEndAt) {
+      sends.push({ ...last, dueAt: nextDue, repeatEndAt });
+    }
+  } else if (repeatMode !== 'off' && windowStart) {
     const lastMs = repeatAnchorMs;
     const baseCal = getZonedParts(new Date(lastMs), tz);
     const todaySlots = (perDay > 1 || everyDays === 1)
@@ -641,6 +668,7 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
     clientId: event.clientId || null,
     leadId: event.leadId || null,
     dueAt: send.dueAt,
+    ...(send.repeatEndAt ? { repeatEndAt: send.repeatEndAt } : {}),
     channel: send.channel,
     subject: send.subject || ACTIONS[event.action].label,
     text: send.text,
@@ -1590,41 +1618,54 @@ async function dispatchRun(runId, now = new Date()) {
       const draft = await EmailDraft.findOne({ dedupeKey: key }).select('_id delivery sentAt').lean();
       const queued = draft?.delivery?.whatsappStatus === 'queued' || draft?.delivery?.emailStatus === 'queued';
       await finish(queued ? 'queued' : 'sent', { ...(draft?._id ? { emailDraftId: draft._id } : {}), ...(!queued ? { sentAt: draft?.sentAt || new Date() } : {}) });
-      // Rolling Permanent Repeat: schedule the next run only after this one succeeds, if no later step is already scheduled.
-      if (check.repeat?.mode === 'permanent') {
+      // Rolling Repeat: schedule the next run only after this one succeeds (day permanent + all hourly repeat modes).
+      const isRollingHourly = check.repeat?.unit === 'hours' && ['permanent', 'limited', 'until_due'].includes(check.repeat?.mode);
+      if (check.repeat?.mode === 'permanent' || isRollingHourly) {
         const ruleStillActive = await Rule.exists({ _id: run.ruleId, revision: run.ruleRevision, enabled: true, control: { $in: ['auto', 'review'] } });
         const hasNext = ruleStillActive && await Run.exists({
           ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey,
           step: { $gt: run.step }, status: 'scheduled',
         });
         if (ruleStillActive && !hasNext) {
-          const everyDays = Math.max(1, Number(check.repeat.everyDays || 1));
-          const perDay = Math.max(1, Number(check.repeat.perDay || 1));
           const anchorMs = Math.max(+new Date(run.dueAt), +now);
-          const nextDue = parseHHMM(check.repeat.windowStart) !== null
-            ? nextWindowSlotAfter(
-                anchorMs,
-                everyDays,
-                perDay,
-                check.repeat.windowStart,
-                check.repeat.windowEnd,
-                resolveTimeZoneForRule(check, check.client?.phone || ''),
-              )
-            : new Date(anchorMs + (perDay > 1 ? Math.round(DAY / perDay) : everyDays * DAY));
-          const nextStep = run.step + 1;
-          await Run.updateOne(
-            { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: nextStep },
-            {
-              $setOnInsert: {
-                ruleId: run.ruleId, ruleRevision: run.ruleRevision, source: 'action', action: run.action,
-                audience: run.audience, occurrenceKey: run.occurrenceKey, step: nextStep, entityId: run.entityId,
-                clientId: run.clientId, leadId: run.leadId, dueAt: nextDue, channel: run.channel,
-                subject: run.subject, text: run.text, stopOn: run.stopOn, doAlso: run.doAlso,
-                matchKeys: run.matchKeys, status: 'scheduled',
+          let nextDue;
+          if (isRollingHourly) {
+            const everyHours = Math.max(1, Number(check.repeat.everyHours || 1));
+            const tz = check.repeat.windowStart ? resolveTimeZoneForRule(check, check.client?.phone || '') : 'Asia/Kolkata';
+            nextDue = nextHourlySlotAfter(anchorMs, everyHours, check.repeat.windowStart, check.repeat.windowEnd, tz);
+          } else {
+            const everyDays = Math.max(1, Number(check.repeat.everyDays || 1));
+            const perDay = Math.max(1, Number(check.repeat.perDay || 1));
+            nextDue = parseHHMM(check.repeat.windowStart) !== null
+              ? nextWindowSlotAfter(
+                  anchorMs,
+                  everyDays,
+                  perDay,
+                  check.repeat.windowStart,
+                  check.repeat.windowEnd,
+                  resolveTimeZoneForRule(check, check.client?.phone || ''),
+                )
+              : new Date(anchorMs + (perDay > 1 ? Math.round(DAY / perDay) : everyDays * DAY));
+          }
+          const endMs = run.repeatEndAt ? +new Date(run.repeatEndAt) : null;
+          if (!endMs || +nextDue <= endMs) {
+            const nextStep = run.step + 1;
+            await Run.updateOne(
+              { ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey, step: nextStep },
+              {
+                $setOnInsert: {
+                  ruleId: run.ruleId, ruleRevision: run.ruleRevision, source: 'action', action: run.action,
+                  audience: run.audience, occurrenceKey: run.occurrenceKey, step: nextStep, entityId: run.entityId,
+                  clientId: run.clientId, leadId: run.leadId, dueAt: nextDue,
+                  ...(run.repeatEndAt ? { repeatEndAt: run.repeatEndAt } : {}),
+                  channel: run.channel,
+                  subject: run.subject, text: run.text, stopOn: run.stopOn, doAlso: run.doAlso,
+                  matchKeys: run.matchKeys, status: 'scheduled',
+                },
               },
-            },
-            { upsert: true },
-          );
+              { upsert: true },
+            );
+          }
         }
       }
       return queued ? 'queued' : 'sent';

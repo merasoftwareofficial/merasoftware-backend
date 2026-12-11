@@ -68,8 +68,10 @@ const rule = new Schema({
   steps: { type: [step], default: [] },
   repeat: {
     mode: { type: String, enum: ['off', 'permanent', 'limited', 'until_due'], default: 'off' },
+    unit: { type: String, enum: ['days', 'hours'], default: 'days' },
     forDays: { type: Number, min: 0, max: 180, default: 0 },
     everyDays: { type: Number, min: 1, max: 90 },
+    everyHours: { type: Number, min: 1, max: 24, default: 1 },
     times: { type: Number, min: 0, max: 60, default: 0 },
     perDay: { type: Number, min: 1, max: 4, default: 1 },
     windowStart: { type: String, default: '' },
