@@ -2,7 +2,7 @@ const User = require('../../models/userModel');
 const { requireIntegration } = require('../../helpers/integrationAuth');
 const Product = require('../../models/productModel');
 const { fetchWebsiteCatalogue } = require('../../helpers/websiteOffers');
-const { catalogueWithQuotes, readPackages, quotePackageChoice, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, reservationMatchesPackage, fail } = require('../../helpers/salesPackages');
+const { catalogueWithQuotes, readPackages, quotePackageChoice, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, reservationMatchesPackage, listActiveOrdersForPackage, syncPackagePoliciesToOrders, fail } = require('../../helpers/salesPackages');
 const { listProjectCategories, categoryUsage } = require('../../helpers/projectCategories');
 const { FEATURE_UPGRADE_CATEGORY } = require('../../helpers/featureCatalogue');
 const drafts = require('../../helpers/packageDrafts');
@@ -137,4 +137,15 @@ const adminRemoveAddOn = handle(async (req, res) => {
   const result = await removeAddOnFromPackages(req.body?.addOnId, offers);
   res.json({ success: true, data: result });
 });
-module.exports = { adminRead, adminSave, adminDelete, adminLifecycle, adminOrder, adminDraft, adminLinkOffer, adminUnlinkPage, adminRemoveAddOn, adminQuote, integrationRead, integrationQuote };
+const adminSyncPreview = handle(async (req, res) => {
+  await requireAdmin(req);
+  const packageId = typeof req.query?.packageId === 'string' ? req.query.packageId.trim() : '';
+  res.set('Cache-Control', 'no-store').json({ success: true, data: await listActiveOrdersForPackage(packageId) });
+});
+const adminSyncOrders = handle(async (req, res) => {
+  await requireAdmin(req);
+  const packageId = typeof req.body?.packageId === 'string' ? req.body.packageId.trim() : '';
+  const orderIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds : [];
+  res.json({ success: true, data: await syncPackagePoliciesToOrders(packageId, orderIds) });
+});
+module.exports = { adminRead, adminSave, adminDelete, adminLifecycle, adminOrder, adminDraft, adminLinkOffer, adminUnlinkPage, adminRemoveAddOn, adminQuote, adminSyncPreview, adminSyncOrders, integrationRead, integrationQuote };

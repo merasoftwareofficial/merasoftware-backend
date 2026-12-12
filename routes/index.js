@@ -219,6 +219,8 @@ router.patch('/admin/sales-packages/offer-links', authToken, require('../control
 router.patch('/admin/sales-packages/page-unlink', authToken, require('../controller/order/salesPackagesController').adminUnlinkPage);
 router.patch('/admin/sales-packages/addon-remove', authToken, require('../controller/order/salesPackagesController').adminRemoveAddOn);
 router.patch('/admin/sales-packages/quote', authToken, require('../controller/order/salesPackagesController').adminQuote);
+router.get('/admin/sales-packages/sync-orders', authToken, require('../controller/order/salesPackagesController').adminSyncPreview);
+router.patch('/admin/sales-packages/sync-orders', authToken, require('../controller/order/salesPackagesController').adminSyncOrders);
 router.get('/integration/sales-packages', require('../controller/order/salesPackagesController').integrationRead);
 router.patch('/integration/sales-packages/quote', require('../controller/order/salesPackagesController').integrationQuote);
 router.post('/integration/website-offers/invalidate', (req, res) => {

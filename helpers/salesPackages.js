@@ -653,4 +653,135 @@ function reservationMatchesPackage(reservation, packageItem) {
     && (!snap?.applicableCategories?.length || snap.applicableCategories.includes(packageItem.category)));
 }
 
-module.exports = { money, fail, readPackages, reservedPackageIds, monthlyPlanShape, validatePackage, validateDesign, packageIdBase, offerEligible, calculateBenefit, quotePackage, quoteChoice, quotePackageChoice, catalogueWithQuotes, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, reservationMatchesPackage, INSTALLMENT_COUNT };
+const ACTIVE_ORDER_FILTER = packageId => ({
+  $or: [
+    { 'salesPackage.package.id': packageId },
+    { 'projectSnapshot.salesAgreement.package.id': packageId },
+  ],
+  orderVisibility: { $ne: 'cancelled' },
+  status: { $nin: ['completed', 'cancelled'] },
+  projectDeactivated: { $ne: true },
+  servicePlanStatus: { $nin: ['expired', 'cancelled', 'closed'] },
+});
+
+function buildSyncablePackageFields(pkg) {
+  const monthly = pkg.billing === 'monthly' && pkg.monthly
+    ? {
+        graceUploadRule: pkg.monthly.graceUploadRule || 'same',
+        graceUploadLimit: pkg.monthly.graceUploadLimit ?? null,
+        preDueReminderDays: pkg.monthly.preDueReminderDays ?? null,
+        graceReminderDays: pkg.monthly.graceReminderDays ?? null,
+      }
+    : null;
+  return {
+    name: pkg.name,
+    description: pkg.description || '',
+    inclusions: Array.isArray(pkg.inclusions) ? [...pkg.inclusions] : [],
+    terms: Array.isArray(pkg.terms) ? [...pkg.terms] : [],
+    paymentDueDays: parsePaymentDueDays(pkg.paymentDueDays),
+    graceEndAction: parseGraceEndAction(pkg.graceEndAction),
+    inactivityDeactivateDays: Number(pkg.inactivityDeactivateDays || 0),
+    inactivityCondition: pkg.inactivityCondition === 'incomplete' ? 'incomplete' : 'upload_pending',
+    inactivityCountdownDays: pkg.inactivityCountdownDays !== undefined && pkg.inactivityCountdownDays !== null
+      ? Number(pkg.inactivityCountdownDays)
+      : 3,
+    ...(monthly ? { monthly } : {}),
+  };
+}
+
+function applySyncableFieldsToPackageSnapshot(existingPkg, syncable) {
+  if (!existingPkg || typeof existingPkg !== 'object') return existingPkg;
+  const next = {
+    ...existingPkg,
+    name: syncable.name,
+    description: syncable.description,
+    inclusions: syncable.inclusions,
+    terms: syncable.terms,
+    paymentDueDays: syncable.paymentDueDays,
+    graceEndAction: syncable.graceEndAction,
+    inactivityDeactivateDays: syncable.inactivityDeactivateDays,
+    inactivityCondition: syncable.inactivityCondition,
+    inactivityCountdownDays: syncable.inactivityCountdownDays,
+  };
+  if (syncable.monthly) {
+    next.monthly = { ...(existingPkg.monthly || {}), ...syncable.monthly };
+  }
+  return next;
+}
+
+async function listActiveOrdersForPackage(packageId) {
+  if (!packageId || typeof packageId !== 'string') fail('Choose a valid package');
+  const pkg = (await readPackages()).find(row => row.id === packageId);
+  if (!pkg) fail('Package not found', 404);
+  const Order = require('../models/orderProductModel');
+  const User = require('../models/userModel');
+  const orders = await Order.find(ACTIVE_ORDER_FILTER(packageId))
+    .select('userId orderItems status isServicePlan servicePlanStatus servicePlanSnapshot.paymentDueDays salesPackage.package.paymentDueDays projectSnapshot.salesAgreement.package.paymentDueDays createdAt')
+    .sort({ createdAt: -1 })
+    .lean();
+  const userIds = [...new Set(orders.map(o => String(o.userId)).filter(Boolean))];
+  const users = userIds.length
+    ? await User.find({ _id: { $in: userIds } }).select('name email').lean()
+    : [];
+  const userMap = new Map(users.map(u => [String(u._id), u]));
+  return {
+    packageId: pkg.id,
+    packageName: pkg.name,
+    packageGraceDays: parsePaymentDueDays(pkg.paymentDueDays),
+    orders: orders.map(o => {
+      const u = userMap.get(String(o.userId));
+      const currentGraceDays = Number(
+        o.servicePlanSnapshot?.paymentDueDays
+        ?? o.salesPackage?.package?.paymentDueDays
+        ?? o.projectSnapshot?.salesAgreement?.package?.paymentDueDays
+        ?? 0,
+      );
+      return {
+        orderId: String(o._id),
+        clientName: u?.name || 'Customer',
+        clientEmail: u?.email || '',
+        orderTitle: o.orderItems?.[0]?.name || pkg.name,
+        status: o.status,
+        servicePlanStatus: o.servicePlanStatus || null,
+        isMonthly: Boolean(o.isServicePlan),
+        currentGraceDays,
+        createdAt: o.createdAt,
+      };
+    }),
+  };
+}
+
+async function syncPackagePoliciesToOrders(packageId, orderIds = []) {
+  if (!packageId || typeof packageId !== 'string') fail('Choose a valid package');
+  const pkg = (await readPackages()).find(row => row.id === packageId);
+  if (!pkg) fail('Package not found', 404);
+  const ids = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(String).filter(Boolean))];
+  if (!ids.length) return { packageId: pkg.id, updatedCount: 0, reconciledInvoices: 0 };
+  const Order = require('../models/orderProductModel');
+  const syncable = buildSyncablePackageFields(pkg);
+  const orders = await Order.find({ ...ACTIVE_ORDER_FILTER(packageId), _id: { $in: ids } });
+  const updatedIds = [];
+  for (const order of orders) {
+    if (order.isServicePlan && order.servicePlanSnapshot) {
+      order.servicePlanSnapshot.paymentDueDays = syncable.paymentDueDays;
+      order.markModified('servicePlanSnapshot');
+    }
+    if (order.salesPackage?.package) {
+      order.salesPackage.package = applySyncableFieldsToPackageSnapshot(order.salesPackage.package, syncable);
+      order.markModified('salesPackage');
+    }
+    if (order.projectSnapshot?.salesAgreement?.package) {
+      order.projectSnapshot.salesAgreement.package = applySyncableFieldsToPackageSnapshot(order.projectSnapshot.salesAgreement.package, syncable);
+      order.markModified('projectSnapshot');
+    }
+    await order.save();
+    updatedIds.push(String(order._id));
+  }
+  const { reconcileOrdersAfterPolicySync } = require('./actionRuleWorker');
+  const { reconciledInvoices } = updatedIds.length
+    ? await reconcileOrdersAfterPolicySync(updatedIds)
+    : { reconciledInvoices: 0 };
+  return { packageId: pkg.id, updatedCount: updatedIds.length, reconciledInvoices };
+}
+
+module.exports = { money, fail, readPackages, reservedPackageIds, monthlyPlanShape, validatePackage, validateDesign, packageIdBase, offerEligible, calculateBenefit, quotePackage, quoteChoice, quotePackageChoice, catalogueWithQuotes, savePackage, deletePackage, transitionPackageStatus, updatePackageOrder, linkOfferPackages, unlinkPackagePage, removeAddOnFromPackages, reservationMatchesPackage, buildSyncablePackageFields, applySyncableFieldsToPackageSnapshot, listActiveOrdersForPackage, syncPackagePoliciesToOrders, INSTALLMENT_COUNT };

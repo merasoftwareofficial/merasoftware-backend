@@ -2318,4 +2318,44 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   return report;
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules };
+async function reconcileOrdersAfterPolicySync(orderIds = []) {
+  const ids = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(String).filter(Boolean))];
+  if (!ids.length) return { reconciledInvoices: 0 };
+  const openInvoices = await Invoice.find({
+    orderId: { $in: ids },
+    invoiceType: { $in: BILLED },
+    status: { $in: OPEN },
+    amount: { $gt: 0 },
+  }).lean();
+  for (const invoice of openInvoices) {
+    await Run.updateMany(
+      {
+        source: 'action',
+        action: 'invoice.created',
+        status: 'scheduled',
+        $or: [{ entityId: invoice._id }, { matchKeys: `invoice:${invoice._id}` }],
+      },
+      { $set: { status: 'cancelled', reason: 'Re-synced after package policy update.' } },
+    );
+    await handleEvent({
+      action: 'invoice.created',
+      key: `invoice.created:${invoice._id}`,
+      entityId: invoice._id,
+      orderId: invoice.orderId,
+      clientId: invoice.userId,
+      leadId: null,
+      occurredAt: invoice.createdAt || new Date(),
+      matchKeys: [`invoice:${invoice._id}`, `order:${invoice.orderId}`],
+      details: {
+        dueDate: invoice.dueDate,
+        invoiceType: invoice.invoiceType,
+        serviceCycleNumber: invoice.serviceCycleNumber || null,
+        isBackdated: Boolean(invoice.dueDate && +new Date(invoice.dueDate) < Date.now()),
+      },
+    });
+  }
+  await planProjectedMonthlyRuns().catch(() => {});
+  return { reconciledInvoices: openInvoices.length };
+}
+
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules, orderUploadStatus, reconcileOrdersAfterPolicySync };
