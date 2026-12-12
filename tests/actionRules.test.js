@@ -2654,3 +2654,43 @@ test('buildActionMessageValues exposes invoiceAmount, packageTotal, paidAmount, 
   assert.equal(fullVals.remainingAmount, '₹0');
   assert.equal(fullVals.paymentType, 'Full Payment');
 });
+
+
+test('buildActionMessageValues resolves {{remainingDays}} to grace cutoff on overdue monthly invoice instead of full-year plan end', () => {
+  const { buildActionMessageValues } = worker;
+  const now = new Date('2026-12-12T11:15:00.000Z');
+  const order = {
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    serviceTotalCycles: 12,
+    servicePlanEndDate: new Date('2027-12-10T17:21:29.771Z'),
+    serviceNextBillingDate: new Date('2027-01-10T17:21:29.771Z'),
+    servicePlanSnapshot: { paymentDueDays: 9 },
+  };
+  const overdueInvoice = {
+    _id: 'inv-1',
+    status: 'unpaid',
+    amount: 4999,
+    amountPaid: 0,
+    dueDate: new Date('2026-12-10T11:15:00.000Z'),
+  };
+  const overdueVals = buildActionMessageValues({ order, invoice: overdueInvoice, action: 'invoice.created', now });
+  assert.equal(overdueVals.remainingDays, '7 days');
+  assert.equal(overdueVals.elapsedDays, '2 days');
+
+  const projectedBeforeDueVals = buildActionMessageValues({
+    order: { ...order, serviceNextBillingDate: new Date('2026-12-15T11:15:00.000Z') },
+    invoice: null,
+    action: 'invoice.created',
+    now,
+  });
+  assert.equal(projectedBeforeDueVals.remainingDays, '3 days');
+
+  const paidStartVals = buildActionMessageValues({
+    order,
+    invoice: { ...overdueInvoice, status: 'paid', amountPaid: 4999 },
+    action: 'plan.started',
+    now,
+  });
+  assert.equal(paidStartVals.remainingDays, '364 days');
+});

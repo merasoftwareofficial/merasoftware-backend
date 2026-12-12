@@ -1408,23 +1408,30 @@ function resolveOpenDueDate({ order, invoice, dueInst }) {
   return null;
 }
 
-function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, now }) {
+function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, action = '', now }) {
   const nowMs = +new Date(now);
   let targetDate = activeDeactEndsAt || null;
+  const isPaymentContext = Boolean((invoice && OPEN.includes(invoice.status)) || dueInst || action === 'invoice.created');
+  const openDue = resolveOpenDueDate({ order, invoice, dueInst });
+  if (!targetDate && isPaymentContext && openDue) {
+    const dueMs = +new Date(openDue);
+    if (Number.isFinite(dueMs) && dueMs < nowMs) {
+      targetDate = resolveGraceCutoff({ order, invoice, dueDate: openDue }) || openDue;
+    } else {
+      targetDate = openDue;
+    }
+  }
   if (!targetDate && order?.isServicePlan && order?.servicePlanStatus === 'active') {
     const isFixedTenure = Number(order.serviceTotalCycles || 0) > 0;
     targetDate = order.servicePlanEndDate
       || ((!isFixedTenure && (order.serviceAutoRenew === false || order.serviceAutoRenewalStoppedAt)) ? order.serviceNextBillingDate : null);
   }
-  if (!targetDate) {
-    const openDue = resolveOpenDueDate({ order, invoice, dueInst });
-    if (openDue) {
-      const dueMs = +new Date(openDue);
-      if (Number.isFinite(dueMs) && dueMs < nowMs) {
-        targetDate = resolveGraceCutoff({ order, invoice, dueDate: openDue }) || openDue;
-      } else {
-        targetDate = openDue;
-      }
+  if (!targetDate && openDue) {
+    const dueMs = +new Date(openDue);
+    if (Number.isFinite(dueMs) && dueMs < nowMs) {
+      targetDate = resolveGraceCutoff({ order, invoice, dueDate: openDue }) || openDue;
+    } else {
+      targetDate = openDue;
     }
   }
   if (!targetDate) return '';
@@ -1480,7 +1487,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? String(Math.max(0, Math.ceil((+new Date(activeDeactEndsAt) - +now) / DAY)))
     : '';
   const deactivationDate = activeDeactEndsAt ? day(activeDeactEndsAt) : '';
-  const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, now });
+  const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, action, now });
   const elapsedDays = resolveElapsedDaysText({ order, invoice, dueInst, now });
   const formatRupees = value => `₹${Math.max(0, Number(value || 0)).toLocaleString('en-IN')}`;
   const ordinalLabel = (value) => {
