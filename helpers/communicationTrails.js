@@ -727,6 +727,57 @@ async function syncCompiledRules(trail, compiled, actorId) {
   return Rule.insertMany(docs);
 }
 
+async function syncTrailLinkedTemplatesToLibrary(trailFields, actorId) {
+  const mongoose = require('mongoose');
+  const Library = require('../models/communicationMessageLibraryModel');
+  const { syncLibraryItemToTrails } = require('./communicationMessageLibrary');
+  const candidates = new Map();
+  const collectMsg = (msg) => {
+    for (const key of ['client', 'admin']) {
+      for (const tpl of (msg?.[key]?.templates || [])) {
+        const id = String(tpl?.id || '');
+        if (mongoose.isValidObjectId(id) && !candidates.has(id)) {
+          candidates.set(id, { channel: tpl.channel, subject: tpl.subject || '', text: tpl.text || '' });
+        }
+      }
+    }
+  };
+  const collectReminders = (reminders) => {
+    for (const rem of (reminders || [])) {
+      for (const st of (rem?.steps || [])) {
+        const id = String(st?.libraryId || '');
+        if (mongoose.isValidObjectId(id) && !candidates.has(id)) {
+          candidates.set(id, { channel: st.channel, subject: st.subject || '', text: st.text || '' });
+        }
+      }
+    }
+  };
+  collectMsg(trailFields?.instant);
+  collectReminders(trailFields?.reminders);
+  for (const st of (trailFields?.stages || [])) {
+    collectMsg(st?.instant);
+    collectReminders(st?.reminders);
+  }
+  if (!candidates.size) return;
+  const libs = await Library.find({ _id: { $in: [...candidates.keys()] } });
+  for (const lib of libs) {
+    const next = candidates.get(String(lib._id));
+    if (!next) continue;
+    const nextChannel = ['whatsapp', 'email', 'both'].includes(next.channel) ? next.channel : lib.channel;
+    const changed = lib.channel !== nextChannel
+      || String(lib.subject || '') !== String(next.subject || '')
+      || String(lib.text || '') !== String(next.text || '');
+    if (!changed) continue;
+    const prevFields = { name: lib.name, channel: lib.channel, subject: lib.subject, text: lib.text };
+    lib.channel = nextChannel;
+    lib.subject = String(next.subject || '').trim();
+    lib.text = String(next.text || '').trim();
+    if (actorId) lib.updatedBy = actorId;
+    await lib.save();
+    await syncLibraryItemToTrails(lib, { contentChanged: true, prevFields });
+  }
+}
+
 async function listTrails() {
   return Trail.find().sort({ updatedAt: -1 }).lean();
 }
@@ -740,6 +791,7 @@ async function createTrail(raw, actorId) {
     createdBy: actorId,
   });
   await syncCompiledRules(trail, compiled, actorId);
+  await syncTrailLinkedTemplatesToLibrary(trailFields, actorId).catch(() => null);
   return trail.toObject();
 }
 
@@ -766,6 +818,7 @@ async function updateTrail(id, raw, actorId) {
   existing.revision = (existing.revision || 1) + 1;
   await existing.save();
   await syncCompiledRules(existing, compiled, actorId || existing.createdBy);
+  await syncTrailLinkedTemplatesToLibrary(trailFields, actorId || existing.createdBy).catch(() => null);
   if (existing.enabled && existing.control !== 'off') {
     await require('./actionRuleWorker').syncActiveOrdersAndInvoices({ dryRun: false, trailId: existing._id }).catch(() => null);
   }
