@@ -8,7 +8,8 @@ const broadcastSchema = new Schema({
   templateId: Schema.Types.ObjectId, origin: { type: String, enum: ['new', 'template'], required: true },
   templatePurpose: { type: String, enum: ['broadcast', 'offer_campaign'], default: 'broadcast' },
   offerSlug: { type: String, trim: true, default: '' },
-  state: { type: String, enum: ['preparing', 'ready', 'finished'], default: 'preparing' },
+  state: { type: String, enum: ['scheduled', 'preparing', 'ready', 'finished', 'cancelled'], default: 'preparing' },
+  scheduledAt: Date,
   excluded: { type: Schema.Types.Mixed, default: undefined },
   total: { type: Number, default: 0 }, finishedAt: Date, acceptanceCompletedAt: Date,
 }, { timestamps: true });

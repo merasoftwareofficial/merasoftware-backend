@@ -791,7 +791,7 @@ test('our own old message, a reaction, the reply\'s own send, or Auto Reply off:
 
 test('Broadcast: the Inquiry group works; a message using the name skips nameless leads, in the count and the send', async () => {
   await openSending();
-  process.env.BROADCAST_JOBS_ENABLED = 'true';
+  process.env.CAMPAIGN_SYSTEM = 'true';
   await Lead.create([{ phone: '+919111111111', status: 'Inquiry' }, { phone: '+919222222222', status: 'Inquiry', name: 'Has Name' }, { phone: '+919333333333', status: 'Negative' }, { phone: 'bad', status: 'Inquiry' }]);
   const all = await audience('Inquiry');
   assert.equal(all.count, 2);
@@ -812,7 +812,7 @@ test('Broadcast: the Inquiry group works; a message using the name skips nameles
   await dispatch();
   assert.equal(await BroadcastRecipient.countDocuments(), 2, 'a message with no name reaches them too');
   assert.equal((await Queue.findOne().lean()).text, 'An offer for you');
-  delete process.env.BROADCAST_JOBS_ENABLED;
+  delete process.env.CAMPAIGN_SYSTEM;
 });
 
 test('Broadcast: with one number on a nameless and a named lead, a message using the name goes to the named one', async () => {
@@ -840,7 +840,7 @@ test('a message from our side in a LID chat: the real number is found, and our o
 
 test('Broadcast: a person who leaves the Inquiry group gets nothing more', async () => {
   await openSending();
-  process.env.BROADCAST_JOBS_ENABLED = 'true';
+  process.env.CAMPAIGN_SYSTEM = 'true';
   const lead = await Lead.create({ phone: '+919111111111', status: 'Inquiry' });
   await submit({ requestKey: 'inquiry-leaves-request-1', audience: 'Inquiry', doc: doc('Offer'), origin: 'new' }, admin._id);
   await dispatch();
@@ -848,7 +848,7 @@ test('Broadcast: a person who leaves the Inquiry group gets nothing more', async
   await Lead.updateOne({ _id: lead._id }, { $set: { name: 'Ravi', status: 'Contacted' } });
   await dispatch();
   assert.equal((await Queue.findOne().lean()).status, 'cancelled');
-  delete process.env.BROADCAST_JOBS_ENABLED;
+  delete process.env.CAMPAIGN_SYSTEM;
 });
 
 test('an alt-number ad message reuses the client lead and clears Dead without changing Won', async () => {

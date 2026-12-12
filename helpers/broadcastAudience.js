@@ -112,4 +112,62 @@ async function eligible(groupInput, recipient, { requireName = false, blocks: kn
   if (recipient.phone !== main && !(altSendingEnabled() && main && usableAlt(lead.altPhone, lead.phone) === recipient.phone)) return null;
   return (knownBlocks || await contactBlocks()).has(recipient.phone) ? null : lead;
 }
-module.exports = { GROUPS, CATALOG, parseGroups, normalizeAudience, groupQuery, audience, eligible };
+async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel = 'whatsapp', q = '', page = 1, limit = 25 } = {}) {
+  const groups = parseGroups(groupInput || 'leads:OfferSubscription');
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
+  const safePage = Math.max(1, Number(page) || 1);
+  const query = groupQuery(groups);
+  const search = String(q || '').trim().toLowerCase();
+  const [leads, blocks] = await Promise.all([
+    Lead.find(query)
+      .select('_id name nameFromWhatsapp phone altPhone email status clientBehaviour convertedToUserId offerSubscribedAt createdAt')
+      .sort({ offerSubscribedAt: -1, createdAt: -1, _id: -1 })
+      .lean(),
+    contactBlocks(),
+  ]);
+  const clientIds = leads.some(r => r.convertedToUserId)
+    ? new Set((await require('../models/userModel').find({ _id: { $in: leads.map(r => r.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id').lean()).map(r => String(r._id)))
+    : null;
+  const { isAccountEmail } = require('./emailValidator');
+  const rows = [];
+  for (const lead of leads) {
+    const isClientLead = Boolean(lead.convertedToUserId);
+    const activeClient = !isClientLead || (clientIds && clientIds.has(String(lead.convertedToUserId)));
+    const displayName = hasConfirmedName(lead) ? lead.name : (lead.nameFromWhatsapp || '');
+    const phone = normalizePhone(lead.phone);
+    const alt = altSendingEnabled() ? usableAlt(lead.altPhone, lead.phone) : null;
+    const email = String(lead.email || '').trim().toLowerCase();
+    const validEmail = isAccountEmail(email);
+    const phoneBlocked = Boolean((phone && blocks.has(phone)) || (alt && blocks.has(alt)));
+    if (search) {
+      const hay = [displayName, lead.phone, lead.altPhone, email].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(search)) continue;
+    }
+    let eligibility = 'Eligible';
+    let eligible = true;
+    if (!activeClient) { eligible = false; eligibility = 'Inactive client'; }
+    else if (phoneBlocked) { eligible = false; eligibility = 'Blocked / opted out'; }
+    else if (channel === 'whatsapp' && !phone) { eligible = false; eligibility = 'Missing phone'; }
+    else if (channel === 'email' && !validEmail) { eligible = false; eligibility = 'Missing email'; }
+    else if (channel === 'both' && !phone && !validEmail) { eligible = false; eligibility = 'Missing phone & email'; }
+    rows.push({
+      leadId: String(lead._id),
+      name: displayName,
+      nameConfirmed: hasConfirmedName(lead),
+      kind: isClientLead ? 'Client' : 'Lead',
+      status: isClientLead ? leadStatusLabel(lead.clientBehaviour || 'Contacted') : leadStatusLabel(lead.status),
+      phone: lead.phone || '',
+      altPhone: lead.altPhone || '',
+      email: validEmail ? email : (lead.email || ''),
+      offerSubscribedAt: lead.offerSubscribedAt || null,
+      eligible,
+      eligibility,
+    });
+  }
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const clampedPage = Math.min(safePage, totalPages);
+  const items = rows.slice((clampedPage - 1) * safeLimit, clampedPage * safeLimit);
+  return { items, total, page: clampedPage, totalPages, limit: safeLimit, group: groups.join(','), channel };
+}
+module.exports = { GROUPS, CATALOG, parseGroups, normalizeAudience, groupQuery, audience, eligible, listSubscribers };

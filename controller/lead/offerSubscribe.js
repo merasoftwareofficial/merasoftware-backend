@@ -1,20 +1,34 @@
-const leadModel = require("../../models/leadModel");
 const { requireIntegration } = require("../../helpers/integrationAuth");
 const { parsePhone } = require("../../helpers/phoneNumber");
-const { findPersonLead, takeRequest } = require("../../helpers/leadPhone");
-const { DEFAULT_CLIENT_BEHAVIOUR, OFFER_SUBSCRIPTION, UNSUBSCRIBED } = require("../../helpers/leadStatuses");
+const { subscribePerson } = require("../../helpers/offerOptIn");
 
 const SOURCE = "Website – Offer Subscribe";
-const FOLLOW_UP_NOTE = "Subscribed for upcoming offers from the website";
 
 const fail = (message, statusCode = 400) => {
   throw Object.assign(new Error(message), { statusCode });
 };
 
+async function checkWhatsAppExists(phone) {
+  const workerUrl = String(process.env.WHATSAPP_WORKER_URL || "").replace(/\/$/, "");
+  const secret = process.env.WHATSAPP_INTERNAL_SECRET || process.env.TOKEN_SECRET_KEY || "";
+  if (!workerUrl || !secret) return { checked: false };
+  try {
+    const response = await fetch(`${workerUrl}/check-number`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-internal-secret": secret },
+      body: JSON.stringify({ phone }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) return { checked: false };
+    return await response.json();
+  } catch {
+    return { checked: false };
+  }
+}
+
 /**
- * Public Offer Subscribe popup from the website (PATCH /api/integration/offer-subscribe).
- * Reuses findPersonLead + takeRequest (helpers/leadPhone.js) so an existing person (even Negative/Dead/Trash)
- * is revived/updated with the Offer Subscribed badge instead of creating a duplicate lead.
+ * Public Offer Subscribe from the website (PATCH /api/integration/offer-subscribe).
+ * WhatsApp-first: countryCode + phone are mandatory, name and email are optional.
  */
 async function integrationOfferSubscribe(req, res) {
   try {
@@ -23,53 +37,31 @@ async function integrationOfferSubscribe(req, res) {
     const name = String(body.name || "").trim().replace(/\s+/g, " ");
     const email = String(body.email || "").trim().toLowerCase();
 
-    if (name.length < 2 || name.length > 100) fail("Please enter your name.");
-    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) || email.length > 160) {
+    if (name && (name.length < 2 || name.length > 100)) fail("Please enter your name (2–100 characters).");
+    if (email && (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) || email.length > 160)) {
       fail("Please enter a valid email address.");
     }
     const phone = parsePhone({ countryCode: body.countryCode || "+91", phone: body.phone });
-    const contact = { name, email, phone };
 
-    const found = await findPersonLead(contact);
-    if (found) {
-      const { lead: known, matchedBy } = found;
-      for (const extra of await takeRequest(known, contact, matchedBy)) {
-        known.followUps.push({ note: extra, badge: known.status });
-      }
-      if (known.convertedToUserId && known.clientBehaviour === UNSUBSCRIBED) {
-        known.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
-      } else if (!known.convertedToUserId && known.status === UNSUBSCRIBED) {
-        known.status = OFFER_SUBSCRIPTION;
-      }
-      if (!known.offerSubscribedAt) known.offerSubscribedAt = new Date();
-      known.followUps.push({ note: FOLLOW_UP_NOTE, badge: known.status });
-      await known.save();
-      await require("../../helpers/actionEvents").subscriptionUpdated(known, { created: false, originSurface: "Website" }).catch((err) => console.error("[action subscription.updated]", err.message));
-      return res.set("Cache-Control", "no-store").status(200).json({
-        success: true,
-        error: false,
-        message: "Offer subscription updated",
-        data: { subscribed: true, created: false },
-      });
+    const waCheck = await checkWhatsAppExists(phone);
+    if (waCheck.checked && !waCheck.exists) {
+      fail("This number is not registered on WhatsApp. Please enter an active WhatsApp number.", 400);
     }
 
-    const createdLead = await leadModel.create({
+    const result = await subscribePerson({
       name,
-      email,
       phone,
+      email,
       source: SOURCE,
-      status: OFFER_SUBSCRIPTION,
-      offerSubscribedAt: new Date(),
-      notes: FOLLOW_UP_NOTE,
-      followUps: [{ note: FOLLOW_UP_NOTE, badge: OFFER_SUBSCRIPTION }],
+      originSurface: "Website",
+      sendWelcome: true,
     });
-    await require("../../helpers/actionEvents").subscriptionUpdated(createdLead, { created: true, originSurface: "Website" }).catch((err) => console.error("[action subscription.updated]", err.message));
 
     return res.set("Cache-Control", "no-store").status(200).json({
       success: true,
       error: false,
-      message: "Offer subscription saved",
-      data: { subscribed: true, created: true },
+      message: result.created ? "Offer subscription saved" : "Offer subscription updated",
+      data: { subscribed: true, created: result.created },
     });
   } catch (error) {
     if (!error.statusCode) console.error("Error handling offer subscribe:", error);

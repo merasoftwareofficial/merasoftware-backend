@@ -20,6 +20,14 @@ const policySchema = new Schema({
   defaultTemplate: { type: Schema.Types.ObjectId, default: null },
   // "Send via" for this action; empty = emailCatalog.js defaultChannel. Read only through channelFor().
   channel: { type: String, enum: ['email', 'whatsapp', 'both'] },
+  offerPublishRule: { type: String, enum: ['offer_or_universal', 'force_universal'], default: 'offer_or_universal' },
+  optOutTrigger: { type: String, trim: true, default: 'STOP' },
+  optOutWhatsAppText: { type: String, trim: true, default: 'Reply {{trigger}} to unsubscribe from future offers.' },
+  optOutEmailText: { type: String, trim: true, default: 'No longer want to receive offer updates?' },
+  optOutConfirmText: { type: String, trim: true, default: 'You have been unsubscribed from future offer updates.' },
+  optInTrigger: { type: String, trim: true, default: 'OFFERS' },
+  optInWelcomeText: { type: String, trim: true, default: 'You are now subscribed to MeraSoftware offer updates! Reply {{stopTrigger}} anytime to unsubscribe.' },
+  optInInviteText: { type: String, trim: true, default: 'Want exclusive offers? Reply {{trigger}} or tap here to subscribe: {{url}}' },
   migratedToTrailId: { type: Schema.Types.ObjectId, ref: 'CommunicationTrail', default: null },
 }, { timestamps: true });
 const draftSchema = new Schema({

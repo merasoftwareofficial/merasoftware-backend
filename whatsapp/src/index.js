@@ -19,11 +19,35 @@ const logger = pino({ level: config.logLevel });
 
 // Run on its own (a separate Render service), it needs an open port for Render and UptimeRobot.
 // It shows nothing private: the QR and the queue are read by the portal backend from the database.
+let connection = null;
 if (!config.embedded) {
-  http.createServer((req, res) => {
+  http.createServer(async (req, res) => {
     if (req.url === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: true }));
+    }
+    if (req.url === '/check-number' && req.method === 'POST') {
+      const secret = process.env.WHATSAPP_INTERNAL_SECRET || process.env.TOKEN_SECRET_KEY || '';
+      if (!secret || req.headers['x-internal-secret'] !== secret) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Forbidden' }));
+      }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      const phone = String(body.phone || '').trim();
+      if (!phone || !connection?.transport?.isConnected()) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ checked: false, connected: Boolean(connection?.transport?.isConnected()) }));
+      }
+      try {
+        const jid = await connection.transport.resolve(phone);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ checked: true, exists: Boolean(jid), jid: jid || null }));
+      } catch {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ checked: false, connected: false }));
+      }
     }
     res.writeHead(404).end();
   }).listen(config.port, () => console.log(`Health check on port ${config.port}`));
@@ -40,7 +64,7 @@ if (!config.senderEnabled) {
   console.log('Sender disabled (ENABLE_SENDER is not "true") — not connecting to WhatsApp, not sending.');
 } else {
   const inbound = createInbound({ Inbox, Queue, Rule, State, logger });
-  const connection = createConnection({ Auth, State, logger, onMessages: inbound.handle });
+  connection = createConnection({ Auth, State, logger, onMessages: inbound.handle });
   const sender = createSender({
     Queue,
     State,

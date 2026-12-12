@@ -5,7 +5,7 @@ const userModel = require("../../models/userModel");
 const GoogleDriveService = require("../../helpers/googleDriveService");
 const { isAccountEmail } = require("../../helpers/emailValidator");
 const offerTargetModel = require("../../models/offerTargetModel");
-const { CONTACTED, INQUIRY, NEGATIVE, NOT_NOW, WON, WRONG, NAME_OPTIONAL_STATUSES, SELECTABLE_LEAD_STATUSES: ALLOWED_STATUSES, SELECTABLE_OFFER_STAGES, CLIENT_BEHAVIOURS, DEFAULT_CLIENT_BEHAVIOUR } = require("../../helpers/leadStatuses");
+const { CONTACTED, INQUIRY, NEGATIVE, NOT_NOW, OFFER_SUBSCRIPTION, UNSUBSCRIBED, WON, WRONG, DEAD, NAME_OPTIONAL_STATUSES, SELECTABLE_LEAD_STATUSES: ALLOWED_STATUSES, SELECTABLE_OFFER_STAGES, CLIENT_BEHAVIOURS, DEFAULT_CLIENT_BEHAVIOUR, MARKETABLE_CLIENT_BEHAVIOURS, leadStatusLabel } = require("../../helpers/leadStatuses");
 const { changeClientStatus } = require("../../helpers/clientStatus");
 const { reconcileCycle } = require("../../helpers/finalMessageCycle");
 const { clientStartReadiness } = require("../../helpers/clientFinalMessageReadiness");
@@ -71,6 +71,64 @@ const updateLeadController = async (req, res) => {
         const data = await changeClientStatus(leadId, req.body.behaviour, req.userId);
         return res.json({ message: "Current status updated", data, finalMessage: data.finalMessage, finalMessageNote: noteFor(data.finalMessage), success: true, error: false });
       } catch (error) { return failed(res, error); }
+    }
+
+    if (action === "setOfferSubscription") {
+      const subscribed = req.body.subscribed === true || req.body.subscribed === "true";
+      const isClientLead = Boolean(lead.convertedToUserId);
+      if (subscribed) {
+        if (isClientLead) {
+          const currentBehaviour = lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR;
+          if (currentBehaviour === UNSUBSCRIBED) {
+            lead.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
+          } else if (!MARKETABLE_CLIENT_BEHAVIOURS.includes(currentBehaviour)) {
+            return res.status(409).json({
+              message: `This client is currently ${leadStatusLabel(currentBehaviour)}. Change their status to Neutral first before adding to Offer Subscription.`,
+              error: true,
+              success: false,
+            });
+          }
+        } else {
+          if ([NEGATIVE, DEAD, WRONG].includes(lead.status)) {
+            return res.status(409).json({
+              message: `This lead is currently ${leadStatusLabel(lead.status)}. Change their status to Neutral first before adding to Offer Subscription.`,
+              error: true,
+              success: false,
+            });
+          }
+          if (lead.status === UNSUBSCRIBED) {
+            lead.status = OFFER_SUBSCRIPTION;
+          }
+        }
+        lead.offerSubscribedAt = lead.offerSubscribedAt || new Date();
+        lead.followUps.push({
+          note: "Added to Offer Subscription by admin",
+          badge: isClientLead ? (lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR) : lead.status,
+          date: new Date(),
+          createdBy: req.userId,
+          createdAt: new Date(),
+        });
+      } else {
+        lead.offerSubscribedAt = null;
+        if (!isClientLead && lead.status === OFFER_SUBSCRIPTION) {
+          lead.status = CONTACTED;
+        }
+        lead.followUps.push({
+          note: "Removed from Offer Subscription by admin",
+          badge: isClientLead ? (lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR) : lead.status,
+          date: new Date(),
+          createdBy: req.userId,
+          createdAt: new Date(),
+        });
+      }
+      const savedLead = await lead.save();
+      await reconcileCycle(lead._id, { actor: req.userId });
+      return res.json({
+        message: subscribed ? "Added to Offer Subscription" : "Removed from Offer Subscription",
+        data: savedLead,
+        success: true,
+        error: false,
+      });
     }
 
     // A client's lead keeps its follow-ups and its contact details editable (editDetails keeps the account in step).
@@ -183,7 +241,11 @@ const updateLeadController = async (req, res) => {
 
       // Merge: the lead's current pipeline stage follows the latest follow-up badge.
       if (target) target.stage = badge;
-      else if (!clientFollowUp) lead.status = badge;
+      else if (!clientFollowUp) {
+        lead.status = badge;
+        if (badge === OFFER_SUBSCRIPTION) lead.offerSubscribedAt = lead.offerSubscribedAt || new Date();
+        else if (badge === UNSUBSCRIBED) lead.offerSubscribedAt = null;
+      }
 
       const savedLead = await lead.save();
       if (target) await target.save();

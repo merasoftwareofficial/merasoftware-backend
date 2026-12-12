@@ -116,4 +116,35 @@ function compositionHtml(value, values) {
 }
 const compositionUsesName = value => usesName(value.doc) || (value.caption && usesName(value.caption));
 const compositionTitle = value => (value.subject || render(value.doc, { name: 'Recipient' }) || (value.caption && render(value.caption, { name: 'Recipient' })) || 'Media message').slice(0, 100);
-module.exports = { FIELDS, content, encode, decode, render, title, usesName, textToDoc, fail, composition, readComposition, compositionParts, compositionHtml, compositionUsesName, compositionTitle };
+function resolveOfferPlaceholders(comp, offer) {
+  const price = Number(offer?.offerPrice || 0);
+  const tokens = {
+    '{{offer_title}}': String(offer?.title || ''),
+    '{{offer_price}}': `₹${price.toLocaleString('en-IN')}`,
+    '{{offer_url}}': `https://merasoftware.com/offers/${String(offer?.slug || '')}`,
+  };
+  const replaceText = str => {
+    let out = String(str || '');
+    for (const [token, val] of Object.entries(tokens)) out = out.split(token).join(val);
+    return out;
+  };
+  const walkDoc = node => {
+    if (!node || typeof node !== 'object') return node;
+    const next = { ...node };
+    if (next.type === 'text' && typeof next.text === 'string') next.text = replaceText(next.text);
+    if (Array.isArray(next.marks)) {
+      next.marks = next.marks.map(m => (m?.type === 'link' && typeof m.attrs?.href === 'string'
+        ? { ...m, attrs: { ...m.attrs, href: replaceText(m.attrs.href) } }
+        : m));
+    }
+    if (Array.isArray(next.content)) next.content = next.content.map(walkDoc);
+    return next;
+  };
+  return {
+    ...comp,
+    doc: walkDoc(comp.doc),
+    caption: comp.caption ? walkDoc(comp.caption) : null,
+    subject: replaceText(comp.subject || ''),
+  };
+}
+module.exports = { FIELDS, content, encode, decode, render, title, usesName, textToDoc, fail, composition, readComposition, compositionParts, compositionHtml, compositionUsesName, compositionTitle, resolveOfferPlaceholders };

@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const messageTemplateSchema = new mongoose.Schema({
   purpose: { type: String, enum: ['legacy', 'broadcast', 'offer_campaign'], default: 'legacy' },
   offerSlug: { type: String, trim: true, default: '' },
+  isUniversalDefault: { type: Boolean, default: false },
   lastUsedAt: Date,
   communicationMigratedAt: Date,
   communicationTemplateId: mongoose.Schema.Types.ObjectId,
@@ -25,5 +26,6 @@ const messageTemplateSchema = new mongoose.Schema({
 });
 
 messageTemplateSchema.index({ sourceBroadcastId: 1 }, { unique: true, partialFilterExpression: { sourceBroadcastId: { $type: 'objectId' } } });
+messageTemplateSchema.index({ isUniversalDefault: 1 }, { unique: true, partialFilterExpression: { isUniversalDefault: true, purpose: 'offer_campaign' } });
 const messageTemplateModel = mongoose.model("messageTemplate", messageTemplateSchema);
 module.exports = messageTemplateModel;

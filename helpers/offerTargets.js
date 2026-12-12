@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Lead = require('../models/leadModel');
 const userModel = require('../models/userModel');
 const Target = require('../models/offerTargetModel');
-const { CLIENT_BEHAVIOURS, CONTACTED, DEFAULT_CLIENT_BEHAVIOUR, SELECTABLE_OFFER_STAGES, WON, leadStatusLabel, offerPanelOptions } = require('./leadStatuses');
+const { CLIENT_BEHAVIOURS, CONTACTED, DEFAULT_CLIENT_BEHAVIOUR, SELECTABLE_OFFER_STAGES, UNSUBSCRIBED, WON, leadStatusLabel, offerPanelOptions } = require('./leadStatuses');
 const { LABELS, MESSAGES, contactBlocks, reasonFor } = require('./leadContactBlock');
 const { phoneKey } = require('./leadPhone');
 const { findLiveWebsiteOffer } = require('./websiteOffers');
@@ -178,7 +178,7 @@ async function setBehaviour(leadId, value, actor, { note, attachment } = {}) {
     ? { ...line(note, value, actor), attachment: attachment || null }
     : line(`Client current status: ${leadStatusLabel(before)} to ${leadStatusLabel(value)}.`, value, actor);
   const changed = await Lead.updateOne({ _id: lead._id, clientBehaviourRevision: lead.clientBehaviourRevision ? lead.clientBehaviourRevision : { $in: [null, 0] } }, {
-    $set: { clientBehaviour: value },
+    $set: { clientBehaviour: value, ...(value === UNSUBSCRIBED ? { offerSubscribedAt: null } : {}) },
     $inc: { clientBehaviourRevision: 1 },
     $push: { followUps: entry },
   });

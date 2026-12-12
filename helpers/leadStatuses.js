@@ -25,15 +25,15 @@ const PROPOSAL_SENT = "Proposal Sent"; // history only: old follow-ups keep this
 
 // Active, Lazy and Tough stay valid for stored data and old follow-up badges, but can't be chosen (Active is now Positive).
 const LEAD_STATUSES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD, WRONG, WON];
-const SELECTABLE_LEAD_STATUSES = [CONTACTED, POSITIVE, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG];
-const LEAD_CATEGORIES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, ...SELECTABLE_LEAD_STATUSES.filter(value => value !== CONTACTED && value !== POSITIVE), UNSUBSCRIBED];
+const SELECTABLE_LEAD_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD, WRONG];
+const LEAD_CATEGORIES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD, WRONG];
 const FOLLOW_UP_BADGES = [...LEAD_STATUSES, PROPOSAL_SENT];
 const DEFAULT_LEAD_STATUS = CONTACTED;
 // A new request is added to a lead in one of these instead of creating another lead.
 const OPEN_LEAD_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH, NOT_NOW, UNHAPPY];
 // A lead may have no name only here: an Inquiry has just a number, the admin can drop one as Negative or Wrong without finding its name, and such a lead can then go Dead.
 // A Reservation lead is a website account's, whose name may be empty (models/userModel.js).
-const NAME_OPTIONAL_STATUSES = [INQUIRY, RESERVATION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const NAME_OPTIONAL_STATUSES = [INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
 // Broadcast's Proposal Sent group: the badge plus one of these.
 const PROPOSAL_GROUP_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH];
 // Never marketed to (helpers/leadContactBlock.js).

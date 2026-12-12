@@ -7,6 +7,7 @@ const { stoppedReason } = require('./whatsappReadiness');
 const { enqueueWhatsApp } = require('./whatsappQueue');
 const { audience, eligible } = require('./broadcastAudience');
 const { readComposition, compositionParts, compositionUsesName, compositionHtml, compositionTitle } = require('./broadcastContent');
+const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter, buildUnsubscribeUrl, formatEmailFooter } = require('./offerOptOut');
 const { completeAcceptance } = require('./broadcastService');
 const ACTIVE = ['waiting', 'releasing', 'pending', 'sending'];
 const QUEUED = ['releasing', 'pending', 'sending'];
@@ -47,9 +48,9 @@ async function reconcile() {
 }
 
 async function dispatch({ now = new Date() } = {}) {
-  if (process.env.BROADCAST_JOBS_ENABLED !== 'true') return { reason: 'disabled' };
+  if (process.env.CAMPAIGN_SYSTEM !== 'true') return { reason: 'disabled' };
   const [hasBroadcast, hasQueued, hasGate] = await Promise.all([
-    Broadcast.exists({ state: { $in: ['preparing', 'ready'] } }),
+    Broadcast.exists({ $or: [{ state: { $in: ['preparing', 'ready'] } }, { state: 'scheduled', scheduledAt: { $lte: now } }] }),
     Recipient.exists({ channel: { $ne: 'email' }, state: { $in: QUEUED } }),
     Gate.exists({ _id: 'main', recipientId: { $exists: true } }),
   ]);
@@ -63,6 +64,7 @@ async function dispatch({ now = new Date() } = {}) {
   const renew = setInterval(() => { Lock.updateOne({ _id: 'broadcast-dispatch', owner }, { $set: { expiresAt: new Date(Date.now() + 120000) } }).catch(() => {}); }, 30000);
   renew.unref?.();
   try {
+    await Broadcast.updateMany({ state: 'scheduled', scheduledAt: { $lte: now } }, { $set: { state: 'preparing' } });
     await reconcile();
     // Prepare only one accepted broadcast per tick. Preparation is replayable after a crash.
     const preparing = await Broadcast.findOne({ state: 'preparing' }).sort({ createdAt: 1 }).lean();
@@ -132,7 +134,15 @@ async function dispatch({ now = new Date() } = {}) {
       await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: error.message } });
       return { reason: 'invalid-personalization' };
     }
-    const text = recipient.queueText ?? part.text;
+    let text = recipient.queueText;
+    if (text === undefined || text === null) {
+      text = part.text;
+      const isLastPart = (recipient.part || 0) >= (recipient.parts || 1) - 1;
+      if (isLastPart && broadcast.templatePurpose === 'offer_campaign') {
+        const optOut = await getOptOutSettings();
+        text = appendWhatsAppFooter(text, formatWhatsAppFooter(optOut), part.media ? 1024 : 60000);
+      }
+    }
     // Store exactly what this recipient will get before enqueue, so a crash uses the same text.
     await Recipient.updateOne({ _id: recipient._id, state: { $in: ['waiting', 'releasing'] } }, { $set: { state: 'releasing', queueText: text } });
     try {
@@ -186,10 +196,17 @@ async function releaseEmail(ownsLease) {
     let parts;
     try { parts = compositionParts(value, values); }
     catch (error) { return Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: error.message } }); }
-    const plain = parts.map(part => [part.text, part.media?.url].filter(Boolean).join('\n')).join('\n\n');
+    let plain = parts.map(part => [part.text, part.media?.url].filter(Boolean).join('\n')).join('\n\n');
+    let html = compositionHtml(value, values);
+    if (broadcast.templatePurpose === 'offer_campaign') {
+      const optOut = await getOptOutSettings();
+      const footer = formatEmailFooter(optOut, buildUnsubscribeUrl(lead._id, recipient.email));
+      plain = `${plain}${footer.plain}`;
+      html = `${html}${footer.html}`;
+    }
     draft = await EmailDraft.findOneAndUpdate({ _id: recipient._id }, { $setOnInsert: {
       event: 'broadcast.manual', application: 'portal', actor: broadcast.createdBy, to: [recipient.email],
-      subject: value.subject || compositionTitle(value), text: plain, plain, html: compositionHtml(value, values),
+      subject: value.subject || compositionTitle(value), text: plain, plain, html,
       delivery: { channels: ['email'], lockedAt: new Date(), subject: value.subject || compositionTitle(value), text: plain, emailStatus: 'pending', whatsappStatus: 'not-selected' },
       status: 'pending', expiresAt: new Date(Date.now() + 30 * 86400000), source: 'broadcast',
     } }, { upsert: true, new: true });

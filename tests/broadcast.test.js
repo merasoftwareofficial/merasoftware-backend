@@ -36,7 +36,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 beforeEach(async () => {
-  process.env.ENABLE_WHATSAPP = 'true'; process.env.BROADCAST_JOBS_ENABLED = 'true';
+  process.env.ENABLE_WHATSAPP = 'true'; process.env.CAMPAIGN_SYSTEM = 'true';
   await Promise.all([Lead, Template, Broadcast, Recipient, BroadcastGate, Queue, State, Lock].map(model => model.deleteMany({})));
   await Promise.all([require('../models/emailControlModel').EmailDraft.deleteMany({}), require('../models/emailControlModel').EmailHistory.deleteMany({}), require('../models/emailControlModel').EmailPolicy.deleteMany({})]);
   await State.create({ _id: 'main', connection: 'connected', heartbeatAt: new Date(), settings: { quietHours: false, jitterSec: 0, typing: false } });

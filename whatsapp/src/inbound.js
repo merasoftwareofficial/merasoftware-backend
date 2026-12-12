@@ -4,6 +4,8 @@ import { DEFAULT_IGNORED_REPLIES, isIgnoredReply } from './finalMessageReplies.j
 import { AUTO_REPLY_EVENT, FinalMessage as FinalMessageModel, OUR_SIDE_REPLIED, STATE_ID, finishedExpiry } from './models.js';
 import { effectiveSettings } from './settings.js';
 import stopFinalMessage from '../../helpers/stopFinalMessage.js';
+import offerOptOut from '../../helpers/offerOptOut.js';
+import offerOptIn from '../../helpers/offerOptIn.js';
 
 const MAX_SAVED_TEXT = 2_000;
 
@@ -139,6 +141,17 @@ export function createInbound({ Inbox, Queue, Rule, State, FinalMessage = FinalM
       if (phone) await stopFinalMessage.noteOutgoing(phone, message.key.id, messageTime(message)).catch(error => logger.error({ err: error }, 'Final Message could not check our outgoing message'));
     }
     if (!candidates.length && !ours.length) return;
+    const oldestOptOut = now().getTime() - 24 * 3_600_000;
+    for (const message of candidates) {
+      const sentAt = messageTime(message);
+      if (sentAt ? sentAt.getTime() < oldestOptOut : type !== 'notify') continue;
+      const phone = await senderPhone(message.key, socket).catch(() => null);
+      if (phone) {
+        const text = incomingText(message);
+        await offerOptOut.handleInboundStop(text, phone).catch(error => logger.error({ err: error }, 'Offer opt-out check failed'));
+        await offerOptIn.handleInboundStart(text, phone).catch(error => logger.error({ err: error }, 'Offer opt-in check failed'));
+      }
+    }
     const state = await State.findById(STATE_ID).select('autoReply settings').lean();
     if (!state?.autoReply?.recognise) return;
     for (const message of ours) {
