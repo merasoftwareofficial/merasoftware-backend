@@ -2,7 +2,7 @@ const Lead = require('../models/leadModel');
 const userModel = require('../models/userModel');
 const { EmailDraft } = require('../models/emailControlModel');
 const { FinalMessage, Queue } = require('../whatsapp/src/models.js');
-const { DEAD, NEGATIVE, NO_MARKETING_STATUSES, WRONG } = require('./leadStatuses');
+const { DEAD, NEGATIVE, NO_MARKETING_STATUSES, UNSUBSCRIBED, WRONG } = require('./leadStatuses');
 const { phoneKey, leadPhoneKeys } = require('./leadPhone');
 
 // The one answer to "may we market to this person?". It goes by phone number, so a second lead with the same
@@ -10,12 +10,14 @@ const { phoneKey, leadPhoneKeys } = require('./leadPhone');
 // messages (projects, invoices, payments) and Auto Reply answering someone who wrote first don't: they never ask.
 const MESSAGES = {
   dead: 'This lead is Dead, so it gets no messages. Change its stage first if this person should hear from you again.',
+  unsubscribed: 'This lead unsubscribed from offers, so it gets no marketing messages.',
   wrong: 'This lead is marked Wrong, so it gets no messages. Change its stage first if that was a mistake.',
   'client-dead': "This client's behaviour is Dead, so they get no marketing messages. Change it first if they should hear from you again.",
+  'client-unsubscribed': 'This client unsubscribed from offers, so they get no marketing messages.',
   'final-message': 'The final message countdown is running for this person, so nothing else goes until it ends.',
   'needs-decision': 'This person replied to the final message. Decide on the reply in Communication first.',
 };
-const LABELS = { dead: 'Dead', wrong: 'Wrong', 'client-dead': 'Client behaviour: Dead', 'final-message': 'Final message: countdown', 'needs-decision': 'Final message: reply needs a decision' };
+const LABELS = { dead: 'Dead', unsubscribed: 'Unsubscribed', wrong: 'Wrong', 'client-dead': 'Client behaviour: Dead', 'client-unsubscribed': 'Client behaviour: Unsubscribed', 'final-message': 'Final message: countdown', 'needs-decision': 'Final message: reply needs a decision' };
 const MARKETING_EVENTS = ['lead.message', 'lead.created', 'lead.proposal', 'lead.finalMessage'];
 
 /** Which reviews the admin has pressed Send on, in one read however many there are. A row stays `review` until the minute job runs, and an email-only send starts no countdown. */
@@ -46,19 +48,27 @@ async function contactBlocks() {
   const blocks = new Map();
   const [clients, deadClients, closed, rows] = await Promise.all([
     userModel.find({ roles: 'customer', deletedAt: null, isGuest: { $ne: true }, phone: { $nin: ['', null] } }).select('phone').lean(),
-    Lead.find({ clientBehaviour: DEAD, convertedToUserId: { $ne: null }, deletedAt: null }).select('phone altPhone convertedToUserId').lean(),
+    Lead.find({ clientBehaviour: { $in: [DEAD, UNSUBSCRIBED] }, convertedToUserId: { $ne: null }, deletedAt: null }).select('phone altPhone convertedToUserId clientBehaviour').lean(),
     // Trashed ones count too. A client's own project request lead doesn't speak for the client.
     Lead.find({ status: { $in: NO_MARKETING_STATUSES }, requestedByUserId: null, $or: [{ phone: { $nin: ['', null] } }, { altPhone: { $nin: ['', null] } }] }).select('phone altPhone status').lean(),
     FinalMessage.find({ $or: [{ status: { $in: ['review', 'queued', 'waiting'] } }, { status: 'replied', decision: null }] }).lean(),
   ]);
   const clientKeys = new Set(clients.map(user => phoneKey(user.phone)).filter(Boolean));
 
-  const deadIds = new Set(deadClients.map(lead => String(lead.convertedToUserId)));
-  for (const lead of deadClients) for (const key of leadPhoneKeys(lead)) blocks.set(key, 'client-dead');
-  for (const user of clients) if (deadIds.has(String(user._id))) blocks.set(phoneKey(user.phone), 'client-dead');
+  const blockedClientReason = new Map();
+  for (const lead of deadClients) {
+    const reason = lead.clientBehaviour === UNSUBSCRIBED ? 'client-unsubscribed' : 'client-dead';
+    blockedClientReason.set(String(lead.convertedToUserId), reason);
+    for (const key of leadPhoneKeys(lead)) blocks.set(key, reason);
+  }
+  for (const user of clients) {
+    const reason = blockedClientReason.get(String(user._id));
+    if (reason) blocks.set(phoneKey(user.phone), reason);
+  }
 
   for (const lead of closed) {
-    for (const key of leadPhoneKeys(lead)) if (!clientKeys.has(key)) blocks.set(key, lead.status === WRONG ? 'wrong' : 'dead');
+    const reason = lead.status === WRONG ? 'wrong' : lead.status === UNSUBSCRIBED ? 'unsubscribed' : 'dead';
+    for (const key of leadPhoneKeys(lead)) if (!clientKeys.has(key)) blocks.set(key, reason);
   }
 
   if (!rows.length) return blocks;
@@ -91,7 +101,7 @@ function reasonFor(lead, blocks) {
   if (key) return blocks.get(key) || null;
   // No number to match: only its own stage can say.
   if (lead.requestedByUserId || !NO_MARKETING_STATUSES.includes(lead.status)) return null;
-  return lead.status === WRONG ? 'wrong' : 'dead';
+  return lead.status === WRONG ? 'wrong' : lead.status === UNSUBSCRIBED ? 'unsubscribed' : 'dead';
 }
 const blockForLead = async lead => reasonFor(lead, await contactBlocks());
 /** One number's reason, or null. A lead's other number is checked on its own: a blocked alternate gets nothing, the main still may. */

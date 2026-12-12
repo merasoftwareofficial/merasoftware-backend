@@ -43,7 +43,7 @@ async function retireMedia(id) {
     const Template = require('../models/messageTemplateModel');
     // Match canonical JSON asset identity. Historical sends also retain reviewable media.
     const needle = `"id":"${id}"`;
-    if (await Broadcast.exists({ message: { $regex: needle } }).session(session) || await Template.exists({ purpose: 'broadcast', message: { $regex: needle } }).session(session)) throw new Error('This media is used by a Broadcast or saved message.');
+    if (await Broadcast.exists({ message: { $regex: needle } }).session(session) || await Template.exists({ purpose: { $in: ['broadcast', 'offer_campaign'] }, message: { $regex: needle } }).session(session)) throw new Error('This media is used by a Broadcast or saved message.');
     await retire();
     return { retired: true };
   });

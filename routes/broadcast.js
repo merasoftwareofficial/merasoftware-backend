@@ -46,10 +46,10 @@ router.get('/audiences', handle(async req => {
     ...group, ...summarize(await audience(group.id, { channel, blocks })),
   }))), defaultChannel: await require('../helpers/reviewDelivery').actionChannel('broadcast.manual'), fields: FIELDS,
   jobsEnabled: process.env.BROADCAST_JOBS_ENABLED === 'true', stopped: stoppedReason(await State.findById(STATE_ID).lean()) }; }));
-router.get('/templates', handle(() => service.listTemplates()));
-router.post('/templates', handle(req => service.saveTemplate(req.body, req.userId)));
-router.put('/templates/:id', handle(req => service.saveTemplate(req.body, req.userId, req.params.id)));
-router.delete('/templates/:id', handle(async req => { await service.deleteTemplate(req.params.id); return { deleted: true }; }));
+router.get('/templates', handle(req => service.listTemplates(req.query.purpose)));
+router.post('/templates', handle(req => service.saveTemplate(req.body, req.userId, undefined, req.body?.purpose || req.query.purpose)));
+router.put('/templates/:id', handle(req => service.saveTemplate(req.body, req.userId, req.params.id, req.body?.purpose || req.query.purpose)));
+router.delete('/templates/:id', handle(async req => { await service.deleteTemplate(req.params.id, req.query.purpose); return { deleted: true }; }));
 router.post('/preview', handle(req => {
   if (req.body.version === 2) {
     const value = composition(req.body), values = { name: FIELDS[0].sample };

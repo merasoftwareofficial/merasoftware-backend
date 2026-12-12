@@ -6,6 +6,8 @@ const broadcastSchema = new Schema({
   audience: { type: String, required: true }, message: { type: String, required: true },
   channel: { type: String, enum: ['whatsapp', 'email', 'both'] },
   templateId: Schema.Types.ObjectId, origin: { type: String, enum: ['new', 'template'], required: true },
+  templatePurpose: { type: String, enum: ['broadcast', 'offer_campaign'], default: 'broadcast' },
+  offerSlug: { type: String, trim: true, default: '' },
   state: { type: String, enum: ['preparing', 'ready', 'finished'], default: 'preparing' },
   excluded: { type: Schema.Types.Mixed, default: undefined },
   total: { type: Number, default: 0 }, finishedAt: Date, acceptanceCompletedAt: Date,

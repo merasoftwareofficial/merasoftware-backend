@@ -22,7 +22,18 @@ function singleGroupQuery(group) {
     const descriptor = CATALOG.find(row => row.id === group);
     if (!descriptor) fail('Choose a valid audience.');
     const value = group.slice(group.indexOf(':') + 1);
-    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { status: WON, convertedToUserId: { $ne: null }, clientBehaviour: value === CONTACTED ? { $in: MARKETABLE_CLIENT_BEHAVIOURS } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : value === OFFER_SUBSCRIPTION ? { $or: [{ status: OFFER_SUBSCRIPTION }, { offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } }] } : { status: value }) }) };
+    if (value === OFFER_SUBSCRIPTION && descriptor.kind === 'leads') {
+      return {
+        deletedAt: null,
+        requestedByUserId: null,
+        $or: [
+          { convertedToUserId: null, status: OFFER_SUBSCRIPTION },
+          { convertedToUserId: null, offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } },
+          { convertedToUserId: { $ne: null }, status: WON, offerSubscribedAt: { $ne: null }, clientBehaviour: { $in: MARKETABLE_CLIENT_BEHAVIOURS } },
+        ],
+      };
+    }
+    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { status: WON, convertedToUserId: { $ne: null }, clientBehaviour: value === CONTACTED ? { $in: MARKETABLE_CLIENT_BEHAVIOURS } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : { status: value }) }) };
   }
   if (!GROUPS.some(row => row.id === group)) fail('Choose a lead group.');
   return { deletedAt: null, ...(group === PROPOSAL_SENT
@@ -47,7 +58,7 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
   const [leads, blocks] = await Promise.all([Lead.find(query).select('_id name nameFromWhatsapp phone altPhone email status proposalSentAt convertedToUserId clientBehaviour').sort({ _id: 1 }).lean(), knownBlocks ? Promise.resolve(knownBlocks) : contactBlocks()]);
   const phones = new Set(), emails = new Set(), recipients = [];
   const allBlocked = descriptors.length === groups.length && descriptors.every(d => d.blocked);
-  const hasClients = descriptors.some(d => d.kind === 'clients');
+  const hasClients = descriptors.some(d => d.kind === 'clients') || leads.some(row => Boolean(row.convertedToUserId));
   const clientIds = hasClients ? new Set((await require('../models/userModel').find({ _id: { $in: leads.map(row => row.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id').lean()).map(row => String(row._id))) : null;
   const excluded = { invalidPhone: 0, duplicatePhone: 0, noName: 0, doNotDisturb: 0, ...(channel !== 'whatsapp' ? { invalidEmail: 0, duplicateEmail: 0 } : {}) };
   for (const lead of leads) {
@@ -90,7 +101,7 @@ async function eligible(groupInput, recipient, { requireName = false, blocks: kn
   if (!groups.length) return null;
   const lead = await Lead.findOne({ ...groupQuery(groups), _id: recipient.leadId }).select('name nameFromWhatsapp phone altPhone email convertedToUserId').lean();
   if (!lead || (requireName && !hasConfirmedName(lead))) return null;
-  if (lead.convertedToUserId && groups.some(g => g.startsWith('clients:')) && !await require('../models/userModel').exists({ _id: lead.convertedToUserId, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } })) return null;
+  if (lead.convertedToUserId && !await require('../models/userModel').exists({ _id: lead.convertedToUserId, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } })) return null;
   if (recipient.channel === 'email') {
     if (String(lead.email || '').trim().toLowerCase() !== recipient.email) return null;
     const blocks = knownBlocks || await contactBlocks();

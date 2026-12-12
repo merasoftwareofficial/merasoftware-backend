@@ -2,7 +2,7 @@ const leadModel = require("../../models/leadModel");
 const { requireIntegration } = require("../../helpers/integrationAuth");
 const { parsePhone } = require("../../helpers/phoneNumber");
 const { findPersonLead, takeRequest } = require("../../helpers/leadPhone");
-const { OFFER_SUBSCRIPTION } = require("../../helpers/leadStatuses");
+const { DEFAULT_CLIENT_BEHAVIOUR, OFFER_SUBSCRIPTION, UNSUBSCRIBED } = require("../../helpers/leadStatuses");
 
 const SOURCE = "Website – Offer Subscribe";
 const FOLLOW_UP_NOTE = "Subscribed for upcoming offers from the website";
@@ -35,6 +35,11 @@ async function integrationOfferSubscribe(req, res) {
       const { lead: known, matchedBy } = found;
       for (const extra of await takeRequest(known, contact, matchedBy)) {
         known.followUps.push({ note: extra, badge: known.status });
+      }
+      if (known.convertedToUserId && known.clientBehaviour === UNSUBSCRIBED) {
+        known.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
+      } else if (!known.convertedToUserId && known.status === UNSUBSCRIBED) {
+        known.status = OFFER_SUBSCRIPTION;
       }
       if (!known.offerSubscribedAt) known.offerSubscribedAt = new Date();
       known.followUps.push({ note: FOLLOW_UP_NOTE, badge: known.status });

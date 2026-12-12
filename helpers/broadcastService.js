@@ -6,6 +6,10 @@ const { audience, normalizeAudience } = require('./broadcastAudience');
 const { content, encode, title, fail, composition, readComposition, compositionUsesName, compositionTitle } = require('./broadcastContent');
 const deterministicId = text => new mongoose.Types.ObjectId(crypto.createHash('sha256').update(text).digest('hex').slice(0, 24));
 const objectId = value => { if (!mongoose.isValidObjectId(value)) fail('Invalid record.'); return value; };
+const TEMPLATE_PURPOSES = ['broadcast', 'offer_campaign'];
+const resolvePurpose = value => (value === 'offer_campaign' ? 'offer_campaign' : 'broadcast');
+const cleanOfferSlug = value => (typeof value === 'string' && /^[a-z0-9-]{1,120}$/i.test(value.trim()) ? value.trim() : '');
+
 async function templateInput(input) {
   const extended = input.version === 2;
   const value = extended ? composition(input) : null;
@@ -14,26 +18,29 @@ async function templateInput(input) {
   if (!name || name.length > 100) fail('Use a message label of 1–100 characters.');
   return { name, message: extended ? JSON.stringify(value) : encode(doc) };
 }
-async function listTemplates() {
-  const rows = await Template.find({ purpose: 'broadcast' }).sort({ lastUsedAt: -1, updatedAt: -1, _id: -1 }).lean();
+async function listTemplates(purpose = 'broadcast') {
+  const rows = await Template.find({ purpose: resolvePurpose(purpose) }).sort({ lastUsedAt: -1, updatedAt: -1, _id: -1 }).lean();
   return rows.map(({ message, ...row }) => ({ ...row, ...readComposition(message) }));
 }
-async function saveTemplate(input, userId, id) {
-  const save = session => saveTemplateContent(input, userId, id, session);
+async function saveTemplate(input, userId, id, purpose) {
+  const resolvedPurpose = resolvePurpose(purpose ?? input?.purpose);
+  const save = session => saveTemplateContent(input, userId, id, session, resolvedPurpose);
   return input.media ? require('./broadcastMedia').withMediaLock(input.media.id, save) : save();
 }
-async function saveTemplateContent(input, userId, id, session) {
+async function saveTemplateContent(input, userId, id, session, purpose = 'broadcast') {
   const values = await templateInput(input);
+  const offerSlug = purpose === 'offer_campaign' ? cleanOfferSlug(input?.offerSlug) : '';
   if (!id) {
-    const data = { ...values, purpose: 'broadcast', createdBy: userId };
+    const data = { ...values, purpose, ...(purpose === 'offer_campaign' ? { offerSlug } : {}), createdBy: userId };
     return session ? (await Template.create([data], { session }))[0] : Template.create(data);
   }
-  const row = await Template.findOneAndUpdate({ _id: objectId(id), purpose: 'broadcast' }, { $set: values }, { new: true, session });
+  const update = { ...values, ...(purpose === 'offer_campaign' ? { offerSlug } : {}) };
+  const row = await Template.findOneAndUpdate({ _id: objectId(id), purpose }, { $set: update }, { new: true, session });
   if (!row) throw Object.assign(new Error('Saved message not found.'), { status: 404 });
   return row;
 }
-async function deleteTemplate(id) {
-  const row = await Template.findOneAndDelete({ _id: objectId(id), purpose: 'broadcast' });
+async function deleteTemplate(id, purpose = 'broadcast') {
+  const row = await Template.findOneAndDelete({ _id: objectId(id), purpose: resolvePurpose(purpose) });
   if (!row) throw Object.assign(new Error('Saved message not found.'), { status: 404 });
 }
 async function submit(input, userId) {
@@ -51,13 +58,15 @@ async function acceptBroadcast(input, userId, session) {
   const templateId = input.origin === 'template' ? objectId(input.templateId) : undefined;
   const fingerprint = crypto.createHash('sha256').update(JSON.stringify([selectedAudience, message, input.origin, templateId, channel])).digest('hex');
   const id = deterministicId(`${userId}:${input.requestKey}`);
+  const templatePurpose = resolvePurpose(input.templatePurpose);
+  const offerSlug = templatePurpose === 'offer_campaign' ? cleanOfferSlug(input.offerSlug) : '';
   let row = await Broadcast.findById(id).session(session || null);
   if (!row) {
-    if (templateId && !await Template.exists({ _id: templateId, purpose: 'broadcast' }).session(session || null)) fail('Saved message no longer exists.');
+    if (templateId && !await Template.exists({ _id: templateId, purpose: { $in: TEMPLATE_PURPOSES } }).session(session || null)) fail('Saved message no longer exists.');
     const requireName = compositionUsesName(readComposition(message));
     if (!(await audience(selectedAudience, { requireName, channel })).count) fail(requireName ? 'No one in the selected group(s) has both a usable number and a name. Remove the name from the message, or choose another group.' : 'The selected group(s) have no eligible phone numbers.');
     try {
-      const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin };
+      const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin, templatePurpose, ...(offerSlug ? { offerSlug } : {}) };
       row = session ? (await Broadcast.create([data], { session }))[0] : await Broadcast.create(data);
     } catch (error) { if (session || error.code !== 11000) throw error; row = await Broadcast.findById(id); }
   }
@@ -71,9 +80,10 @@ async function completeAcceptance(row, session) {
   // Retry-safe side effects: one template per new broadcast, and never an implicit template edit.
   if (row.origin === 'new') {
     const autoId = deterministicId(`broadcast-template:${row._id}`);
-    await Template.updateOne({ _id: autoId }, { $setOnInsert: { purpose: 'broadcast', name: compositionTitle(readComposition(row.message)), message: row.message, createdBy: row.createdBy, sourceBroadcastId: row._id }, $max: { lastUsedAt: row.createdAt } }, { upsert: true, session });
+    const autoPurpose = resolvePurpose(row.templatePurpose);
+    await Template.updateOne({ _id: autoId }, { $setOnInsert: { purpose: autoPurpose, ...(autoPurpose === 'offer_campaign' ? { offerSlug: row.offerSlug || '' } : {}), name: compositionTitle(readComposition(row.message)), message: row.message, createdBy: row.createdBy, sourceBroadcastId: row._id }, $max: { lastUsedAt: row.createdAt } }, { upsert: true, session });
   } else {
-    await Template.updateOne({ _id: row.templateId, purpose: 'broadcast' }, { $max: { lastUsedAt: row.createdAt } }, { session });
+    await Template.updateOne({ _id: row.templateId, purpose: { $in: TEMPLATE_PURPOSES } }, { $max: { lastUsedAt: row.createdAt } }, { session });
   }
   // Acceptance is replayable: an older recovery must never replace a newer preference.
   await require('../models/emailControlModel').EmailPolicy.updateOne({ event: 'broadcast.manual', $or: [{ updatedAt: { $lte: row.createdAt } }, { updatedAt: { $exists: false } }] }, { $set: { channel: row.channel || 'whatsapp', updatedAt: row.createdAt } }, { timestamps: false, session });

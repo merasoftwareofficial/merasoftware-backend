@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
 
 const messageTemplateSchema = new mongoose.Schema({
-  purpose: { type: String, enum: ['legacy', 'broadcast'], default: 'legacy' },
+  purpose: { type: String, enum: ['legacy', 'broadcast', 'offer_campaign'], default: 'legacy' },
+  offerSlug: { type: String, trim: true, default: '' },
   lastUsedAt: Date,
   communicationMigratedAt: Date,
   communicationTemplateId: mongoose.Schema.Types.ObjectId,
