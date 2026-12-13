@@ -22,6 +22,9 @@ async function adminCreateAccountController(req, res) {
     });
     // The account exists whatever happens here; the backfill script can add a missing lead later.
     await ensureWonLead(user, req.userId).catch((error) => console.error("Could not add the client's Won lead:", error.message));
+    if (roleLower === "customer") {
+      await require("../../helpers/actionEvents").clientAccountCreated(user).catch((err) => console.error("[action client.account_created]", err.message));
+    }
 
     res.status(201).json({ success: true, error: false, message: "Account created", data: publicAccount(user) });
   } catch (err) {

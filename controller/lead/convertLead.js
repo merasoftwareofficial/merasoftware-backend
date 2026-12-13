@@ -248,8 +248,17 @@ const convertLeadController = async (req, res) => {
 
     // "Client account created" mail: prepared for the admin's Send / Don't Send review and
     // dropped if this response fails. It never carries the default password.
-    await sendClientAccountCreatedEmail(clientUser);
-    await require("../../helpers/actionEvents").clientAccountCreated(clientUser).catch(err => console.error('[action client.account_created]', err.message));
+    const trailHandlesClientCreated = await require('../../models/communicationActionRuleModel').exists({
+      trailId: { $ne: null },
+      startMode: { $in: [null, 'event'] },
+      $or: [{ action: 'client.account_created' }, { actions: 'client.account_created' }],
+      enabled: true,
+      control: { $in: ['auto', 'review'] },
+    });
+    if (!trailHandlesClientCreated) {
+      await sendClientAccountCreatedEmail(clientUser);
+    }
+    await require("../../helpers/actionEvents").clientAccountCreated(clientUser, { leadId: lead._id }).catch(err => console.error('[action client.account_created]', err.message));
     // A final message the lead had running belongs to the lead, not the new client: it ends here.
     await require("../../helpers/finalMessageCycle").reconcileCycle(leadId, { actor: req.userId });
 

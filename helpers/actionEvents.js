@@ -466,14 +466,17 @@ const ACTIONS = {
 
   // 5. Leads, Offers & Reservations
   'lead.created': {
-    label: 'Lead created',
+    label: 'New Lead Created (by Admin)',
     folder: 'Leads, Offers & Reservations',
-    when: 'When a lead is created, edited, or deleted in the admin panel.',
+    when: 'Fires once when an admin creates a new lead in the Admin Panel (does NOT fire on lead edits or deletes). Sends a welcome/intro message to the lead and/or alerts Admin, and stops follow-up reminders automatically if the lead converts to a client.',
     entityType: 'none',
     trigger: true,
     actors: ACTORS_ADMIN,
     supportsScope: false,
+    baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
+    systemActions: CRM_FLOW_ACTIONS,
+    defaultStopOn: ['client.account_created'],
   },
   'lead.proposal': {
     label: 'Proposal sent',
@@ -626,14 +629,17 @@ const ACTIONS = {
     conditions: ALWAYS_ONLY,
   },
   'client.account_created': {
-    label: 'Client account created',
+    label: 'Client Account Created / Lead Converted',
     folder: 'Login, Profile, Accounts & Support',
-    when: 'When a lead is converted into a client or an admin creates a team/client account.',
+    when: 'Fires once when an admin converts a lead into a client OR creates a new customer account directly in the Admin Panel (does NOT fire on team/staff accounts). Sends a portal welcome message and automatically stops pending lead follow-up reminders.',
     entityType: 'none',
     trigger: true,
     actors: ACTORS_ADMIN,
+    canStop: true,
     supportsScope: false,
+    baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
+    systemActions: CRM_FLOW_ACTIONS,
   },
   'account.updated': {
     label: 'Account status, password reset or role granted',
@@ -1066,13 +1072,13 @@ const leadCreated = lead => {
   });
 };
 
-const clientAccountCreated = user => {
+const clientAccountCreated = (user, { leadId = null } = {}) => {
   if (!user?._id) return Promise.resolve(false);
   return emitAction('client.account_created', {
     key: `client.account_created:${id(user._id)}`,
     entityId: user._id,
     clientId: user._id,
-    matchKeys: [`client:${id(user._id)}`],
+    matchKeys: [`client:${id(user._id)}`, ...(leadId ? [`lead:${id(leadId)}`] : [])],
   });
 };
 
