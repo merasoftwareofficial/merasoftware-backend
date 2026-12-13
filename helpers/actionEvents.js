@@ -229,9 +229,9 @@ const ACTIONS = {
     defaultStopOn: ['upload.completed', 'payment.received'],
   },
   'project.step_updated': {
-    label: 'Project / One-Time Package Progress Updated (Step / %)',
+    label: 'Project / One-Time Package Progress Updated (Node / %)',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires when an admin or developer adds or updates a client-visible progress step (%) in the Client Workspace for any custom project or one-time package. Sends the progress update to the client (including {{nodeTitle}} and optional {{developerComment}} if written — omitted cleanly if left blank) and stops pending-upload/download reminders. Tip: Set Max Progress = 99% if you want 100% to send only the Project Completed message.',
+    when: 'Fires whenever you add or update a client-visible progress Node (%) in the Admin Portal (Add Node / Edit Node) for any custom project or one-time package. Sends the progress update to the client with {{nodeTitle}} and optional {{developerComment}} (if written — completely hidden if left blank), and automatically stops pending upload/download reminders. Tip: Set Max Progress = 99% if you want 100% to send only the Project Completed message.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
@@ -246,7 +246,7 @@ const ACTIONS = {
   'project.completed': {
     label: 'Project / One-Time Package Completed (100%)',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires once when a custom project or one-time package reaches 100% completion in the Client Workspace. Sends the final completion message to the client (supports optional {{developerComment}} and {{nodeTitle}}), stops in-progress reminders, and can trigger post-completion follow-ups.',
+    when: 'Fires once when a custom project or one-time package reaches 100% progress in the Admin Portal. Sends the final completion message to the client (supports optional {{developerComment}} and {{nodeTitle}}), stops in-progress reminders, and can trigger post-completion follow-ups.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,

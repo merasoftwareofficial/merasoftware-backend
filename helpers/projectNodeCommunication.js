@@ -1,4 +1,5 @@
 const User = require('../models/userModel');
+const CommunicationActionRule = require('../models/communicationActionRuleModel');
 const { EmailDraft, EmailHistory, EmailPolicy } = require('../models/emailControlModel');
 const { queueMail, registerReviewDraft } = require('./emailController');
 const { buildTemplatedMail } = require('./emailTemplates');
@@ -7,7 +8,14 @@ const { getOrderDisplayName } = require('./orderPresentation');
 // A saved node is the business event. Retrying its message never repeats the node mutation.
 async function prepareNodeMessage(req, order, node) {
   const dedupeKey = `project-node:${order._id}:${node.nodeId}`;
-  if (await EmailPolicy.exists({ event: 'sendProjectUpdateEmail', mode: 'off' })) return { emailStatus: 'disabled-or-unavailable' };
+  const trailHandlesStep = await CommunicationActionRule.exists({
+    trailId: { $ne: null },
+    startMode: { $in: [null, 'event'] },
+    $or: [{ action: 'project.step_updated' }, { actions: 'project.step_updated' }],
+    enabled: true,
+    control: { $in: ['auto', 'review'] },
+  });
+  if (trailHandlesStep || await EmailPolicy.exists({ event: 'sendProjectUpdateEmail', mode: 'off' })) return { emailStatus: 'disabled-or-unavailable' };
   if (node.status !== 'active' || !node.visibleToClient || node.editedAt || node.cumulativeProgress <= 0 || !order.projectRuns.some(run => run.runId === node.runId && run.status === 'active')) return { emailStatus: 'not-available' };
   const existing = await EmailDraft.findOne({ dedupeKey }).lean();
   if (existing) {
