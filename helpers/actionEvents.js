@@ -229,9 +229,9 @@ const ACTIONS = {
     defaultStopOn: ['upload.completed', 'payment.received'],
   },
   'project.step_updated': {
-    label: 'Project / One-Time Package Progress Updated (Steps / %)',
+    label: 'Project / One-Time Package Progress Updated (Step / %)',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires on every step or progress % update on a custom project or one-time package (use Progress >= X% or Installment due for milestone reminders).',
+    when: 'Fires when an admin or developer adds or updates a client-visible progress step (%) in the Client Workspace for any custom project or one-time package. Sends the progress update to the client (including {{nodeTitle}} and optional {{developerComment}} if written — omitted cleanly if left blank) and stops pending-upload/download reminders. Tip: Set Max Progress = 99% if you want 100% to send only the Project Completed message.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
@@ -246,7 +246,7 @@ const ACTIONS = {
   'project.completed': {
     label: 'Project / One-Time Package Completed (100%)',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires once when a custom project or one-time package reaches 100% completion.',
+    when: 'Fires once when a custom project or one-time package reaches 100% completion in the Client Workspace. Sends the final completion message to the client (supports optional {{developerComment}} and {{nodeTitle}}), stops in-progress reminders, and can trigger post-completion follow-ups.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
@@ -858,16 +858,22 @@ const paymentReceived = (invoice, session, { isBackdated, occurredAt } = {}) => 
   }, { session });
 };
 
-function projectCompleted(order, { isBackdated, occurredAt } = {}) {
+function projectCompleted(order, { isBackdated, occurredAt, messageText = '', nodeTitle = '' } = {}) {
   if (!(Number(order.projectProgress) >= 100)) return Promise.resolve(false);
   const round = (order.lifecycleEvents || []).filter(row => row.eventType === 'completed').length || 1;
   const completedAt = occurredAt || order.completedAt || new Date();
   const backdated = isBackdated !== undefined
     ? Boolean(isBackdated)
     : require('./paymentDueDate').isBackdatedDate(completedAt);
+  const cleanNodeTitle = String(nodeTitle || '').trim();
+  const cleanComment = String(messageText || '').trim();
   return emitAction('project.completed', { key: `project.completed:${id(order._id)}:${round}`, entityId: order._id,
     clientId: order.userId, orderId: order._id, matchKeys: [`order:${id(order._id)}`], occurredAt: completedAt,
-    details: { ...(backdated ? { isBackdated: true } : {}) } });
+    details: {
+      ...(backdated ? { isBackdated: true } : {}),
+      ...(cleanNodeTitle ? { nodeTitle: cleanNodeTitle } : {}),
+      ...(cleanComment ? { developerComment: cleanComment } : {}),
+    } });
 }
 
 const planStarted = (order, { isBackdated = false, session = null, occurredAt = null } = {}) => {
@@ -1274,11 +1280,16 @@ const installmentDue = (order, installment, { session = null } = {}) => {
   }, { session });
 };
 
-const projectStepUpdated = (order, nodeOrId) => {
+const projectStepUpdated = (order, nodeOrId, { messageText = '' } = {}) => {
   if (!order?._id) return Promise.resolve(false);
-  const nodeId = typeof nodeOrId === 'object' && nodeOrId !== null
-    ? (nodeOrId.nodeId || nodeOrId._id || order.projectProgress || 'step')
+  const nodeObj = typeof nodeOrId === 'object' && nodeOrId !== null ? nodeOrId : null;
+  const nodeId = nodeObj
+    ? (nodeObj.nodeId || nodeObj._id || order.projectProgress || 'step')
     : (nodeOrId || order.projectProgress || 'step');
+  const resolvedNode = nodeObj || (Array.isArray(order.projectNodes) ? order.projectNodes.find(n => String(n?.nodeId || n?._id) === String(nodeId)) : null);
+  if (resolvedNode?.visibleToClient === false) return Promise.resolve(false);
+  const nodeTitle = String(resolvedNode?.title || '').trim();
+  const developerComment = String(messageText || '').trim();
   const dueInst = require('./projectDuePayment').dueInstallment(order);
   if (dueInst?.dueDate && !dueInst.paid && Number(dueInst.installmentNumber || 1) >= 2) {
     installmentDue(order, dueInst).catch((err) => console.error('[action installment.due]', err.message));
@@ -1289,7 +1300,13 @@ const projectStepUpdated = (order, nodeOrId) => {
     clientId: order.userId?._id || order.userId || null,
     orderId: order._id,
     matchKeys: [`order:${id(order._id)}`],
-    details: { progress: Number(order.projectProgress || 0), originSurface: 'Admin' },
+    details: {
+      progress: Number(order.projectProgress || 0),
+      originSurface: 'Admin',
+      ...(nodeId ? { nodeId: String(nodeId) } : {}),
+      ...(nodeTitle ? { nodeTitle } : {}),
+      ...(developerComment ? { developerComment } : {}),
+    },
   });
 };
 

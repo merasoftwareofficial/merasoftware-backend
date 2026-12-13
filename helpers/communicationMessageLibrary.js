@@ -4,7 +4,7 @@ const Trail = require('../models/communicationTrailModel');
 const { unescapePlaceholders, cleanChannel } = require('./communicationTrails');
 
 const HEX24_RE = /^[a-f\d]{24}$/i;
-const VALID_KINDS = new Set(['template', 'reminder']);
+const VALID_KINDS = new Set(['template', 'reminder', 'node_comment', 'node_title']);
 const VALID_AUDIENCES = new Set(['client', 'admin', 'both']);
 
 const fail = (message, status = 400) => {
@@ -173,6 +173,7 @@ async function listLibrary({ kind, audience } = {}) {
   await ensureSeededFromTrails();
   const filter = {};
   if (kind && VALID_KINDS.has(kind)) filter.kind = kind;
+  else filter.kind = { $in: ['template', 'reminder'] };
   if (audience === 'client') filter.audience = { $in: ['client', 'both'] };
   else if (audience === 'admin') filter.audience = { $in: ['admin', 'both'] };
   const rows = await Library.find(filter).sort({ name: 1 }).lean();
@@ -367,11 +368,13 @@ async function updateLibraryItem(id, raw = {}, actorId = null) {
   existing.updatedBy = actorId || existing.updatedBy;
   await existing.save();
 
-  const contentChanged =
-    existing.channel !== prevFields.channel ||
-    String(existing.subject || '') !== prevFields.subject ||
-    String(existing.text || '') !== prevFields.text;
-  await syncLibraryItemToTrails(existing, { contentChanged, prevFields });
+  if (['template', 'reminder'].includes(existing.kind)) {
+    const contentChanged =
+      existing.channel !== prevFields.channel ||
+      String(existing.subject || '') !== prevFields.subject ||
+      String(existing.text || '') !== prevFields.text;
+    await syncLibraryItemToTrails(existing, { contentChanged, prevFields });
+  }
   return toDTO(existing.toObject());
 }
 

@@ -1136,14 +1136,15 @@ const KNOWN_PLACEHOLDERS = new Set([
   'dueDate', 'graceDays', 'graceEndDate',
   'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink', 'checkoutLink', 'link', 'orderLink',
   'project', 'plan', 'planName', 'package', 'packageName', 'duration', 'period',
-  'progress', 'remainingLimit', 'workStatus',
+  'progress', 'remainingLimit', 'workStatus', 'nodeTitle', 'developerComment',
   'rejectionReason', 'reason',
   'deactivationDays', 'deactivationDate',
   'remainingDays', 'remaining_days', 'elapsedDays', 'elapsed_days',
 ]);
 function normalizePlaceholders(text) {
   return String(text || '')
-    .replace(/\\\{\\\{\s*(\w+)\s*\\?\}?\\?\}\}/g, '{{$1}}')
+    .replace(/\\\{\\\{\s*(#if\s+\w+|\/if)\s*\\?\}\\?\}/g, '{{$1}}')
+    .replace(/\\\{\\\{\s*(\w+)\s*\\?\}\\?\}/g, '{{$1}}')
     .replace(/\\\{\\\{\s*(\w+)\s*\}\}/g, '{{$1}}')
     .replace(/(?<!\{)\{(\w+)\}(?!\})/g, (m, key) => (KNOWN_PLACEHOLDERS.has(key) ? `{{${key}}}` : m));
 }
@@ -1579,7 +1580,9 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
   const rootPortalLink = portalLink('/');
   const primaryLink = checkoutLink || invoiceLink || detailLink || rootPortalLink;
   const resolvedPlan = planName || 'Package';
-  return {
+  const rawNodeTitle = String(event?.details?.nodeTitle || event?.details?.stepTitle || '').trim();
+  const rawDeveloperComment = String(event?.details?.developerComment || '').trim();
+  const baseValues = {
     name: client?.name || 'Customer',
     customerName: client?.name || 'Customer',
     email: client?.email || '',
@@ -1596,6 +1599,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     progress: order ? `${Number(order.projectProgress || 0)}%` : '',
     remainingLimit: remLimit !== null ? String(remLimit) : '',
     workStatus: resolveWorkStatus(order, remLimit),
+    nodeTitle: rawNodeTitle,
     rejectionReason,
     reason: rejectionReason,
     deactivationDays,
@@ -1625,6 +1629,10 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     link: primaryLink,
     clientCredentials: String(clientCredentials || ''),
   };
+  const developerComment = rawDeveloperComment
+    ? render(normalizePlaceholders(rawDeveloperComment), { ...baseValues, developerComment: '' }).trim()
+    : '';
+  return { ...baseValues, developerComment };
 }
 
 async function dispatchRun(runId, now = new Date()) {

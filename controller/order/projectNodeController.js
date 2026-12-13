@@ -51,29 +51,30 @@ const getOrderForAdmin = async (req, res) => {
   return order;
 };
 
-const saveResponse = async (res, order, message, actorId) => {
+const saveResponse = async (res, order, message, actorId, messageText = '') => {
   // One document commit saves the node and first-trigger fact together. Concurrent
   // first updates must refresh rather than overwrite the original trigger.
   if (order.offerReservationId && order.isModified('offerFirstWorkUpdate') && order.offerFirstWorkUpdate) {
     order.$where = { ...order.$where, offerFirstWorkUpdate: null };
   }
   await order.save();
-  await require('../../helpers/actionEvents').projectStepUpdated(order, order.projectNodes?.at(-1));
+  const lastNode = order.projectNodes?.at(-1);
+  await require('../../helpers/actionEvents').projectStepUpdated(order, lastNode, { messageText });
   if (order.projectProgress >= 100) {
     await activateAfterProjectServices({ projectOrderId: order._id, actorId });
-    await require('../../helpers/actionEvents').projectCompleted(order);
+    await require('../../helpers/actionEvents').projectCompleted(order, { messageText, nodeTitle: lastNode?.title || '' });
   }
   return res.status(200).json({ success: true, error: false, message, data: order });
 };
 
-async function respondWithSavedNode(req, res, order, node) {
+async function respondWithSavedNode(req, res, order, node, messageText = '') {
   let serviceActivationPending = false;
-  await require('../../helpers/actionEvents').projectStepUpdated(order, node);
+  await require('../../helpers/actionEvents').projectStepUpdated(order, node, { messageText });
   if (order.projectProgress >= 100) {
     try { await activateAfterProjectServices({ projectOrderId: order._id, actorId: req.userId }); }
     catch (error) { serviceActivationPending = true; console.error('[project-node] Service activation pending:', error.message); }
     // Action rules (Reminder.md §4): "Project completed", once per completion round.
-    await require('../../helpers/actionEvents').projectCompleted(order);
+    await require('../../helpers/actionEvents').projectCompleted(order, { messageText, nodeTitle: node?.title || '' });
   }
   const communication = await safePrepareNodeMessage(req, order, node);
   return res.json({ success: true, message: 'Project node saved', data: order, savedNodeId: node.nodeId, serviceActivationPending, ...communication });
@@ -91,7 +92,7 @@ const createProjectNode = async (req, res) => {
     const previous = requestId && order.projectNodes.find(node => node.clientRequestId === requestId);
     if (previous) {
       if (previous.requestFingerprint !== fingerprint) return res.status(409).json({ success: false, message: 'This request ID belongs to another node update' });
-      return await respondWithSavedNode(req, res, order, previous);
+      return await respondWithSavedNode(req, res, order, previous, String(req.body?.message || '').trim());
     }
     const node = appendProjectNode({
       order,
@@ -122,7 +123,7 @@ const createProjectNode = async (req, res) => {
     order.$where = { ...order.$where, __v: order.__v };
     order.increment();
     await order.save();
-    return await respondWithSavedNode(req, res, order, savedNode);
+    return await respondWithSavedNode(req, res, order, savedNode, messageText);
   } catch (error) {
     if (error.name === 'VersionError' || error.name === 'DocumentNotFoundError') return res.status(409).json({ success: false, message: 'The timeline changed. Retry the same node details to confirm the saved update.' });
     console.error("Error creating project node:", error);
@@ -170,7 +171,7 @@ const editProjectNodeController = async (req, res) => {
       node.messageIds.push(String(savedMessage._id));
     }
 
-    return await saveResponse(res, order, "Project node updated successfully", req.userId);
+    return await saveResponse(res, order, "Project node updated successfully", req.userId, messageText);
   } catch (error) {
     console.error("Error editing project node:", error);
     return res.status(400).json({ success: false, error: true, message: error.message });

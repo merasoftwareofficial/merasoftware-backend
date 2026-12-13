@@ -31,15 +31,37 @@ function placeholders(template) {
   return [...new Set([...protect(template).matchAll(PLACEHOLDER)].map(match => match[1]))];
 }
 
+const RAW_MARKUP_KEYS = new Set(['developerComment']);
+const IF_BLOCK_RE = /(^|\r?\n)?\{\{#if\s+(\w+)\s*\}\}\r?\n?([\s\S]*?)\r?\n?\{\{\/if\}\}(\r?\n)?/g;
+
+function resolveConditionals(template, text, sections) {
+  let result = String(template || '');
+  let prev;
+  do {
+    prev = result;
+    result = result.replace(IF_BLOCK_RE, (_, leadNl = '', key, body, trailNl = '') => {
+      const truthy = has(sections, key)
+        ? Boolean(sections[key]?.html)
+        : Boolean(has(text, key) && String(text[key] ?? '').trim());
+      if (!truthy) return leadNl && trailNl ? leadNl : '';
+      return `${leadNl}${body.replace(/^\r?\n+|\r?\n+$/g, '')}${trailNl}`;
+    });
+  } while (result !== prev);
+  return result.replace(/\n{3,}/g, '\n\n');
+}
+
 /**
  * Fills {{variables}}. Values are inserted literally (escaped for markup; as is with `plain`,
  * which subjects use). A block variable keeps its token for compose(); a message line whose
  * every placeholder is empty is removed, so optional details need no logic. A subject is one
  * line and is never removed: its empty details are simply left out.
+ * Supports `{{#if varName}}...{{/if}}` conditional blocks so manual headings around optional
+ * fields like `{{developerComment}}` disappear cleanly when empty.
  */
 function render(template, values = {}, blocks = {}, { plain = false } = {}) {
   const text = asObject(values); const sections = asObject(blocks);
-  const lines = protect(template).split(/\r?\n/).flatMap(line => {
+  const conditional = resolveConditionals(protect(template), text, sections);
+  const lines = conditional.split(/\r?\n/).flatMap(line => {
     let found = 0; let filled = 0;
     const output = line.replace(PLACEHOLDER, (_, key) => {
       found += 1;
@@ -47,9 +69,10 @@ function render(template, values = {}, blocks = {}, { plain = false } = {}) {
         if (!sections[key]?.html) return '';
         filled += 1; return `{{${key}}}`;
       }
-      const value = has(text, key) ? String(text[key] ?? '') : '';
+      const rawValue = has(text, key) ? String(text[key] ?? '') : '';
+      const value = RAW_MARKUP_KEYS.has(key) ? rawValue.replace(/^([ \t]*)•[ \t]+/gm, '$1- ') : rawValue;
       if (value) filled += 1;
-      return plain ? value : escapeMarkup(value);
+      return (plain || RAW_MARKUP_KEYS.has(key)) ? value : escapeMarkup(value);
     });
     return found && !filled && !plain ? [] : [output];
   });
