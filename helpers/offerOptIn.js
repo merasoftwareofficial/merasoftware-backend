@@ -2,8 +2,17 @@ const { createHmac } = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const Lead = require('../models/leadModel');
 const { EmailPolicy } = require('../models/emailControlModel');
-const { DEFAULT_CLIENT_BEHAVIOUR, OFFER_SUBSCRIPTION, UNSUBSCRIBED } = require('./leadStatuses');
-const { findPersonLead, takeRequest } = require('./leadPhone');
+const {
+  DEAD,
+  DEFAULT_CLIENT_BEHAVIOUR,
+  MARKETABLE_CLIENT_BEHAVIOURS,
+  NEGATIVE,
+  NOT_NOW,
+  OFFER_SUBSCRIPTION,
+  UNHAPPY,
+  UNSUBSCRIBED,
+} = require('./leadStatuses');
+const { endFinalMessage, findPersonLead, takeRequest } = require('./leadPhone');
 const { sessionSecret } = require('./sessionToken');
 const { enqueueWhatsApp } = require('./whatsappQueue');
 const { getOptOutSettings, isStandaloneTrigger } = require('./offerOptOut');
@@ -108,7 +117,7 @@ async function sendWelcomeWhatsApp(phone) {
   }).catch(() => {});
 }
 
-async function subscribePerson({ name = '', phone = '', email = '', source = DEFAULT_SOURCE, originSurface = 'Website', sendWelcome = true }) {
+async function subscribePerson({ name = '', phone = '', email = '', source = DEFAULT_SOURCE, originSurface = 'Website', sendWelcome = true, knownLead = null }) {
   const cleanName = String(name || '').trim().replace(/\s+/g, ' ');
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPhone = String(phone || '').trim();
@@ -118,15 +127,22 @@ async function subscribePerson({ name = '', phone = '', email = '', source = DEF
     ...(cleanPhone ? { phone: cleanPhone } : {}),
   };
 
-  const found = await findPersonLead(contact);
+  const found = knownLead || await findPersonLead(contact);
   if (found) {
     const { lead: known, matchedBy } = found;
     for (const extra of await takeRequest(known, { name: cleanName, email: cleanEmail, phone: cleanPhone }, matchedBy)) {
       known.followUps.push({ note: extra, badge: known.status });
     }
     if (known.convertedToUserId) {
-      if (known.clientBehaviour === UNSUBSCRIBED) known.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
-    } else if (known.status === UNSUBSCRIBED || !String(known.name || '').trim()) {
+      if (!MARKETABLE_CLIENT_BEHAVIOURS.includes(known.clientBehaviour)) {
+        if ([DEAD, NEGATIVE].includes(known.clientBehaviour)) await endFinalMessage(known._id);
+        known.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
+      }
+    } else if (
+      [UNSUBSCRIBED, NOT_NOW, UNHAPPY, DEAD, NEGATIVE].includes(known.status) ||
+      !String(known.name || '').trim()
+    ) {
+      if ([DEAD, NEGATIVE].includes(known.status)) await endFinalMessage(known._id);
       known.status = OFFER_SUBSCRIPTION;
     }
     if (!known.offerSubscribedAt) known.offerSubscribedAt = new Date();
@@ -172,8 +188,12 @@ async function subscribeByToken(token) {
   const lead = await Lead.findOne({ _id: claims.leadId, deletedAt: null });
   if (!lead) throw Object.assign(new Error('Subscriber record not found.'), { status: 404 });
   if (lead.convertedToUserId) {
-    if (lead.clientBehaviour === UNSUBSCRIBED) lead.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
-  } else if (lead.status === UNSUBSCRIBED) {
+    if (!MARKETABLE_CLIENT_BEHAVIOURS.includes(lead.clientBehaviour)) {
+      if ([DEAD, NEGATIVE].includes(lead.clientBehaviour)) await endFinalMessage(lead._id);
+      lead.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
+    }
+  } else if ([UNSUBSCRIBED, NOT_NOW, UNHAPPY, DEAD, NEGATIVE].includes(lead.status)) {
+    if ([DEAD, NEGATIVE].includes(lead.status)) await endFinalMessage(lead._id);
     lead.status = OFFER_SUBSCRIPTION;
   }
   if (!lead.offerSubscribedAt) lead.offerSubscribedAt = new Date();
@@ -182,6 +202,37 @@ async function subscribeByToken(token) {
   await require('./actionEvents').subscriptionUpdated(lead, { created: false, originSurface: 'Website' }).catch(err => console.error('[action subscription.updated]', err.message));
   if (lead.phone) await sendWelcomeWhatsApp(lead.phone);
   return { subscribed: true, name: lead.name || '', phone: lead.phone || '' };
+}
+
+async function subscribeUser(userId) {
+  const userModel = require('../models/userModel');
+  const user = await userModel.findById(userId).select('name email phone roles isGuest deletedAt').lean();
+  if (!user || user.deletedAt || user.isGuest) {
+    throw Object.assign(new Error('Sign in to subscribe with your account.'), { status: 401 });
+  }
+  let linked = await Lead.findOne({
+    deletedAt: null,
+    requestedByUserId: null,
+    $or: [{ convertedToUserId: user._id }, { reservationUserId: user._id }],
+  }).sort({ updatedAt: -1 });
+  if (!linked && !(user.roles || []).includes('customer') && String(user.phone || '').trim()) {
+    const linkedRes = await require('./personLead').linkPersonLead(user);
+    linked = linkedRes?.lead || null;
+  }
+  const effectivePhone = String(linked?.phone || user.phone || '').trim();
+  if (!effectivePhone) {
+    return { subscribed: false, needsPhone: true };
+  }
+  const result = await subscribePerson({
+    name: user.name || '',
+    phone: effectivePhone,
+    email: user.email || '',
+    source: DEFAULT_SOURCE,
+    originSurface: 'Website',
+    sendWelcome: true,
+    ...(linked ? { knownLead: { lead: linked, matchedBy: 'phone' } } : {}),
+  });
+  return { subscribed: true, created: result.created, phone: result.lead?.phone || effectivePhone };
 }
 
 async function handleInboundStart(text, phone) {
@@ -205,6 +256,7 @@ module.exports = {
   buildSubscribeUrl,
   getOfferSubscribeInvite,
   subscribePerson,
+  subscribeUser,
   previewSubscribeToken,
   subscribeByToken,
   handleInboundStart,

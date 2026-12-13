@@ -32,6 +32,7 @@ router.post('/offer-subscribe-link', handle(async req => {
   if (!['admin', 'intake'].includes(claims?.access)) throw Object.assign(new Error('Website assertion required.'), { status: 403 });
   return require('../helpers/offerOptIn').subscribeByToken(req.body?.token);
 }));
+router.post('/offer-subscribe-me', require('../middleware/authToken'), handle(req => require('../helpers/offerOptIn').subscribeUser(req.userId)));
 router.use(communicationAdmin);
 router.use((req, res, next) => {
   try {
