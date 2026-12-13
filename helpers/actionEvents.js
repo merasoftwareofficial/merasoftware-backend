@@ -418,17 +418,20 @@ const ACTIONS = {
 
   // 4. Data Uploads & Documents
   'upload.completed': {
-    label: 'Client Upload / Update Request Submitted',
+    label: 'Client Data / Files Uploaded (Portal or Link)',
     folder: 'Data Uploads & Documents',
-    when: 'Fires whenever a client uploads files (portal or external link) or submits an update request.',
-    entityType: 'none',
+    when: 'Fires whenever a client uploads files or submits an update request for any project or monthly plan (from Client Portal or External Upload Link). Sends confirmation/alerts, can trigger follow-up reminders, and automatically stops pending-upload reminders.',
+    entityType: 'order',
     trigger: true,
     actors: ACTORS_USER,
     canStop: true,
     supportsScope: true,
-    baseDates: ['trigger_date'],
-    conditions: ALWAYS_ONLY,
+    supportsLimit: true,
+    supportsProgress: true,
+    baseDates: ['trigger_date', 'deadline_date', 'due_date'],
+    conditions: PLAN_ACTIVE_CONDITIONS,
     systemActions: CRM_FLOW_ACTIONS,
+    defaultStopOn: ['plan.upload_updated', 'project.step_updated', 'project.completed'],
   },
   'plan.upload_updated': {
     label: 'Upload Status Changed / Link Updated (by Admin)',
@@ -1082,11 +1085,11 @@ const uploadCompleted = record => {
   ];
   return emitAction('upload.completed', {
     key: `upload.completed:${id(record._id)}`,
-    entityId: record._id,
+    entityId: orderId || record._id,
     clientId,
     orderId,
     matchKeys,
-    details: { title: record.title || record.subject || '' },
+    details: { requestId: id(record._id), title: record.title || record.subject || '' },
   });
 };
 

@@ -2,8 +2,7 @@ const updateRequestModel = require("../../models/updateRequestModel");
 const orderModel = require("../../models/orderProductModel");
 const AdminSettings = require("../../models/adminSettingsModel");
 const GoogleDriveService = require("../../helpers/googleDriveService");
-const { sendUpdateRequestNotification, sendUserConfirmation } = require("../../helpers/emailService");
-const { createUpdateRequestNotification } = require("../../helpers/notificationService");
+const { notifyUpload } = require("../../helpers/uploadNotifications");
 const userModel = require('../../models/userModel');
 const mongoose = require('mongoose');
 const path = require('path');
@@ -272,32 +271,9 @@ const submitCore = asyncHandler(async (req, res) => {
       }
 
     }
-    // Send email notifications
-    console.log("Sending email notifications...");
+    // Unified SSOT upload notifications (admin email, client confirmation, in-app alert, and actionEvents.uploadCompleted).
     try {
-      const populatedRequest = await measureUpload(timing, 'notification_record_lookup', () => updateRequestModel.findById(updateRequest._id)
-        .populate('userId', 'name email')
-        .populate({
-          path: 'updatePlanId',
-          populate: {
-            path: 'productId',
-            select: 'serviceName validityPeriod updateCount'
-          }
-        }));
-      // Admin emails
-      // The admins' saved settings decide the real recipients (helpers/teamContacts.js).
-      const adminEmails = require('../../helpers/teamContacts').TEAM_FALLBACK_EMAILS;
-
-      await measureUpload(timing, 'admin_email_prepare', () => sendUpdateRequestNotification(populatedRequest, adminEmails));
-      console.log(`Admin notification emails sent to ${adminEmails.length} admins`);
-      
-      // Send confirmation to user
-      await measureUpload(timing, 'client_email_prepare', () => sendUserConfirmation(populatedRequest));
-      console.log("User confirmation email sent");
-      
-      // Create in-app notifications for admins
-      await measureUpload(timing, 'in_app_notifications', () => createUpdateRequestNotification(populatedRequest));
-      console.log("Admin in-app notifications created");
+      await notifyUpload(updateRequest._id, timing);
     } catch (emailError) {
       console.error("Error with notification process:", emailError);
       // Continue execution even if notification fails

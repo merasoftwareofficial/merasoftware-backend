@@ -2694,3 +2694,107 @@ test('buildActionMessageValues resolves {{remainingDays}} to grace cutoff on ove
   });
   assert.equal(paidStartVals.remainingDays, '364 days');
 });
+
+test('upload.completed distinguishes one-time salesPackage from monthly scope and evaluates limit conditions', async () => {
+  const Order = require('../models/orderProductModel');
+  const UpdateRequest = require('../models/updateRequestModel');
+  const { ACTIONS, uploadCompleted } = require('../helpers/actionEvents');
+  const { createTrail } = require('../helpers/communicationTrails');
+
+  assert.equal(ACTIONS['upload.completed'].entityType, 'order');
+  assert.equal(ACTIONS['upload.completed'].supportsLimit, true);
+  assert.equal(ACTIONS['upload.completed'].supportsProgress, true);
+
+  await createTrail({
+    name: 'One-Time Upload Only',
+    triggers: ['upload.completed'],
+    scope: 'onetime',
+    instant: {
+      audience: 'client',
+      client: { channel: 'whatsapp', subject: 'One-Time Received', text: 'One-time data received for {{package}}.' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  await createTrail({
+    name: 'Monthly Upload Only',
+    triggers: ['upload.completed'],
+    scope: 'monthly',
+    instant: {
+      audience: 'client',
+      client: { channel: 'whatsapp', subject: 'Monthly Received', text: 'Monthly data received for {{package}}.' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  const oneTimeOrder = await Order.create({
+    userId: customer._id,
+    totalAmount: 9999,
+    price: 9999,
+    isWebsiteProject: true,
+    isServicePlan: false,
+    salesPackage: { package: { id: 'starter-web', name: 'Starter Web', billing: 'one_time' } },
+    orderItems: [{ name: 'Starter Web', quantity: 1, originalPrice: 9999, finalPrice: 9999 }],
+  });
+
+  const upload = await UpdateRequest.create({
+    userId: customer._id,
+    updatePlanId: oneTimeOrder._id,
+    title: 'Brand assets',
+  });
+
+  await uploadCompleted(upload);
+  await worker.processActionRules(new Date(Date.now() + 60000));
+
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].mail.text.includes('One-time data received'));
+});
+
+test('orderHasUpload SSOT detects actual UpdateRequest on One-Time projects and prevents false inactivity deactivation', async () => {
+  const Order = require('../models/orderProductModel');
+  const UpdateRequest = require('../models/updateRequestModel');
+  const { deactivateInactiveOneTimeProjects } = require('../cron/servicePlanRenewalCron');
+
+  const oldDate = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+  const project = await Order.create({
+    userId: customer._id,
+    totalAmount: 9999,
+    price: 9999,
+    paidAmount: 9999,
+    paymentComplete: true,
+    isWebsiteProject: true,
+    isServicePlan: false,
+    orderVisibility: 'approved',
+    projectProgress: 10,
+    approvedAt: oldDate,
+    createdAt: oldDate,
+    projectSnapshot: {
+      displayName: 'One-Time Site',
+      salesAgreement: {
+        package: {
+          portalUploads: true,
+          inactivityDeactivateDays: 10,
+          inactivityCondition: 'upload_pending',
+        },
+      },
+    },
+  });
+
+  assert.equal(await worker.hasOneTimeProjectUpload(project), false);
+
+  await UpdateRequest.create({
+    userId: customer._id,
+    updatePlanId: project._id,
+    title: 'Initial content',
+  });
+
+  assert.equal(await worker.hasOneTimeProjectUpload(project), true);
+  assert.equal(await worker.hasOneTimeProjectUpload(project, new Set([String(project._id)])), true);
+
+  const deactivatedCount = await deactivateInactiveOneTimeProjects(new Date());
+  assert.equal(deactivatedCount, 0);
+  const fresh = await Order.findById(project._id).lean();
+  assert.notEqual(fresh.projectDeactivated, true);
+});

@@ -6,7 +6,7 @@ const { getNextCycleNumber, isFinalCycle, isFixedTenureService, getCycleDates, r
 const { syncServiceBillingStatement } = require('../helpers/serviceBillingStatement');
 const { planExpired, projectDeactivated } = require('../helpers/actionEvents');
 const { resolvePaymentDueDate, resolveGraceCutoff, resolveDueDaysFromOrder, resolveGraceEndAction } = require('../helpers/paymentDueDate');
-const { hasForceTrailForOrder, orderUploadStatus } = require('../helpers/actionRuleWorker');
+const { hasForceTrailForOrder, hasOneTimeProjectUpload } = require('../helpers/actionRuleWorker');
 
 // Hard system rule: once a service plan's unpaid invoice passes its dueDate, mark it overdue.
 // Pause the plan once dueDate + unpaid grace days (graceCutoff) passes.
@@ -221,6 +221,13 @@ const deactivateInactiveOneTimeProjects = async (now = new Date()) => {
     'projectSnapshot.salesAgreement.package.inactivityDeactivateDays': { $gt: 0 },
     $or: [{ paidAmount: { $gt: 0 } }, { paymentComplete: true }],
   });
+  const candidateIds = candidates.map((c) => c._id);
+  const uploadedOrderIds = candidateIds.length
+    ? new Set(
+        (await require('../models/updateRequestModel').distinct('updatePlanId', { updatePlanId: { $in: candidateIds } }))
+          .map((id) => String(id)),
+      )
+    : new Set();
   let deactivatedCount = 0;
   for (const order of candidates) {
     if (Number(order.projectProgress || 0) >= 100) continue;
@@ -230,7 +237,7 @@ const deactivateInactiveOneTimeProjects = async (now = new Date()) => {
     const anchor = new Date(order.approvedAt || order.createdAt || now);
     if (!Number.isFinite(anchor.getTime()) || anchor.getTime() + days * DAY > nowMs) continue;
     const condition = pkg?.inactivityCondition || 'incomplete';
-    if (condition === 'upload_pending' && !orderUploadStatus(order).hasPendingUploads) continue;
+    if (condition === 'upload_pending' && await hasOneTimeProjectUpload(order, uploadedOrderIds)) continue;
     order.projectDeactivated = true;
     order.projectDeactivatedAt = new Date(nowMs);
     await order.save();

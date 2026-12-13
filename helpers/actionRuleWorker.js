@@ -229,6 +229,17 @@ function orderHasUpload(order) {
   return !orderUploadStatus(order).hasPendingUploads;
 }
 
+// SSOT for One-Time project inactivity (`inactivityCondition === 'upload_pending'`):
+// checks whether the client has submitted at least one UpdateRequest for this project.
+async function hasOneTimeProjectUpload(order, uploadedOrderIds = null) {
+  if (!order?._id) return false;
+  if (!orderUploadStatus(order).hasPendingUploads) return true;
+  if (uploadedOrderIds instanceof Set) return uploadedOrderIds.has(String(order._id));
+  if (uploadedOrderIds instanceof Map) return (uploadedOrderIds.get(String(order._id))?.length || 0) > 0;
+  const UpdateRequest = require('../models/updateRequestModel');
+  return Boolean(await UpdateRequest.exists({ updatePlanId: order._id }));
+}
+
 function orderRemainingLimit(order) {
   if (!order) return null;
   if (order.demoMode?.active && typeof order.demoMode.uploadsRemaining === 'number') {
@@ -309,7 +320,7 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
       invoice: null, order: linkedOrder, isPaid: false, isPendingApproval: false, isInstallmentDue: false,
       progress: Number(linkedOrder?.projectProgress ?? event.details?.progress ?? 0),
       remainingLimit: orderRemainingLimit(linkedOrder) ?? (event.details?.remainingLimit ?? null),
-      isMonthly: detailMonthly || !!linkedOrder?.salesPackage || !!linkedOrder?.isServicePlan,
+      isMonthly: detailMonthly || isMonthlyOrder(linkedOrder),
       isOfferPayment: !!linkedOrder?.paymentPolicy,
       offerOffsets: Array.isArray(linkedOrder?.paymentPolicy?.reminderOffsets) ? linkedOrder.paymentPolicy.reminderOffsets : [],
       packageSlug: detailSlug || packageSlugOf(linkedOrder),
@@ -937,6 +948,18 @@ async function stillValid(run, now = new Date()) {
   } else if (entityType === 'invoice') {
     if (String(run.occurrenceKey || '').startsWith('projected:')) {
       order = await Order.findById(run.entityId).select(ORDER_CONTEXT_SELECT).lean();
+    if (!order && run.action === 'upload.completed') {
+      const orderMatch = (run.matchKeys || []).find(key => String(key || '').startsWith('order:'));
+      let linkedOrderId = orderMatch ? String(orderMatch).slice('order:'.length).trim() : '';
+      if (!linkedOrderId && run.entityId) {
+        const UpdateRequest = require('../models/updateRequestModel');
+        const reqDoc = await UpdateRequest.findById(run.entityId).select('updatePlanId').lean();
+        linkedOrderId = reqDoc?.updatePlanId ? String(reqDoc.updatePlanId) : '';
+      }
+      if (linkedOrderId && mongoose.Types.ObjectId.isValid(linkedOrderId)) {
+        order = await Order.findById(linkedOrderId).select(ORDER_CONTEXT_SELECT).lean();
+      }
+    }
       const { isFinalCycle } = require('./serviceBillingSchedule');
       if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus !== 'active' || order.serviceAutoRenewalStoppedAt || isFinalCycle(order, order.serviceCurrentCycleNumber)) {
         return { ok: false, reason: 'Renewal is stopped or paused.' };
@@ -956,6 +979,18 @@ async function stillValid(run, now = new Date()) {
     }
   } else {
     order = await Order.findById(run.entityId).select(ORDER_CONTEXT_SELECT).lean();
+    if (!order && run.action === 'upload.completed') {
+      const orderMatch = (run.matchKeys || []).find(key => String(key || '').startsWith('order:'));
+      let linkedOrderId = orderMatch ? String(orderMatch).slice('order:'.length).trim() : '';
+      if (!linkedOrderId && run.entityId) {
+        const UpdateRequest = require('../models/updateRequestModel');
+        const reqDoc = await UpdateRequest.findById(run.entityId).select('updatePlanId').lean();
+        linkedOrderId = reqDoc?.updatePlanId ? String(reqDoc.updatePlanId) : '';
+      }
+      if (linkedOrderId && mongoose.Types.ObjectId.isValid(linkedOrderId)) {
+        order = await Order.findById(linkedOrderId).select(ORDER_CONTEXT_SELECT).lean();
+      }
+    }
     if (!order && run.action === 'plan.payment_rejected') {
       const Transaction = require('../models/transactionModel');
       const rejectedTx = await Transaction.findById(run.entityId).select('status amount rejectionReason').lean();
@@ -1000,7 +1035,7 @@ async function stillValid(run, now = new Date()) {
     }
     const oneTimePkg = resolveOneTimePackageConfig(order);
     const inactCond = oneTimePkg?.inactivityCondition === 'incomplete' ? 'incomplete' : 'upload_pending';
-    if (inactCond === 'upload_pending' && orderHasUpload(order)) {
+    if (inactCond === 'upload_pending' && await hasOneTimeProjectUpload(order)) {
       return { ok: false, reason: 'Client data already uploaded (package inactivity rule).' };
     }
   }
@@ -1841,7 +1876,7 @@ async function planProjectedMonthlyRuns(trailId = null) {
   let planned = 0;
   for (const { order, candidate, occurrenceKey } of orderCandidates) {
     const packageSlug = packageSlugOf(order);
-    const hasUploaded = needsUploadCheck ? orderHasUpload(order) : false;
+    const hasUploaded = needsUploadCheck ? await orderHasUpload(order) : false;
     const isPendingApproval = needsPendingCheck
       ? ((Array.isArray(order.installments) && order.installments.some(inst => inst?.paymentStatus === 'pending-approval')) || pendingTxnOrderSet.has(String(order._id)))
       : false;
@@ -2077,7 +2112,9 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     ...invoices.map(i => i.userId),
   ].filter(Boolean).map(String))];
 
-  const needsUploadCheck = [...orderRules, ...invoiceRules].some(r => ruleConditionsOf(r).includes('upload_pending'));
+  const needsUploadCheck = [...orderRules, ...invoiceRules].some(
+    r => ruleConditionsOf(r).includes('upload_pending') || (Array.isArray(r.stopOn) && r.stopOn.includes('upload.completed')),
+  );
   const needsPendingCheck = [...orderRules, ...invoiceRules].some(r => ruleConditionsOf(r).some(c => ['unpaid', 'pending_approval', 'installment_due'].includes(c)));
 
   const UpdateRequest = require('../models/updateRequestModel');
@@ -2154,7 +2191,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
       const user = userMap.get(String(order.userId));
       if (!isUserEligible(user)) continue;
       const isPaid = !openOrderSet.has(String(order._id)) && !orderHasUnpaidFields(order);
-      const hasUploaded = needsUploadCheck ? checkHasUpload(order) : false;
+      const hasUploaded = needsUploadCheck ? await checkHasUpload(order) : false;
       const isPendingApproval = (!isPaid && needsPendingCheck) ? checkPendingApproval(order) : false;
       const dueInst = dueInstallment(order);
       const isInstallmentDue = !!dueInst;
@@ -2167,7 +2204,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         isInstallmentDue,
         progress: Number(order.projectProgress || 0),
         remainingLimit: orderRemainingLimit(order),
-        isMonthly: !!order.salesPackage || !!order.isServicePlan,
+        isMonthly: isMonthlyOrder(order),
         isOfferPayment: !!order.paymentPolicy,
         offerOffsets: Array.isArray(order.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [],
         packageSlug: packageSlugOf(order),
@@ -2267,7 +2304,7 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         isOfferPayment: !!order?.paymentPolicy,
         offerOffsets: Array.isArray(order?.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [],
         packageSlug: packageSlugOf(order),
-        hasUploaded: needsUploadCheck ? checkHasUpload(order) : false,
+        hasUploaded: needsUploadCheck ? await checkHasUpload(order) : false,
         originSurface: '',
         dueDate,
         expiryDate: order?.serviceNextBillingDate || null,
@@ -2381,4 +2418,4 @@ async function reconcileOrdersAfterPolicySync(orderIds = []) {
   return { reconciledInvoices: openInvoices.length };
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules, orderUploadStatus, reconcileOrdersAfterPolicySync };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules, orderUploadStatus, orderHasUpload, hasOneTimeProjectUpload, reconcileOrdersAfterPolicySync };
