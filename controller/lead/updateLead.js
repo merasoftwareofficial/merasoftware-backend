@@ -111,7 +111,7 @@ const updateLeadController = async (req, res) => {
       } else {
         lead.offerSubscribedAt = null;
         if (!isClientLead && lead.status === OFFER_SUBSCRIPTION) {
-          lead.status = CONTACTED;
+          lead.status = String(lead.name || "").trim() ? CONTACTED : INQUIRY;
         }
         lead.followUps.push({
           note: "Removed from Offer Subscription by admin",

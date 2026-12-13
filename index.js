@@ -57,8 +57,8 @@ if (process.env.ACTION_RULES_ENABLED === 'true') {
   cron.schedule('*/30 * * * *', () => bandwidthTracker.runWithProcess('Action Rules Monthly Planner Cron', 'cron', () => require('./helpers/actionRuleWorker').planProjectedMonthlyRuns().catch(error => console.error('[action rules planner]', error.message))));
 }
 
-// Broadcast feeds the existing WhatsApp queue; this switch never enables other production crons.
-if (process.env.BROADCAST_JOBS_ENABLED === 'true') {
+// Campaigns feed the existing WhatsApp queue; this switch never enables other production crons.
+if (process.env.CAMPAIGN_SYSTEM === 'true') {
   cron.schedule('* * * * *', () => bandwidthTracker.runWithProcess('Broadcast Dispatch Cron', 'cron', () => require('./helpers/broadcastJobs').dispatch().catch(error => console.error('[broadcast]', error.message))));
 }
 
