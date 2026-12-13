@@ -87,7 +87,7 @@ test('invoice created schedules steps and repeats once, even if handled twice', 
   const days = runs.map(run => Math.round((run.dueAt - event.occurredAt) / DAY));
   assert.deepEqual(days, [0, 3, 5, 7]);
   assert.equal(String(runs[0].entityId), String(bill._id));
-  assert.equal(runs[0].subject, 'Payment Due (Any Bill / Order / Installment / Renewal)');
+  assert.equal(runs[0].subject, 'Payment Due for New Order or Monthly Renewal');
 });
 
 test('full payment stops the remaining reminders of that invoice only', async () => {
@@ -1545,7 +1545,7 @@ test('Consolidated plan.started (unified Project/Plan/Package Started), UPI-pend
   assert.ok(!triggerKeys.includes('plan.purchased'));
   assert.ok(!triggerKeys.includes('package.purchased'));
   const planTrigger = catalog.triggers.find(t => t.triggerKey === 'plan.started');
-  assert.equal(planTrigger.label, 'Project / Plan / Package Started (Approved & Active)');
+  assert.equal(planTrigger.label, 'Project, Plan, or Package Started (First Time Active)');
   assert.equal(planTrigger.folder, 'Projects, Plans & Packages');
   assert.equal(planTrigger.supportsPackageRules, true);
   assert.equal(planTrigger.supportsLimit, true);
@@ -1553,7 +1553,7 @@ test('Consolidated plan.started (unified Project/Plan/Package Started), UPI-pend
   assert.ok(planTrigger.conditions.some(c => c.key === 'upload_pending'));
   assert.ok(planTrigger.conditions.some(c => c.key === 'installment_due'));
   const projTrigger = catalog.triggers.find(t => t.triggerKey === 'project.created');
-  assert.equal(projTrigger.label, 'Project / Plan / Package Created');
+  assert.equal(projTrigger.label, 'New Order Created (Paid, Advance, or Unpaid)');
   assert.equal(projTrigger.folder, 'Projects, Plans & Packages');
   assert.equal(projTrigger.supportsPackageRules, false);
   assert.equal(projTrigger.supportsProgress, true);

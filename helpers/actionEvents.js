@@ -58,9 +58,9 @@ const FOLDERS = [
 const ACTIONS = {
   // 1. Payments & Invoices
   'invoice.created': {
-    label: 'Payment Due (Any Bill / Order / Installment / Renewal)',
+    label: 'Payment Due for New Order or Monthly Renewal',
     folder: 'Payments & Invoices',
-    when: 'Fires whenever a due bill is created — on new unpaid orders AND on every monthly renewal bill.',
+    when: 'Fires at: (1) Client or Admin creates a new unpaid order/package (without instant payment), or (2) Monthly renewal cron generates the next month\'s due bill. Use it for initial order payment and monthly renewal reminders; stops automatically once paid or UPI is submitted. (For remaining balance after an advance payment, use "Balance Payment Due After Advance".)',
     entityType: 'invoice',
     trigger: true,
     actors: ACTORS_BOTH,
@@ -74,9 +74,9 @@ const ACTIONS = {
     defaultStopOn: ['payment.received', 'order.upi_pending'],
   },
   'installment.due': {
-    label: 'Balance / Installment Payment Due',
+    label: 'Balance Payment Due After Advance',
     folder: 'Payments & Invoices',
-    when: 'When a project balance installment due date starts (on Day 1 or at a progress % milestone).',
+    when: 'Fires at: (1) Day 1 for Days-gap advance packages, or (2) the moment project progress reaches the set % milestone for Progress-% advance packages. Use this specifically to collect the remaining balance after the first (advance) installment is paid.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_BOTH,
@@ -89,9 +89,9 @@ const ACTIONS = {
     defaultStopOn: ['payment.received', 'order.upi_pending'],
   },
   'payment.received': {
-    label: 'Payment Approved / Recorded (Paid)',
+    label: 'Payment Received or Approved (Receipt)',
     folder: 'Payments & Invoices',
-    when: 'Fires on first payment AND on every monthly renewal or installment payment once approved or marked paid.',
+    when: 'Fires at: (1) Client pays instantly via Wallet, (2) Admin approves a client\'s submitted UPI payment, or (3) Admin manually marks an order, installment, or monthly renewal as Paid. Use it to send the payment receipt and stop payment-due reminders.',
     entityType: 'invoice',
     trigger: true,
     actors: ACTORS_BOTH,
@@ -195,9 +195,9 @@ const ACTIONS = {
 
   // 2. Projects, Plans & Packages (SSOT unified lifecycle)
   'project.created': {
-    label: 'Project / Plan / Package Created',
+    label: 'New Order Created (Paid, Advance, or Unpaid)',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires ONCE when a project, plan, or package order is first created (even if unpaid / pending UPI). Use "Payment is still unpaid" to follow up on unpaid orders.',
+    when: 'Fires at: (1) Client submits or pays a new order on the website/portal, or (2) Admin creates a new project, package, or plan in the Admin Panel — fires ONCE regardless of payment status. Use it only if you need an action on every order creation (use "Payment Due for New Order or Monthly Renewal" for unpaid reminders, and "Project, Plan, or Package Started" for welcome after payment).',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_BOTH,
@@ -211,9 +211,9 @@ const ACTIONS = {
     defaultStopOn: ['payment.received'],
   },
   'plan.started': {
-    label: 'Project / Plan / Package Started (First Time Active)',
+    label: 'Project, Plan, or Package Started (First Time Active)',
     folder: 'Projects, Plans & Packages',
-    when: 'Fires only ONCE when a project, plan, or package first becomes approved & active (skips pending UPI). Does NOT fire again on monthly renewals — use Payment Due or Payment Approved for monthly renewal cycles.',
+    when: 'Fires at: (1) First payment (advance or full) is approved/paid for a new project, package, or monthly plan, or (2) Admin/Client creates an order with Pay-Later terms. Fires ONCE only (skips pending UPI and monthly renewals). Use it to send the Welcome message and ask the client to upload data.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_BOTH,

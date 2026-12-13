@@ -346,14 +346,20 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   } else {
     order = await Order.findById(event.entityId).select(ORDER_CONTEXT_SELECT).lean();
     if (order) {
-      invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $ne: 'cancelled' } })
-        .select('orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt')
-        .sort({ createdAt: -1 }).lean();
+      const invSelect = 'orderId userId invoiceNumber invoiceType status amount amountPaid dueDate installmentNumber createdAt';
+      invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $in: OPEN } })
+        .select(invSelect).sort({ createdAt: 1 }).lean();
+      if (!invoice) {
+        invoice = await Invoice.findOne({ orderId: order._id, invoiceType: { $in: BILLED }, status: { $ne: 'cancelled' } })
+          .select(invSelect).sort({ createdAt: -1 }).lean();
+      }
     }
   }
-  const isPaid = invoice ? !OPEN.includes(invoice.status) : await orderFullyPaid(order);
-  const isPendingApproval = (!isPaid && needsPendingCheck && order) ? await orderHasPendingApproval(order) : false;
   const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
+  const isPaid = entityType === 'invoice'
+    ? (invoice ? !OPEN.includes(invoice.status) : await orderFullyPaid(order))
+    : (order ? await orderFullyPaid(order) : (invoice ? !OPEN.includes(invoice.status) : false));
+  const isPendingApproval = (!isPaid && needsPendingCheck && order) ? await orderHasPendingApproval(order) : false;
   const isInstallmentDue = !!dueInst || !!(invoice?.installmentNumber && OPEN.includes(invoice.status));
   const progress = Number(order?.projectProgress ?? event.details?.progress ?? 0);
   const remainingLimit = orderRemainingLimit(order) ?? (event.details?.remainingLimit ?? null);
@@ -363,7 +369,9 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   const packageSlug = packageSlugOf(order);
   const hasUploaded = (needsUploadCheck && order) ? await orderHasUpload(order) : false;
   const openInvoiceDue = (invoice && OPEN.includes(invoice.status)) ? invoice.dueDate : null;
-  const dueDate = dueInst?.dueDate || openInvoiceDue || invoice?.dueDate || order?.serviceNextBillingDate || event.details?.dueDate || null;
+  const dueDate = dueInst
+    ? (dueInst.dueDate || null)
+    : (openInvoiceDue || order?.serviceNextBillingDate || event.details?.dueDate || null);
   const graceEndDate = resolveGraceCutoff({ order, invoice, dueDate }) || dueDate;
   const expiryDate = order?.serviceNextBillingDate || dueDate;
   const deadlineDate = order?.expectedCompletionDate || dueDate;
@@ -1522,8 +1530,11 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
   const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
   const fallbackAmount = event?.details?.amount ?? transaction?.amount ?? packageStart?.packageSnapshot?.quote?.dueNow ?? packageStart?.packageSnapshot?.price ?? null;
   const hasExplicitAmount = Boolean(invoice || dueInst || (fallbackAmount !== null && fallbackAmount !== undefined && Number.isFinite(Number(fallbackAmount))));
-  const invoiceAmount = invoice
-    ? (action === 'payment.received' ? Number(invoice.amount || 0) : Number(invoice.amount - (invoice.amountPaid || 0)))
+  const activeUnpaidInvoice = invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice : null;
+  const invoiceAmount = action === 'payment.received'
+    ? (invoice ? Number(invoice.amount || 0) : Number(fallbackAmount || 0))
+    : activeUnpaidInvoice
+    ? Number(activeUnpaidInvoice.amount - (activeUnpaidInvoice.amountPaid || 0))
     : (dueInst ? Number(dueInst.amount || 0) : Number(fallbackAmount || 0));
   const remLimit = orderRemainingLimit(order);
   const rejectionReason = String(event?.details?.reason || transaction?.rejectionReason || order?.rejectionReason || '').trim();
@@ -1558,7 +1569,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     : invoice
     ? formatRupees(Math.max(0, Number(invoice.amount || 0) - Number(invoice.amountPaid || 0) - (isSettledPayment ? 0 : invoiceAmount)))
     : '';
-  const instNum = Number(invoice?.installmentNumber || dueInst?.installmentNumber || 0);
+  const instNum = Number((action === 'payment.received' ? invoice?.installmentNumber : (activeUnpaidInvoice?.installmentNumber || dueInst?.installmentNumber)) || 0);
   const paymentType = instNum > 0
     ? (instNum === 1 && (order?.isPartialPayment || (Array.isArray(order?.installments) && order.installments.length > 1))
       ? 'Advance (1st Installment)'
@@ -1617,8 +1628,8 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     price: formattedAmount,
     total: formattedAmount,
     totalValue: formattedAmount,
-    dueDate: day(dueInst?.dueDate || (invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || invoice?.dueDate || order?.serviceNextBillingDate),
-    ...resolveGraceMessageValues({ order, invoice, dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate, formatDate: day }),
+    dueDate: day(dueInst ? dueInst.dueDate : ((invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || order?.serviceNextBillingDate)),
+    ...resolveGraceMessageValues({ order, invoice, dueDate: dueInst ? dueInst.dueDate : ((invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || order?.serviceNextBillingDate), formatDate: day }),
     invoiceLink,
     projectLink,
     planLink,
