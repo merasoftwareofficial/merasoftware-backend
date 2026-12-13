@@ -267,12 +267,12 @@ const TRIGGER_BY_ACTION_ID = {
 
   // Login, profile, accounts & support
   A16: 'user.signed_up',
-  A72: 'user.signed_up',
-  A73: 'user.signed_up',
-  A74: 'user.signed_up',
-  A76: 'user.signed_up',
-  A77: 'user.signed_up',
-  A78: 'user.signed_up',
+  A72: 'account.updated',
+  A73: 'user.signed_in',
+  A74: 'user.signed_in',
+  A76: 'user.profile_updated',
+  A77: 'settings.updated',
+  A78: 'user.profile_completed',
   A17: 'user.signed_in',
   A19: 'user.signed_in',
   A75: 'user.signed_in',

@@ -560,13 +560,36 @@ const ACTIONS = {
     conditions: ALWAYS_ONLY,
   },
   'user.signed_up': {
-    label: 'User sign up, OTP or profile updated',
+    label: 'Website Account Signed Up',
     folder: 'Login, Profile, Accounts & Support',
-    when: 'When someone signs up, verifies/resends OTP, sets password, or updates their profile.',
+    when: 'Fires once when a new visitor creates an account on the website\'s Sign Up page (/login). Runs for the newly signed-up user (website member) — does NOT fire on admin-created accounts, logins, or profile updates.',
     entityType: 'none',
     trigger: true,
     actors: ACTORS_USER,
     supportsScope: false,
+    baseDates: ['trigger_date'],
+    conditions: ALWAYS_ONLY,
+  },
+  'user.profile_updated': {
+    label: 'Client Profile Updated',
+    folder: 'Login, Profile, Accounts & Support',
+    when: 'Fires whenever a logged-in client saves changes to their name, phone number, age, or profile photo in Client Portal > Profile Settings. Runs for that client — does NOT fire on new signups or password changes.',
+    entityType: 'none',
+    trigger: true,
+    actors: ACTORS_USER,
+    supportsScope: false,
+    baseDates: ['trigger_date'],
+    conditions: ALWAYS_ONLY,
+  },
+  'user.profile_completed': {
+    label: 'Client Profile / KYC Completed',
+    folder: 'Login, Profile, Accounts & Support',
+    when: 'Fires once when a logged-in client submits their complete profile and KYC details (DOB, address, documents) in the Client Portal. Runs for that client — does NOT fire on regular profile edits.',
+    entityType: 'none',
+    trigger: true,
+    actors: ACTORS_USER,
+    supportsScope: false,
+    baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
   },
   'client.account_created': {
@@ -582,7 +605,7 @@ const ACTIONS = {
   'account.updated': {
     label: 'Account status, password reset or role granted',
     folder: 'Login, Profile, Accounts & Support',
-    when: 'When an admin resets a client password, changes account active/blocked status, or grants a role.',
+    when: 'Fires when an admin resets a client\'s password, changes account active/blocked status, or grants a role, OR when a logged-in client sets a new password in the Client Portal.',
     entityType: 'none',
     trigger: true,
     actors: ACTORS_BOTH,
@@ -1324,11 +1347,33 @@ const userSignedIn = (user, { originSurface = 'Client', role = '' } = {}) => {
 const userSignedUp = (user, { stage = 'signup', originSurface = 'Website' } = {}) => {
   if (!user?._id) return Promise.resolve(false);
   return emitAction('user.signed_up', {
-    key: `user.signed_up:${id(user._id)}:${stage}:${Date.now()}`,
+    key: `user.signed_up:${id(user._id)}`,
     entityId: user._id,
     clientId: user._id,
     matchKeys: [`user:${id(user._id)}`],
     details: { stage, ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const userProfileUpdated = (user, { originSurface = 'Client' } = {}) => {
+  if (!user?._id) return Promise.resolve(false);
+  return emitAction('user.profile_updated', {
+    key: `user.profile_updated:${id(user._id)}:${Date.now()}`,
+    entityId: user._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: { ...(originSurface ? { originSurface } : {}) },
+  });
+};
+
+const userProfileCompleted = (user, { originSurface = 'Client' } = {}) => {
+  if (!user?._id) return Promise.resolve(false);
+  return emitAction('user.profile_completed', {
+    key: `user.profile_completed:${id(user._id)}`,
+    entityId: user._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: { ...(originSurface ? { originSurface } : {}) },
   });
 };
 
@@ -1442,6 +1487,8 @@ module.exports = {
   planClosed,
   userSignedIn,
   userSignedUp,
+  userProfileUpdated,
+  userProfileCompleted,
   accountUpdated,
   ticketUpdated,
   previewUpdated,

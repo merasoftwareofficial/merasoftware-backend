@@ -136,6 +136,8 @@ async function completeUserDetailsController(req, res) {
             { new: true, runValidators: true }
         ).select('-password'); // Exclude password from response
 
+        await require('../../helpers/actionEvents').userProfileCompleted(updatedUser, { originSurface: 'Client' }).catch(err => console.error('[action user.profile_completed]', err.message));
+
         res.status(200).json({
             data: updatedUser,
             success: true,

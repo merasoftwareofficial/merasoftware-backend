@@ -35,7 +35,7 @@ async function updateUserProfileController(req, res) {
             await syncClientLeads(updatedUser, { session });
         });
 
-        await require('../../helpers/actionEvents').userSignedUp(updatedUser, { stage: 'profile_updated', originSurface: 'Client' }).catch(err => console.error('[action user.signed_up]', err.message));
+        await require('../../helpers/actionEvents').userProfileUpdated(updatedUser, { originSurface: 'Client' }).catch(err => console.error('[action user.profile_updated]', err.message));
 
         res.status(200).json({
             data: {

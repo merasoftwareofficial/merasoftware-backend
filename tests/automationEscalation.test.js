@@ -440,9 +440,15 @@ test('TriggerPoints SSOT: 8 wired triggers (plan.closed start+stop, repeatable u
   // 1. UI catalog exposes the 8 wired triggers and hides the 6 internal ones
   const catalog = await communicationActions.list();
   const visibleKeys = new Set(catalog.triggers.map(t => t.triggerKey));
-  for (const k of ['plan.closed', 'user.signed_in', 'user.signed_up', 'account.updated', 'ticket.updated', 'preview.updated', 'subscription.updated', 'bank.account_updated']) {
+  for (const k of ['plan.closed', 'user.signed_up', 'user.profile_updated', 'user.profile_completed', 'account.updated', 'ticket.updated', 'preview.updated', 'subscription.updated']) {
     assert.ok(visibleKeys.has(k), `Expected ${k} to be visible`);
   }
+  const byTriggerKey = new Map(catalog.triggers.map(t => [t.triggerKey, t]));
+  assert.equal(byTriggerKey.get('user.signed_up')?.label, 'Website Account Signed Up');
+  assert.equal(byTriggerKey.get('user.profile_updated')?.label, 'Client Profile Updated');
+  assert.equal(byTriggerKey.get('user.profile_completed')?.label, 'Client Profile / KYC Completed');
+  assert.ok(!byTriggerKey.get('user.signed_up')?.origins?.some(o => o.id === 'A73' || o.id === 'A74' || o.id === 'A76' || o.id === 'A78'), 'user.signed_up should only map signup, not OTP or profile updates');
+  assert.ok(byTriggerKey.get('account.updated')?.origins?.some(o => o.id === 'A72'), 'A72 set-new-password should map to account.updated');
   for (const k of ['catalogue.plan_updated', 'offer.target_updated', 'website.content_updated', 'product.updated', 'trash.updated', 'settings.updated']) {
     assert.ok(!visibleKeys.has(k), `Expected ${k} to be hidden`);
   }
