@@ -431,15 +431,32 @@ const ACTIONS = {
     baseDates: ['trigger_date', 'deadline_date', 'due_date'],
     conditions: PLAN_ACTIVE_CONDITIONS,
     systemActions: CRM_FLOW_ACTIONS,
-    defaultStopOn: ['plan.upload_updated', 'project.step_updated', 'project.completed'],
+    defaultStopOn: ['upload.downloaded', 'plan.upload_updated', 'project.step_updated', 'project.completed'],
   },
-  'plan.upload_updated': {
-    label: 'Upload Status Changed / Link Updated (by Admin)',
+  'upload.downloaded': {
+    label: 'Client Uploaded Data Downloaded (by Admin / Team)',
     folder: 'Data Uploads & Documents',
-    when: 'Fires whenever an admin updates upload status (in progress, completed, rejected), creates/revokes an upload link, retries delivery, or adds a client document.',
+    when: 'Fires once when an admin/team member first downloads a client\'s uploaded files ZIP (works for One-Time packages, custom projects, and Monthly plans). Does NOT fire on client self-downloads, failed downloads, or repeat downloads. Use it to notify the client that work has started, start team follow-up reminders, or stop pending-processing reminders.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
+    canStop: true,
+    supportsScope: true,
+    supportsLimit: true,
+    supportsProgress: true,
+    baseDates: ['trigger_date', 'deadline_date', 'due_date'],
+    conditions: PLAN_ACTIVE_CONDITIONS,
+    systemActions: CRM_FLOW_ACTIONS,
+    defaultStopOn: ['project.step_updated', 'project.completed', 'plan.work_updated', 'plan.upload_updated'],
+  },
+  'plan.upload_updated': {
+    label: 'Upload Status Changed (by Admin)',
+    folder: 'Data Uploads & Documents',
+    when: 'Fires when an admin manually changes a Monthly Plan upload\'s status (In Progress, Completed, or Rejected). Does NOT fire automatically on ZIP download.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    canStop: true,
     supportsScope: true,
     supportsLimit: true,
     baseDates: ['expiry_date', 'trigger_date'],
@@ -1074,7 +1091,7 @@ const leadMessageSent = lead => {
   });
 };
 
-const uploadCompleted = record => {
+const emitUploadEvent = (actionKey, record, extraDetails = {}) => {
   if (!record?._id) return Promise.resolve(false);
   const clientId = record.userId?._id || record.userId || null;
   const orderId = record.updatePlanId?._id || record.updatePlanId || null;
@@ -1083,15 +1100,23 @@ const uploadCompleted = record => {
     ...(orderId ? [`order:${id(orderId)}`] : []),
     ...(clientId ? [`client:${id(clientId)}`] : []),
   ];
-  return emitAction('upload.completed', {
-    key: `upload.completed:${id(record._id)}`,
+  return emitAction(actionKey, {
+    key: `${actionKey}:${id(record._id)}`,
     entityId: orderId || record._id,
     clientId,
     orderId,
     matchKeys,
-    details: { requestId: id(record._id), title: record.title || record.subject || '' },
+    details: { requestId: id(record._id), title: record.title || record.subject || '', ...extraDetails },
   });
 };
+
+const uploadCompleted = record => emitUploadEvent('upload.completed', record);
+
+const uploadDownloaded = (record, { downloadedBy = null } = {}) =>
+  emitUploadEvent('upload.downloaded', record, {
+    originSurface: 'Admin',
+    ...(downloadedBy ? { downloadedBy: id(downloadedBy) } : {}),
+  });
 
 const orderUpiPending = (order, { txId = null } = {}) => {
   if (!order?._id) return Promise.resolve(false);
@@ -1509,6 +1534,7 @@ module.exports = {
   leadProposalSent,
   leadMessageSent,
   uploadCompleted,
+  uploadDownloaded,
   orderUpiPending,
   invoiceResent,
   invoiceManualReminder,

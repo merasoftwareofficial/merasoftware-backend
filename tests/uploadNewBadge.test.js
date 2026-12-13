@@ -26,6 +26,7 @@ const downloadZip = require('../controller/order/downloadUploadRequestZip');
 const getOrderDetails = require('../controller/order/getOrderDetails');
 const getOrderUploads = require('../controller/order/getOrderUploads');
 const { randomUUID } = require('node:crypto');
+const ActionEvent = require('../models/communicationActionEventModel');
 
 const id = () => new mongoose.Types.ObjectId();
 const goodFile = () => ({ driveFileId: 'drive-1', originalName: 'a.zip', filename: 'a.zip', size: 3 });
@@ -109,21 +110,31 @@ test('saving an old upload does not make it new', async () => {
 });
 
 test('the first admin download clears it, and the customer download does not', async () => {
-  const { ownerId, projectId } = await project();
-  const requestId = await upload({ userId: ownerId, updatePlanId: projectId, awaitingFirstDownload: true });
+  const prevFlag = process.env.ACTION_RULES_ENABLED;
+  process.env.ACTION_RULES_ENABLED = 'true';
+  try {
+    const { ownerId, projectId } = await project();
+    const requestId = await upload({ userId: ownerId, updatePlanId: projectId, awaitingFirstDownload: true });
 
-  await download(requestId, 'customer', ownerId);
-  assert.equal(await countNewUploads([projectId], ownerId), 1);
+    await download(requestId, 'customer', ownerId);
+    assert.equal(await countNewUploads([projectId], ownerId), 1);
+    assert.equal(await ActionEvent.countDocuments({ action: 'upload.downloaded', 'details.requestId': String(requestId) }), 0);
 
-  await download(requestId, 'admin', id());
-  assert.equal(await countNewUploads([projectId], ownerId), 0);
-  const saved = await Request.findById(requestId).lean();
-  assert.ok(saved.firstDownloadedAt instanceof Date);
-  assert.equal(saved.awaitingFirstDownload, false);
+    await download(requestId, 'admin', id());
+    assert.equal(await countNewUploads([projectId], ownerId), 0);
+    const saved = await Request.findById(requestId).lean();
+    assert.ok(saved.firstDownloadedAt instanceof Date);
+    assert.equal(saved.awaitingFirstDownload, false);
+    assert.equal(await ActionEvent.countDocuments({ action: 'upload.downloaded', 'details.requestId': String(requestId) }), 1);
 
-  const firstAt = saved.firstDownloadedAt.getTime();
-  await download(requestId, 'admin', id());
-  assert.equal((await Request.findById(requestId).lean()).firstDownloadedAt.getTime(), firstAt);
+    const firstAt = saved.firstDownloadedAt.getTime();
+    await download(requestId, 'admin', id());
+    assert.equal((await Request.findById(requestId).lean()).firstDownloadedAt.getTime(), firstAt);
+    assert.equal(await ActionEvent.countDocuments({ action: 'upload.downloaded', 'details.requestId': String(requestId) }), 1);
+  } finally {
+    if (prevFlag === undefined) delete process.env.ACTION_RULES_ENABLED;
+    else process.env.ACTION_RULES_ENABLED = prevFlag;
+  }
 });
 
 test('the first download is saved before the admin gets the end of the zip', async () => {
@@ -143,6 +154,7 @@ test('a download that fails leaves the upload new', async () => {
     assert.equal(res.code, 502);
   } finally { driveFails = false; }
   assert.equal(await countNewUploads([projectId], ownerId), 1);
+  assert.equal(await ActionEvent.countDocuments({ action: 'upload.downloaded', 'details.requestId': String(requestId) }), 0);
 });
 
 test('the admin project read carries the count; the customer read and a plan read do not', async () => {

@@ -51,13 +51,6 @@ const downloadUploadRequestZip = async (req, res) => {
     const refusal = assertCanReadUpload(req, request.userId);
     if (refusal) return res.status(refusal.status).json(refusal.body);
 
-    // Our team taking the data is the start of work: a pending upload becomes In progress and the
-    // client is told (helpers/uploadStatus.js). Never blocks the download.
-    if (req.userRole === "admin") {
-      await require("../../helpers/uploadStatus").markInProgressOnDownload(requestId, req.userId)
-        .catch((error) => console.error("Could not mark upload in progress:", error.message));
-    }
-
     // Which files are fetchable is decided by the shared helper, not restated here — the
     // listing offers a download on exactly this answer, so the two cannot disagree.
     const files = getDownloadableFiles(request.files);
@@ -117,12 +110,24 @@ const downloadUploadRequestZip = async (req, res) => {
     await archive.finalize();
     await drained;
 
-    // Only our team's finished download clears it. A failed zip or the client's own copy does not.
+    // Only our team's finished download clears it, marks plan uploads In Progress, and fires
+    // the unified upload.downloaded trigger once. A failed zip, repeat download, or client copy does not.
     if (req.userRole === "admin") {
-      await updateRequestModel.updateOne(
-        { _id: requestId, awaitingFirstDownload: true },
+      await require("../../helpers/uploadStatus").markInProgressOnDownload(requestId, req.userId)
+        .catch((error) => console.error("Could not mark upload in progress:", error.message));
+      const claimed = await updateRequestModel.findOneAndUpdate(
+        { _id: requestId, firstDownloadedAt: null },
         { $set: { awaitingFirstDownload: false, firstDownloadedAt: new Date() } },
-      ).catch((error) => console.error("Could not record the first download:", error.message));
+        { new: true },
+      ).select("_id userId updatePlanId title").lean()
+        .catch((error) => {
+          console.error("Could not record the first download:", error.message);
+          return null;
+        });
+      if (claimed) {
+        await require("../../helpers/actionEvents").uploadDownloaded(claimed, { downloadedBy: req.userId })
+          .catch((error) => console.error("[action upload.downloaded]", error.message));
+      }
     }
     res.end();
   } catch (error) {

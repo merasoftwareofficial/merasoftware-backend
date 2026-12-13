@@ -73,14 +73,16 @@ async function cyclePaid(orderId, invoice) {
 const UPLOAD_EVENTS = { in_progress: 'plan.upload.in_progress', completed: 'plan.upload.completed', rejected: 'plan.upload.rejected' };
 
 // One message per status change; `step` is the change's position in the upload's statusHistory.
-async function uploadStatus(requestId, status, note, step) {
+async function uploadStatus(requestId, status, note, step, { emitAction = true } = {}) {
   const event = UPLOAD_EVENTS[status];
   if (!event) return 'ignored';
   const request = await require('../models/updateRequestModel').findById(requestId).populate('userId', 'name email').lean();
   if (!request) return 'missing';
   const order = await orderModel.findById(request.updatePlanId).lean();
   if (!order?.isServicePlan) return 'not-a-plan';
-  await require('./actionEvents').planUploadUpdated(order, requestId, status).catch(err => console.error('[action plan.upload_updated]', err.message));
+  if (emitAction) {
+    await require('./actionEvents').planUploadUpdated(order, requestId, status).catch(err => console.error('[action plan.upload_updated]', err.message));
+  }
   return sendPlanMail(event, `plan-upload:${requestId}:${step}`, request, order, note);
 }
 
@@ -129,7 +131,7 @@ module.exports = {
   prepareAdminStartReview,
   notifyPlanStarted: (orderId, invoice) => later('plan started', () => planStarted(orderId, invoice)),
   notifyCyclePaid: (orderId, invoice) => later('plan payment', () => cyclePaid(orderId, invoice)),
-  notifyUploadStatus: (requestId, status, note, step) => later(`upload ${status}`, () => uploadStatus(requestId, status, note, step)),
+  notifyUploadStatus: (requestId, status, note, step, opts) => later(`upload ${status}`, () => uploadStatus(requestId, status, note, step, opts)),
   notifyWorkUpdate: (orderId, entryId) => later('work update', () => workUpdate(orderId, entryId)),
   // Awaitable forms for tests.
   planStarted,

@@ -2798,3 +2798,116 @@ test('orderHasUpload SSOT detects actual UpdateRequest on One-Time projects and 
   const fresh = await Order.findById(project._id).lean();
   assert.notEqual(fresh.projectDeactivated, true);
 });
+
+test('upload.downloaded fires for One-Time & Monthly, stops upload.completed admin reminder, and markInProgressOnDownload does not double-fire plan.upload_updated', async () => {
+  const Order = require('../models/orderProductModel');
+  const UpdateRequest = require('../models/updateRequestModel');
+  const Run = require('../models/communicationReminderRunModel');
+  const { ACTIONS, uploadCompleted, uploadDownloaded } = require('../helpers/actionEvents');
+  const { createTrail } = require('../helpers/communicationTrails');
+  const { markInProgressOnDownload, setUploadStatus } = require('../helpers/uploadStatus');
+  const { uploadStatus } = require('../helpers/servicePlanNotifications');
+
+  assert.equal(ACTIONS['upload.downloaded'].entityType, 'order');
+  assert.equal(ACTIONS['upload.downloaded'].canStop, true);
+
+  await createTrail({
+    name: 'Upload Follow-Up + Download Start',
+    triggers: ['upload.completed'],
+    scope: 'all',
+    instant: {
+      audience: 'off',
+      client: { channel: 'whatsapp', subject: '', text: '' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [{
+      audience: 'admin',
+      clientMode: 'separate',
+      adminMode: 'separate',
+      clientSteps: [],
+      adminSteps: [{ amount: 2, unit: 'hours', pos: 'after', channel: 'whatsapp', subject: 'Download Reminder', text: 'Download upload for {{package}}.' }],
+      countDaysFrom: 'trigger_date',
+      condition: 'any',
+      stopOn: ['upload.downloaded'],
+    }],
+  }, admin._id);
+
+  await createTrail({
+    name: 'Client Work Started on Download',
+    triggers: ['upload.downloaded'],
+    scope: 'onetime',
+    instant: {
+      audience: 'client',
+      client: { channel: 'whatsapp', subject: 'Work Started', text: 'We downloaded your files for {{package}} ({{progress}}).' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  await createTrail({
+    name: 'Manual Status Update Only',
+    triggers: ['plan.upload_updated'],
+    scope: 'monthly',
+    instant: {
+      audience: 'client',
+      client: { channel: 'whatsapp', subject: 'Status Changed', text: 'Status updated for {{package}}.' },
+      admin: { channel: 'whatsapp', subject: '', text: '' },
+    },
+    reminders: [],
+  }, admin._id);
+
+  const oneTimeOrder = await Order.create({
+    userId: customer._id,
+    totalAmount: 4999,
+    price: 4999,
+    isWebsiteProject: true,
+    isServicePlan: false,
+    projectProgress: 20,
+    salesPackage: { package: { id: 'one-time-site', name: 'One-Time Site', billing: 'one_time' } },
+  });
+  const oneTimeUpload = await UpdateRequest.create({
+    userId: customer._id,
+    updatePlanId: oneTimeOrder._id,
+    title: 'Project assets',
+    awaitingFirstDownload: true,
+  });
+
+  await uploadCompleted(oneTimeUpload);
+  await worker.processActionRules(new Date(Date.now() + 1000));
+  assert.equal(await Run.countDocuments({ action: 'upload.completed', status: 'scheduled' }), 1);
+
+  await uploadDownloaded(oneTimeUpload, { downloadedBy: admin._id });
+  await worker.processActionRules(new Date(Date.now() + 2000));
+
+  assert.equal(await Run.countDocuments({ action: 'upload.completed', status: 'scheduled' }), 0);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].mail.values.package, 'One-Time Site');
+  assert.equal(sent[0].mail.values.progress, '20%');
+
+  const monthlyOrder = await Order.create({
+    userId: customer._id,
+    totalAmount: 1999,
+    price: 1999,
+    isServicePlan: true,
+    servicePlanStatus: 'active',
+    salesPackage: { package: { id: 'monthly-care', name: 'Monthly Care', billing: 'monthly' } },
+  });
+  const monthlyUpload = await UpdateRequest.create({
+    userId: customer._id,
+    updatePlanId: monthlyOrder._id,
+    title: 'Monthly assets',
+    awaitingFirstDownload: true,
+  });
+
+  const ActionEvent = require('../models/communicationActionEventModel');
+  await markInProgressOnDownload(monthlyUpload._id, admin._id);
+  await new Promise(r => setTimeout(r, 40));
+  await worker.processActionRules(new Date(Date.now() + 3000));
+  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_updated' }), 0);
+
+  const manualRes = await setUploadStatus({ requestId: monthlyUpload._id, status: 'completed', note: 'Done', actorId: admin._id });
+  await uploadStatus(monthlyUpload._id, 'completed', 'Done', manualRes.step);
+  await worker.processActionRules(new Date(Date.now() + 4000));
+  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_updated' }), 1);
+  assert.equal(sent.at(-1).mail.values.package, 'Monthly Care');
+});

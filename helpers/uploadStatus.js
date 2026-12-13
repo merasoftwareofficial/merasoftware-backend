@@ -52,7 +52,7 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
     await request.save({ session });
     result = { requestId: String(request._id), status, note: cleanNote, step: request.statusHistory.length, allowanceReturned };
   });
-  require('./servicePlanNotifications').notifyUploadStatus(result.requestId, status, result.note, result.step);
+  require('./servicePlanNotifications').notifyUploadStatus(result.requestId, status, result.note, result.step, { emitAction: !auto });
   return result;
 }
 
