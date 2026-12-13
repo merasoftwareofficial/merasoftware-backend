@@ -116,6 +116,10 @@ const setOrderPaidAmount = async (order, { session = null } = {}) => {
 
   order.paidAmount = paid;
   order.remainingAmount = Math.max(0, total - paid);
+  if (order.projectDeactivated && order.remainingAmount <= 0) {
+    order.projectDeactivated = false;
+    order.projectDeactivatedAt = null;
+  }
   return order;
 };
 

@@ -131,7 +131,7 @@ const ACTIONS = {
   'plan.payment_rejected': {
     label: 'Payment Rejected (by Admin)',
     folder: 'Payments & Invoices',
-    when: 'When an admin rejects a submitted plan, order, or wallet payment.',
+    when: 'Fires at: (1) Admin rejects a client\'s submitted UPI payment for a project, package, or monthly plan, or (2) Admin rejects a wallet recharge request. Use it to notify the client with {{rejectionReason}} and ask them to re-submit payment.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
@@ -752,7 +752,7 @@ const ACTIONS = {
   'plan.expired': {
     label: 'Monthly Plan / Package Expired',
     folder: 'Projects, Plans & Packages',
-    when: 'Monthly only: fires when a monthly plan or monthly package expires after cycle + grace ends (one-time projects use Deactivated instead).',
+    when: 'Fires at: (1) a fixed-tenure monthly plan reaches its end date, or (2) a monthly plan/package renewal grace period ends and the package auto-pauses the plan. Use it to notify the client that their monthly plan has paused or expired.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_USER,

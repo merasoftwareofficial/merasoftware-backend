@@ -47,12 +47,15 @@ const pauseOverdueServicePlans = async (now = new Date()) => {
   let pausedCount = 0;
   for (const plan of activePlans) {
     if (await hasForceTrailForOrder(plan)) continue;
+    const graceAction = plan.salesPackage?.package?.monthly?.graceEndAction || 'pause_and_expire';
+    if (graceAction === 'keep_active') continue;
     const inv = invByOrder.get(String(plan._id));
     const cutoff = resolveGraceCutoff({ order: plan, invoice: inv });
     if (cutoff && cutoff.getTime() > nowMs) continue;
     plan.servicePlanStatus = 'paused';
     await plan.save();
     await syncServiceBillingStatement(plan).catch(() => {});
+    await require('../helpers/actionEvents').planExpired(plan).catch((err) => console.error('[action plan.expired]', err.message));
     pausedCount += 1;
   }
   return pausedCount;
@@ -107,6 +110,7 @@ const expireUnpaidOneTimeProjects = async (now = new Date()) => {
       { orderId: order._id, invoiceType: 'project', status: { $in: ['unpaid', 'overdue'] }, amountPaid: { $lte: 0 } },
       { $set: { status: 'cancelled' } },
     );
+    await require('../helpers/actionEvents').projectCancelled(order).catch((err) => console.error('[action project.cancelled]', err.message));
     cancelledCount += 1;
   }
   return cancelledCount;
@@ -247,9 +251,47 @@ const deactivateInactiveOneTimeProjects = async (now = new Date()) => {
   return deactivatedCount;
 };
 
+const deactivateOverdueAdvanceProjects = async (now = new Date()) => {
+  const nowMs = new Date(now).getTime();
+  const DAY = 86400000;
+  const candidates = await orderModel.find({
+    isWebsiteProject: true,
+    isServicePlan: { $ne: true },
+    orderVisibility: { $in: ['approved', 'visible'] },
+    projectDeactivated: { $ne: true },
+    projectProgress: { $lt: 100 },
+    isPartialPayment: true,
+    remainingAmount: { $gt: 0 },
+  });
+  if (!candidates.length) return 0;
+
+  const { dueInstallment } = require('../helpers/projectDuePayment');
+  const Transaction = require('../models/transactionModel');
+  let deactivatedCount = 0;
+  for (const order of candidates) {
+    if (await hasForceTrailForOrder(order)) continue;
+    const rule = order.salesPackage?.package?.paymentRule || order.projectSnapshot?.salesAgreement?.package?.paymentRule || null;
+    const overdueDays = Number(rule?.overdueDeactivateDays || 0);
+    if (!(overdueDays > 0)) continue;
+    const dueInst = dueInstallment(order);
+    if (!dueInst?.dueDate || dueInst.paid) continue;
+    const dueMs = new Date(dueInst.dueDate).getTime();
+    if (!Number.isFinite(dueMs) || (dueMs + overdueDays * DAY) > nowMs) continue;
+    const hasPendingUpi = await Transaction.exists({ orderId: order._id, status: 'pending', paymentStatus: 'pending-approval' });
+    if (hasPendingUpi) continue;
+    order.projectDeactivated = true;
+    order.projectDeactivatedAt = now;
+    await order.save();
+    await require('../helpers/actionEvents').projectDeactivated(order).catch((err) => console.error('[action project.deactivated]', err.message));
+    deactivatedCount += 1;
+  }
+  return deactivatedCount;
+};
+
 const processServicePlanRenewals = async (now = new Date()) => {
   await pauseOverdueServicePlans(now);
   await expireUnpaidOneTimeProjects(now);
+  await deactivateOverdueAdvanceProjects(now);
   await deactivateInactiveOneTimeProjects(now);
   const dueServices = await orderModel.find({
     isServicePlan: true,
@@ -262,4 +304,4 @@ const processServicePlanRenewals = async (now = new Date()) => {
 };
 
 const scheduleServicePlanRenewals = () => cron.schedule('5 1 * * *', () => processServicePlanRenewals().catch((error) => console.error('Service renewal cron failed:', error.message)), { timezone: 'Asia/Kolkata' });
-module.exports = { processServicePlanRenewals, syncDueServiceCycles, pauseOverdueServicePlans, expireUnpaidOneTimeProjects, deactivateInactiveOneTimeProjects, scheduleServicePlanRenewals };
+module.exports = { processServicePlanRenewals, syncDueServiceCycles, pauseOverdueServicePlans, expireUnpaidOneTimeProjects, deactivateOverdueAdvanceProjects, deactivateInactiveOneTimeProjects, scheduleServicePlanRenewals };

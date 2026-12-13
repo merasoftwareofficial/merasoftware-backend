@@ -105,10 +105,17 @@ function validatePaymentRule(raw, billing) {
     balanceDueProgress = Number(raw.balanceDueProgress);
     if (!Number.isInteger(balanceDueProgress) || balanceDueProgress < 1 || balanceDueProgress > 100) fail('Due at progress % must be a whole number between 1 and 100');
   }
+  const overdueDeactivateDays = billing !== 'monthly' && raw.overdueDeactivateDays !== undefined && raw.overdueDeactivateDays !== null && raw.overdueDeactivateDays !== ''
+    ? Number(raw.overdueDeactivateDays)
+    : 0;
+  if (!Number.isInteger(overdueDeactivateDays) || overdueDeactivateDays < 0 || overdueDeactivateDays > 365) {
+    fail('Overdue auto-deactivate days must be between 0 and 365');
+  }
   return {
     mode, advanceType, advanceValue, balanceDueBasis,
     ...(balanceDueProgress !== undefined ? { balanceDueProgress } : {}),
     dueDays,
+    ...(overdueDeactivateDays > 0 ? { overdueDeactivateDays } : {}),
   };
 }
 
@@ -131,6 +138,7 @@ function validateMonthly(raw, portalUploads, unitPrice) {
   if (preDueReminderDays < 0 || preDueReminderDays > 30) fail('Pre-due reminder days must be between 0 and 30');
   const graceReminderDays = raw.graceReminderDays === undefined || raw.graceReminderDays === null ? 1 : whole(raw.graceReminderDays);
   if (graceReminderDays < 0 || graceReminderDays > 365) fail('Grace reminder days must be between 0 and 365');
+  const graceEndAction = raw.graceEndAction === 'keep_active' ? 'keep_active' : 'pause_and_expire';
   const monthly = {
     billingOptions: options.map(option => ({ billingCycle: option?.billingCycle, discountPercent: Number(option?.discountPercent || 0) })),
     maxTenureMonths: whole(raw.maxTenureMonths),
@@ -139,6 +147,7 @@ function validateMonthly(raw, portalUploads, unitPrice) {
     ...(graceUploadLimit !== undefined ? { graceUploadLimit } : {}),
     preDueReminderDays,
     graceReminderDays,
+    graceEndAction,
   };
   // The plan's own config rules: unique cycles, discount 0–99, length 1–12.
   require('./servicePlanPricing').assertPricingConfig(monthlyPlanShape({ name: 'package', portalUploads, monthly }, unitPrice));
