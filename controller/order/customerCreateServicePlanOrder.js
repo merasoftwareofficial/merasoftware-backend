@@ -268,6 +268,7 @@ const customerCreateServicePlanOrder = async (req, res) => {
         invoice = await createProjectInvoice({ ...invoiceData, session });
       });
     } else invoice = await createProjectInvoice(invoiceData);
+    await require('../../helpers/packageStart').closeOnProject({ order }).catch(err => console.error('[plan checkout close]', err.message));
     await require('../../helpers/actionEvents').projectCreated(order).catch(err => console.error('[action project.created]', err.message));
     if (req.body.deferPayment) {
       await require('../../helpers/serviceBillingStatement').syncServiceBillingStatement(order);

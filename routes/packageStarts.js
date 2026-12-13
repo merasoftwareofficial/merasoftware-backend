@@ -21,8 +21,20 @@ const adminOnly = async req => {
 router.get('/', wrap(req => start.listPackageStarts(req.userId)));
 router.post('/', wrap(async req => {
   sameSiteJson(req);
-  const result = await start.requestPackageStart({ userId: req.userId, packageId: req.body?.packageId, choice: req.body?.choice, countryCode: req.body?.countryCode, phone: req.body?.phone, kind: req.body?.kind, confirmRepeat: req.body?.confirmRepeat === true });
-  if (result.requested) setImmediate(() => start.deliverPackageStartNotices({ requestId: result.request.id }).catch(error => console.error('[package start notices]', error.message)));
+  const result = await start.requestPackageStart({
+    userId: req.userId,
+    packageId: req.body?.packageId,
+    planId: req.body?.planId,
+    itemType: req.body?.itemType,
+    choice: req.body?.choice,
+    countryCode: req.body?.countryCode,
+    phone: req.body?.phone,
+    kind: req.body?.kind,
+    confirmRepeat: req.body?.confirmRepeat === true,
+  });
+  if (result.requested && result.request?.kind !== 'buy') {
+    setImmediate(() => start.deliverPackageStartNotices({ requestId: result.request.id }).catch(error => console.error('[package start notices]', error.message)));
+  }
   return result;
 }));
 // The portal's package list and the price of one choice (helpers/packagePurchase.js). Read-only.

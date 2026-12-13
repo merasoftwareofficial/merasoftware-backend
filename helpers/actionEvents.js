@@ -115,6 +115,19 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
     defaultStopOn: ['payment.received', 'plan.payment_rejected'],
   },
+  'checkout.abandoned': {
+    label: 'Payment Not Completed (Checkout Abandoned)',
+    folder: 'Payments & Invoices',
+    when: 'Fires automatically 5 minutes after a user clicks "Proceed to pay" on any Package or Service Plan (website or portal) if they do not submit payment. Does NOT fire if payment is completed within 5 minutes. Sends a "Complete Your Purchase" resume link ({{checkoutLink}}) to the user and/or alerts Admin, and stops automatically once payment is submitted or closed.',
+    entityType: 'package_start',
+    trigger: true,
+    actors: ACTORS_USER,
+    supportsScope: true,
+    baseDates: ['trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: CRM_FLOW_ACTIONS,
+    defaultStopOn: ['payment.received', 'order.upi_pending', 'project.created', 'start_request.closed'],
+  },
   'plan.payment_rejected': {
     label: 'Payment Rejected (by Admin)',
     folder: 'Payments & Invoices',
@@ -365,13 +378,13 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
   },
   'package.start_requested': {
-    label: 'Package start requested',
+    label: 'Package Callback Requested (Team Follow-Up)',
     folder: 'Projects, Plans & Packages',
-    when: 'When a client requests the team to start their purchased package.',
+    when: 'Fires instantly when a visitor or client clicks "Arrange a callback" / "Start my project" on a package page asking the team to contact them.',
     entityType: 'package_start',
     trigger: true,
     actors: ACTORS_USER,
-    supportsScope: false,
+    supportsScope: true,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
     systemActions: CRM_FLOW_ACTIONS,
@@ -901,6 +914,33 @@ const packageStartRequested = row => {
     leadId: row.leadId || null,
     matchKeys: [`package_start:${id(row._id)}`],
     occurredAt: row.requestedAt || new Date(),
+    details: {
+      packageId: row.packageId || '',
+      itemType: row.itemType || 'package',
+      billing: row.packageSnapshot?.billing || 'one_time',
+      itemName: row.packageSnapshot?.name || '',
+      amount: row.packageSnapshot?.quote?.dueNow ?? row.packageSnapshot?.price ?? null,
+    },
+  });
+};
+
+const checkoutAbandoned = row => {
+  if (!row?._id || !row?.userId) return Promise.resolve(false);
+  return emitAction('checkout.abandoned', {
+    key: `checkout.abandoned:${id(row._id)}`,
+    entityId: row._id,
+    clientId: row.userId,
+    leadId: row.leadId || null,
+    matchKeys: [`package_start:${id(row._id)}`, `checkout:${id(row._id)}`],
+    occurredAt: row.abandonedAt || new Date(),
+    details: {
+      packageId: row.packageId || '',
+      itemType: row.itemType || 'package',
+      billing: row.packageSnapshot?.billing || 'one_time',
+      itemName: row.packageSnapshot?.name || '',
+      amount: row.packageSnapshot?.quote?.dueNow ?? row.packageSnapshot?.price ?? null,
+      resumePath: row.resumePath || '',
+    },
   });
 };
 
@@ -1454,6 +1494,7 @@ module.exports = {
   broadcastSent,
   reservationStartRequested,
   packageStartRequested,
+  checkoutAbandoned,
   projectCreated,
   startRequestClosed,
   reservationCreated,

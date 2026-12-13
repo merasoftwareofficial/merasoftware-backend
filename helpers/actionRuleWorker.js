@@ -303,14 +303,16 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
     if (entityType === 'none' && event.orderId) {
       linkedOrder = await Order.findById(event.orderId).select(ORDER_CONTEXT_SELECT).lean();
     }
+    const detailSlug = entityType === 'package_start' ? String(event.details?.packageId || '').trim() : '';
+    const detailMonthly = entityType === 'package_start' ? event.details?.billing === 'monthly' : false;
     return {
       invoice: null, order: linkedOrder, isPaid: false, isPendingApproval: false, isInstallmentDue: false,
       progress: Number(linkedOrder?.projectProgress ?? event.details?.progress ?? 0),
       remainingLimit: orderRemainingLimit(linkedOrder) ?? (event.details?.remainingLimit ?? null),
-      isMonthly: !!linkedOrder?.salesPackage || !!linkedOrder?.isServicePlan,
+      isMonthly: detailMonthly || !!linkedOrder?.salesPackage || !!linkedOrder?.isServicePlan,
       isOfferPayment: !!linkedOrder?.paymentPolicy,
       offerOffsets: Array.isArray(linkedOrder?.paymentPolicy?.reminderOffsets) ? linkedOrder.paymentPolicy.reminderOffsets : [],
-      packageSlug: packageSlugOf(linkedOrder),
+      packageSlug: detailSlug || packageSlugOf(linkedOrder),
       originSurface, dueDate: event.details?.dueDate || null, expiryDate: linkedOrder?.serviceNextBillingDate || null, deadlineDate: linkedOrder?.expectedCompletionDate || null,
     };
   }
@@ -884,7 +886,7 @@ async function stillValid(run, now = new Date()) {
   const conds = ruleConditionsOf(rule);
   const waitsForPayment = (run.stopOn || []).includes('payment.received') || conds.includes('unpaid') || conds.includes('installment_due');
   const entityType = ACTIONS[run.action]?.entityType || 'none';
-  let invoice = null, order = null, transaction = null;
+  let invoice = null, order = null, transaction = null, packageStart = null;
   if (entityType === 'none') {
     if (run.action === 'wallet.recharged' && run.entityId) {
       const Transaction = require('../models/transactionModel');
@@ -909,10 +911,16 @@ async function stillValid(run, now = new Date()) {
     }
   } else if (entityType === 'package_start') {
     const StartRequest = require('../models/packageStartRequestModel');
-    const row = await StartRequest.findById(run.entityId).select('closedAt remindersPaused').lean();
+    const row = await StartRequest.findById(run.entityId)
+      .select('closedAt remindersPaused expiresAt packageId itemType packageSnapshot resumePath')
+      .lean();
     if (!row || row.closedAt || row.remindersPaused) {
       return { ok: false, reason: 'Package start request is closed or paused.' };
     }
+    if (row.expiresAt && new Date(row.expiresAt).getTime() <= +now) {
+      return { ok: false, reason: 'Checkout link has expired.' };
+    }
+    packageStart = row;
   } else if (entityType === 'reservation') {
     const Reservation = require('../models/offerReservationModel');
     const row = await Reservation.findById(run.entityId).select('projectId confirmedAt startRequestedAt remindersPaused expiresAt extendedUntil').lean();
@@ -1027,9 +1035,9 @@ async function stillValid(run, now = new Date()) {
   if (run.audience === 'admin') {
     const contacts = await teamContacts();
     if (!contacts.length) return { ok: false, reason: 'No admin contact configured.' };
-    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, contacts };
+    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, packageStart, contacts };
   }
-  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction };
+  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, packageStart };
 }
 
 // Same check for the email provider and WhatsApp handoff (communicationReminderEligibility.js),
@@ -1085,13 +1093,13 @@ function safeUrl(baseUrl, path) {
   }
 }
 const portalLink = path => safeUrl(process.env.FORNTEND_URL, path);
-const websiteLink = path => safeUrl(process.env.PORTFOLIO_WEBSITE_URL, path);
+const websiteLink = path => safeUrl(process.env.WEBSITE_URL || process.env.PORTFOLIO_WEBSITE_URL, path);
 
 const KNOWN_PLACEHOLDERS = new Set([
   'name', 'customerName', 'email', 'customerEmail', 'phone',
   'amount', 'invoiceAmount', 'packageTotal', 'paidAmount', 'remainingAmount', 'paymentType', 'price', 'total', 'totalValue', 'invoiceNumber',
   'dueDate', 'graceDays', 'graceEndDate',
-  'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink', 'link', 'orderLink',
+  'invoiceLink', 'projectLink', 'packageLink', 'planLink', 'portalLink', 'checkoutLink', 'link', 'orderLink',
   'project', 'plan', 'planName', 'package', 'packageName', 'duration', 'period',
   'progress', 'remainingLimit', 'workStatus',
   'rejectionReason', 'reason',
@@ -1456,7 +1464,7 @@ function resolveElapsedDaysText({ order, invoice, dueInst, now }) {
   return formatDayCount(Math.max(0, Math.floor((nowMs - anchorMs) / DAY)));
 }
 
-function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, event = null, action = '', clientCredentials = '', now = new Date() } = {}) {
+function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, packageStart = null, event = null, action = '', clientCredentials = '', now = new Date() } = {}) {
   const planName =
     order?.salesPackage?.packageName ||
     order?.salesPackage?.name ||
@@ -1465,15 +1473,18 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     order?.projectSnapshot?.salesAgreement?.package?.name ||
     order?.servicePlanSnapshot?.serviceName ||
     order?.orderItems?.[0]?.name ||
+    packageStart?.packageSnapshot?.name ||
+    event?.details?.itemName ||
     '';
   const packageSlug = String(
     order?.salesPackage?.packageSlug || order?.salesPackage?.slug || order?.salesPackage?.packageId ||
-    order?.servicePlanSnapshot?.packageSlug || '',
+    order?.servicePlanSnapshot?.packageSlug ||
+    (packageStart?.itemType !== 'plan' ? packageStart?.packageId : '') || '',
   ).trim();
   const months = order?.salesPackage?.months || order?.serviceBillingCycleMonths || order?.servicePlanSnapshot?.selectedBillingCycleMonths;
   const duration = months ? `${months} month${months > 1 ? 's' : ''}` : '';
   const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
-  const fallbackAmount = event?.details?.amount ?? transaction?.amount ?? null;
+  const fallbackAmount = event?.details?.amount ?? transaction?.amount ?? packageStart?.packageSnapshot?.quote?.dueNow ?? packageStart?.packageSnapshot?.price ?? null;
   const hasExplicitAmount = Boolean(invoice || dueInst || (fallbackAmount !== null && fallbackAmount !== undefined && Number.isFinite(Number(fallbackAmount))));
   const invoiceAmount = invoice
     ? (action === 'payment.received' ? Number(invoice.amount || 0) : Number(invoice.amount - (invoice.amountPaid || 0)))
@@ -1527,8 +1538,11 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
   const projectLink = detailLink;
   const planLink = detailLink;
   const packageLink = packageSlug ? websiteLink(`/package/${encodeURIComponent(packageSlug)}`) : '';
+  const checkoutLink = packageStart?.resumePath
+    ? websiteLink(packageStart.resumePath)
+    : (event?.details?.resumePath ? websiteLink(event.details.resumePath) : '');
   const rootPortalLink = portalLink('/');
-  const primaryLink = invoiceLink || detailLink || rootPortalLink;
+  const primaryLink = checkoutLink || invoiceLink || detailLink || rootPortalLink;
   const resolvedPlan = planName || 'Package';
   return {
     name: client?.name || 'Customer',
@@ -1570,6 +1584,7 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     projectLink,
     planLink,
     packageLink,
+    checkoutLink,
     orderLink: projectLink || planLink,
     portalLink: rootPortalLink,
     link: primaryLink,
@@ -1586,12 +1601,12 @@ async function dispatchRun(runId, now = new Date()) {
   try {
     const check = await stillValid(run, now);
     if (!check.ok) { await finish('cancelled', { reason: check.reason }); return 'cancelled'; }
-    const { client, invoice, order, transaction, contacts } = check;
+    const { client, invoice, order, transaction, packageStart, contacts } = check;
     const needsCredentials = /clientCredentials/i.test(`${run.subject || ''} ${run.text || ''}`);
     const clientCredentials = needsCredentials
       ? await require('./clientCredentialsFormatter').resolveClientCredentialsText(client)
       : '';
-    const values = buildActionMessageValues({ client, invoice, order, transaction, action: run.action, clientCredentials, now });
+    const values = buildActionMessageValues({ client, invoice, order, transaction, packageStart, action: run.action, clientCredentials, now });
     const { render } = require('./emailMarkup');
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);
@@ -1881,6 +1896,7 @@ async function planProjectedMonthlyRuns(trailId = null) {
 
 async function processActionRules(now = new Date(), { plan = true } = {}) {
   if (!enabled()) return { enabled: false };
+  await require('./packageStart').processAbandonedCheckouts(now).catch(err => console.error('[abandoned checkouts]', err.message));
   const events = await processEvents();
   const projected = plan ? await planProjectedMonthlyRuns() : 0;
   const renewalCron = require('../cron/servicePlanRenewalCron');

@@ -100,6 +100,7 @@ const startPlanForClient = handle('Failed to start the plan', async (req, res) =
     }));
   });
   // Paid first cycle: approves the order, starts the cycle and tells the client.
+  await require('../../helpers/packageStart').closeOnProject({ order }).catch(err => console.error('[admin plan checkout close]', err.message));
   const settled = await settleServiceCycle({ orderId: order._id, invoice });
   res.status(201).json({ message: 'Plan started for the client', success: true, error: false, data: { orderId: settled._id, invoiceId: invoice._id, finalPrice } });
 });
