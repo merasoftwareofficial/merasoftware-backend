@@ -22,6 +22,24 @@ function content(input, { fields = FIELDS, allowEmpty = false } = {}) {
       ? { type: 'emailVariable', attrs: { key: 'name' }, ...(child.marks ? { marks: child.marks } : {}) }
       : { type: 'text', text: part, ...(child.marks ? { marks: child.marks } : {}) }));
   }
+  const hasBold = item => Array.isArray(item?.marks) && item.marks.some(m => m.type === 'bold');
+  function stripLegacyBoldStars(children) {
+    const out = children.map(item => ({ ...item }));
+    for (let i = 0; i < out.length; i++) {
+      if (!hasBold(out[i])) continue;
+      let j = i;
+      while (j + 1 < out.length && hasBold(out[j + 1])) j++;
+      const prev = i > 0 ? out[i - 1] : null;
+      const next = j + 1 < out.length ? out[j + 1] : null;
+      if (prev?.type === 'text' && !hasBold(prev) && prev.text.endsWith('*') &&
+          next?.type === 'text' && !hasBold(next) && next.text.startsWith('*')) {
+        prev.text = prev.text.slice(0, -1);
+        next.text = next.text.slice(1);
+      }
+      i = j;
+    }
+    return out.filter(item => item.type !== 'text' || item.text.length > 0);
+  }
   function node(value, depth = 0) {
     if (!value || depth > 12 || ++size > 4000) fail('Message is too large.');
     const { type } = value;
@@ -38,11 +56,12 @@ function content(input, { fields = FIELDS, allowEmpty = false } = {}) {
     if (type === 'hardBreak') return { type };
     const allowedChildren = { doc: ['paragraph', 'bulletList'], paragraph: ['text', 'emailVariable', 'hardBreak'], bulletList: ['listItem'], listItem: ['paragraph', 'bulletList'] };
     if (!allowedChildren[type] || !Array.isArray(value.content)) fail('Invalid message document.');
-    const children = value.content.flatMap(child => {
+    const rawChildren = value.content.flatMap(child => {
       if (!allowedChildren[type].includes(child.type)) fail('Unsupported message structure.');
       const built = node(child, depth + 1);
       return type === 'paragraph' ? expandNameTokens(built) : [built];
     });
+    const children = type === 'paragraph' ? stripLegacyBoldStars(rawChildren) : rawChildren;
     return { type, content: children };
   }
   if (input?.type !== 'doc') fail('Write a message first.');

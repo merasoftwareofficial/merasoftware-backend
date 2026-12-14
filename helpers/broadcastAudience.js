@@ -142,15 +142,19 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
       .lean(),
     contactBlocks(),
   ]);
-  const clientIds = leads.some(r => r.convertedToUserId)
-    ? new Set((await require('../models/userModel').find({ _id: { $in: leads.map(r => r.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id').lean()).map(r => String(r._id)))
+  const clientRows = leads.some(r => r.convertedToUserId)
+    ? await require('../models/userModel').find({ _id: { $in: leads.map(r => r.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id name').lean()
     : null;
+  const clientIds = clientRows ? new Set(clientRows.map(r => String(r._id))) : null;
+  const clientNames = clientRows ? new Map(clientRows.map(r => [String(r._id), String(r.name || '').trim()])) : null;
   const { isAccountEmail } = require('./emailValidator');
   const rows = [];
   for (const lead of leads) {
     const isClientLead = Boolean(lead.convertedToUserId);
     const activeClient = !isClientLead || (clientIds && clientIds.has(String(lead.convertedToUserId)));
-    const displayName = hasConfirmedName(lead) ? lead.name : (lead.nameFromWhatsapp || '');
+    const clientName = isClientLead && clientNames ? clientNames.get(String(lead.convertedToUserId)) || '' : '';
+    const confirmedName = resolveRecipientName(lead, { userName: clientName });
+    const displayName = confirmedName || lead.nameFromWhatsapp || '';
     const phone = normalizePhone(lead.phone);
     const alt = altSendingEnabled() ? usableAlt(lead.altPhone, lead.phone) : null;
     const email = String(lead.email || '').trim().toLowerCase();
@@ -170,7 +174,7 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
     rows.push({
       leadId: String(lead._id),
       name: displayName,
-      nameConfirmed: hasConfirmedName(lead),
+      nameConfirmed: Boolean(confirmedName),
       kind: isClientLead ? 'Client' : 'Lead',
       status: isClientLead ? leadStatusLabel(lead.clientBehaviour || 'Contacted') : leadStatusLabel(lead.status),
       phone: lead.phone || '',

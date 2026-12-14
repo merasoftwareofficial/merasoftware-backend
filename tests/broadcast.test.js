@@ -520,7 +520,7 @@ test('multi-group audience combines groups, deduplicates overlapping contacts, a
   assert.equal(await eligible(stored.audience, { leadId: l1._id, phone: '919876543210', channel: 'whatsapp' }), null);
 });
 
-test('bold {{name}} stored as text node normalizes to emailVariable; offer_campaign falls back to "there" and WhatsApp title prefers body', async () => {
+test('bold {{name}} stored as text node with legacy flanking stars normalizes cleanly; offer_campaign falls back to "there" and WhatsApp title prefers body', async () => {
   await Lead.create([
     { name: 'Sahilpreet Kaur', phone: '9876543210', status: 'OfferSubscription', offerSubscribedAt: new Date() },
     { name: '', phone: '9876543211', status: 'OfferSubscription', offerSubscribedAt: new Date() },
@@ -530,9 +530,12 @@ test('bold {{name}} stored as text node normalizes to emailVariable; offer_campa
     content: [{
       type: 'paragraph',
       content: [
-        { type: 'text', text: 'Hi ' },
+        { type: 'text', text: 'Hi *' },
         { type: 'text', text: '{{name}}', marks: [{ type: 'bold' }] },
-        { type: 'text', text: ', Digital Blast Offer is live!' },
+        { type: 'text', text: '*, ' },
+        { type: 'text', text: '*' },
+        { type: 'text', text: 'Digital Blast Offer', marks: [{ type: 'bold' }] },
+        { type: 'text', text: '* is live!' },
       ],
     }],
   };
@@ -549,8 +552,8 @@ test('bold {{name}} stored as text node normalizes to emailVariable; offer_campa
   await dispatch();
   const rows = await Queue.find({ status: 'pending' }).sort({ to: 1 }).lean();
   assert.equal(rows.length, 2);
-  assert.match(rows[0].text, /^Hi \*Sahilpreet Kaur\*, Digital Blast Offer is live!/);
-  assert.match(rows[1].text, /^Hi \*there\*, Digital Blast Offer is live!/);
+  assert.match(rows[0].text, /^Hi \*Sahilpreet Kaur\*, \*Digital Blast Offer\* is live!/);
+  assert.match(rows[1].text, /^Hi \*there\*, \*Digital Blast Offer\* is live!/);
   const hist = await require('../helpers/broadcastService').history();
   assert.match(hist[0].title, /^Hi Recipient, Digital Blast Offer is live!/);
 });

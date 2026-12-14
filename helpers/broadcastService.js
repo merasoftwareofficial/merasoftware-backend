@@ -199,10 +199,15 @@ async function testSend(input, userId) {
   }
   if (testPhone) {
     const { enqueueWhatsApp } = require('./whatsappQueue');
-    for (const part of parts) {
+    const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter } = require('./offerOptOut');
+    const optOutFooter = formatWhatsAppFooter(await getOptOutSettings());
+    for (let idx = 0; idx < parts.length; idx++) {
+      const part = parts[idx];
+      const isLastPart = idx >= parts.length - 1;
+      const text = isLastPart ? appendWhatsAppFooter(part.text, optOutFooter, part.media ? 1024 : 60000) : part.text;
       await enqueueWhatsApp({
         to: testPhone,
-        text: part.text,
+        text,
         ...(part.media ? { media: part.media } : {}),
         event: 'broadcast.manual',
         application: 'website',
