@@ -680,6 +680,7 @@ function buildSyncablePackageFields(pkg) {
         graceUploadLimit: pkg.monthly.graceUploadLimit ?? null,
         preDueReminderDays: pkg.monthly.preDueReminderDays ?? null,
         graceReminderDays: pkg.monthly.graceReminderDays ?? null,
+        graceEndAction: pkg.monthly.graceEndAction === 'keep_active' ? 'keep_active' : 'pause_and_expire',
       }
     : null;
   return {
@@ -694,6 +695,7 @@ function buildSyncablePackageFields(pkg) {
     inactivityCountdownDays: pkg.inactivityCountdownDays !== undefined && pkg.inactivityCountdownDays !== null
       ? Number(pkg.inactivityCountdownDays)
       : 3,
+    ...(pkg.paymentRule?.mode === 'advance' ? { overdueDeactivateDays: Number(pkg.paymentRule.overdueDeactivateDays || 0) } : {}),
     ...(monthly ? { monthly } : {}),
   };
 }
@@ -714,6 +716,12 @@ function applySyncableFieldsToPackageSnapshot(existingPkg, syncable) {
   };
   if (syncable.monthly) {
     next.monthly = { ...(existingPkg.monthly || {}), ...syncable.monthly };
+  }
+  if (existingPkg.paymentRule?.mode === 'advance' && syncable.overdueDeactivateDays !== undefined) {
+    const nextRule = { ...existingPkg.paymentRule };
+    if (syncable.overdueDeactivateDays > 0) nextRule.overdueDeactivateDays = syncable.overdueDeactivateDays;
+    else delete nextRule.overdueDeactivateDays;
+    next.paymentRule = nextRule;
   }
   return next;
 }

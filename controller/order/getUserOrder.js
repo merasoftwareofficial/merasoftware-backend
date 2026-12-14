@@ -50,9 +50,7 @@ const getUserOrders = async (req, res) => {
                 }]
                 : []),
         ];
-        const pendingApprovalOrderIds = orders
-            .filter((o) => o.orderVisibility === 'pending-approval')
-            .map((o) => o._id);
+        const allOrderIds = orders.map((o) => o._id);
         const [unpaidInvoices, beforeDueRules, pendingPaymentTxns] = await Promise.all([
             invoiceFilters.length
                 ? invoiceModel
@@ -62,9 +60,9 @@ const getUserOrders = async (req, res) => {
                     .lean()
                 : [],
             orders.length ? loadBeforeDueRules() : [],
-            pendingApprovalOrderIds.length
+            allOrderIds.length
                 ? transactionModel
-                    .find({ orderId: { $in: pendingApprovalOrderIds }, status: 'pending', type: 'payment' })
+                    .find({ orderId: { $in: allOrderIds }, status: 'pending', type: 'payment' })
                     .select('orderId')
                     .lean()
                 : [],

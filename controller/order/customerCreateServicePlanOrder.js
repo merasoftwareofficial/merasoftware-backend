@@ -369,9 +369,21 @@ const customerCreateServicePlanOrder = async (req, res) => {
       await settleServiceCycle({ orderId: order._id, invoice });
     }
     // Client "payment submitted" (UPI part) and the admin's copy; Off until turned On (plan.md 4.1).
-    await require('../../helpers/servicePlanNotifications').preparePurchaseMails(order._id, {
-      walletPaid, upiPending, upiReference: upiPart > 0 ? paymentDetails.upiTransactionId : '',
+    if (upiPending > 0) {
+      await require('../../helpers/actionEvents').orderUpiPending(order, upiPending).catch(err => console.error('[action order.upi_pending]', err.message));
+    }
+    const trailHandlesUpiPending = upiPending > 0 && await require('../../models/communicationActionRuleModel').exists({
+      trailId: { $ne: null },
+      startMode: { $in: [null, 'event'] },
+      $or: [{ action: 'order.upi_pending' }, { actions: 'order.upi_pending' }],
+      enabled: true,
+      control: { $in: ['auto', 'review'] },
     });
+    if (!trailHandlesUpiPending) {
+      await require('../../helpers/servicePlanNotifications').preparePurchaseMails(order._id, {
+        walletPaid, upiPending, upiReference: upiPart > 0 ? paymentDetails.upiTransactionId : '',
+      });
+    }
 
     return res.status(201).json({
       message: "Service plan purchased successfully",
