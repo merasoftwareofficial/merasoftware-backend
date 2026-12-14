@@ -1130,7 +1130,18 @@ const uploadDownloaded = (record, { downloadedBy = null } = {}) =>
     ...(downloadedBy ? { downloadedBy: id(downloadedBy) } : {}),
   });
 
-const orderUpiPending = (order, { txId = null } = {}) => {
+const hasActiveTrail = async (action) => {
+  if (!action) return false;
+  return Boolean(await require('../models/communicationActionRuleModel').exists({
+    trailId: { $ne: null },
+    startMode: { $in: [null, 'event'] },
+    $or: [{ action }, { actions: action }],
+    enabled: true,
+    control: { $in: ['auto', 'review'] },
+  }));
+};
+
+const orderUpiPending = (order, { txId = null, amount = null } = {}) => {
   if (!order?._id) return Promise.resolve(false);
   return emitAction('order.upi_pending', {
     key: txId ? `order.upi_pending:${id(order._id)}:${id(txId)}` : `order.upi_pending:${id(order._id)}`,
@@ -1138,6 +1149,7 @@ const orderUpiPending = (order, { txId = null } = {}) => {
     clientId: order.userId?._id || order.userId || null,
     orderId: order._id,
     matchKeys: [`order:${id(order._id)}`],
+    ...(Number.isFinite(Number(amount)) && Number(amount) > 0 ? { details: { amount: Number(amount) } } : {}),
   });
 };
 
@@ -1558,6 +1570,7 @@ module.exports = {
   leadMessageSent,
   uploadCompleted,
   uploadDownloaded,
+  hasActiveTrail,
   orderUpiPending,
   invoiceResent,
   invoiceManualReminder,

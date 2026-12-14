@@ -361,7 +361,10 @@ const customerCreateCustomProjectOrder = async (req, res) => {
 
     await require('../../helpers/actionEvents').projectCreated(order).catch(err => console.error('[action project.created]', err.message));
     if (upiPending > 0) {
-      await require('../../helpers/actionEvents').orderUpiPending(order, upiPending).catch(err => console.error('[action order.upi_pending]', err.message));
+      await require('../../helpers/actionEvents').orderUpiPending(order, {
+        txId: upiTransaction?._id || linkedTransactionIds[0] || null,
+        amount: upiPending,
+      }).catch(err => console.error('[action order.upi_pending]', err.message));
     }
     if (order.orderVisibility === 'approved') {
       await require('../../helpers/actionEvents').planStarted(order).catch(err => console.error('[action plan.started]', err.message));

@@ -338,8 +338,9 @@ const customerCreateServicePlanOrder = async (req, res) => {
 
     // UPI portion — pending admin approval, linked to the invoice so approving it
     // later settles that SAME invoice instead of leaving it partially paid forever.
+    let upiTransaction = null;
     if (upiPart > 0) {
-      const upiTransaction = await createPaymentTransaction({
+      upiTransaction = await createPaymentTransaction({
         userId,
         transactionId: parentTxnId,
         amount: upiPart,
@@ -370,20 +371,14 @@ const customerCreateServicePlanOrder = async (req, res) => {
     }
     // Client "payment submitted" (UPI part) and the admin's copy; Off until turned On (plan.md 4.1).
     if (upiPending > 0) {
-      await require('../../helpers/actionEvents').orderUpiPending(order, upiPending).catch(err => console.error('[action order.upi_pending]', err.message));
+      await require('../../helpers/actionEvents').orderUpiPending(order, {
+        txId: upiTransaction?._id || linkedTransactionIds[0] || null,
+        amount: upiPending,
+      }).catch(err => console.error('[action order.upi_pending]', err.message));
     }
-    const trailHandlesUpiPending = upiPending > 0 && await require('../../models/communicationActionRuleModel').exists({
-      trailId: { $ne: null },
-      startMode: { $in: [null, 'event'] },
-      $or: [{ action: 'order.upi_pending' }, { actions: 'order.upi_pending' }],
-      enabled: true,
-      control: { $in: ['auto', 'review'] },
+    await require('../../helpers/servicePlanNotifications').preparePurchaseMails(order._id, {
+      walletPaid, upiPending, upiReference: upiPart > 0 ? paymentDetails.upiTransactionId : '',
     });
-    if (!trailHandlesUpiPending) {
-      await require('../../helpers/servicePlanNotifications').preparePurchaseMails(order._id, {
-        walletPaid, upiPending, upiReference: upiPart > 0 ? paymentDetails.upiTransactionId : '',
-      });
-    }
 
     return res.status(201).json({
       message: "Service plan purchased successfully",
