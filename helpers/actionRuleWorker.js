@@ -8,7 +8,7 @@ const Order = require('../models/orderProductModel');
 const User = require('../models/userModel');
 const Lead = require('../models/leadModel');
 const { ACTIONS, enabled, expandTriggerAliases } = require('./actionEvents');
-const { SELECTABLE_LEAD_STATUSES, WON } = require('./leadStatuses');
+const { SELECTABLE_LEAD_STATUSES, WON, OFFER_SUBSCRIPTION, UNSUBSCRIBED, DEAD, NEGATIVE, WRONG } = require('./leadStatuses');
 const { teamContacts, teamRecipients } = require('./teamContacts');
 const { resolveDueDaysFromOrder, resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueDate');
 const { render } = require('./emailMarkup');
@@ -1404,6 +1404,54 @@ async function executeSystemActions(run, check, values, render, now = new Date()
           { $push: { followUps: { note, badge: leadStatus, date: now, createdAt: now } } },
         );
         summary.push('Lead note added');
+      }
+    } else if (key === 'offer.subscribe') {
+      let targetLead = null;
+      if (run.clientId) {
+        targetLead = await Lead.findOne({ deletedAt: null, convertedToUserId: run.clientId }).sort({ updatedAt: -1 }).lean();
+        if (!targetLead && check.client) {
+          await require('./wonLead').ensureWonLead(check.client).catch(() => null);
+          targetLead = await Lead.findOne({ deletedAt: null, convertedToUserId: run.clientId }).sort({ updatedAt: -1 }).lean();
+        }
+      } else if (lead?._id) {
+        targetLead = await Lead.findOne({ _id: lead._id, deletedAt: null }).lean();
+      }
+      if (!targetLead) {
+        summary.push('Offer subscription skipped (no lead record)');
+      } else {
+        const isClientLead = Boolean(targetLead.convertedToUserId);
+        const optedOut = isClientLead
+          ? [UNSUBSCRIBED, DEAD, NEGATIVE].includes(targetLead.clientBehaviour)
+          : [UNSUBSCRIBED, DEAD, NEGATIVE, WRONG].includes(targetLead.status);
+        if (optedOut) {
+          summary.push('Offer subscription skipped (opted out)');
+        } else if (targetLead.offerSubscribedAt) {
+          summary.push('Already subscribed to Offer Updates');
+        } else {
+          const nextStatus = (!isClientLead && targetLead.status !== WON) ? OFFER_SUBSCRIPTION : targetLead.status;
+          const setFields = {
+            offerSubscribedAt: now,
+            ...(!isClientLead && targetLead.status !== WON ? { status: OFFER_SUBSCRIPTION } : {}),
+          };
+          await Lead.updateOne(
+            { _id: targetLead._id },
+            {
+              $set: setFields,
+              $push: {
+                followUps: {
+                  note: 'Subscribed to Offer Updates automatically by System Action.',
+                  badge: nextStatus || WON,
+                  date: now,
+                  createdAt: now,
+                },
+              },
+            },
+          );
+          await require('./actionEvents')
+            .subscriptionUpdated({ ...targetLead, ...setFields }, { created: false, originSurface: 'System' })
+            .catch(() => {});
+          summary.push('Subscribed to Offer Updates');
+        }
       }
     } else if (key === 'reminders.stop_all') {
       const targets = [

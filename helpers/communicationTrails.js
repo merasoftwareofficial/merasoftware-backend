@@ -136,6 +136,7 @@ function normalizeInstantBlock(raw = {}) {
     conditionPolicy: src.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
     client: normalizeMessageBlock(src.client),
     admin: normalizeMessageBlock(src.admin),
+    systemActions: normalizeSystemActions(src.systemActions).filter(a => a.key !== 'stage.continue'),
     ...normalizeConditionFields(src),
   };
 }
@@ -357,7 +358,26 @@ function actorsForTriggers(triggerKeys = []) {
 }
 
 function compileInstant(instant, actionsList, scopeObj, actionControls, out, stageMeta = { stageId: 0, startMode: 'event' }) {
-  if (!instant || instant.audience === 'off') return;
+  if (!instant) return;
+  const instPolicy = instant.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
+  const condFields = mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues);
+  const instantSystemActions = normalizeSystemActions(instant.systemActions).filter(a => a.key !== 'stage.continue');
+  if (instantSystemActions.length > 0) {
+    const sysControl = (typeof actionControls === 'object' && actionControls?.enabled === false) || actionControls === 'off'
+      ? 'off'
+      : 'auto';
+    outPushStartActions(out, {
+      stageMeta,
+      stageTriggers: actionsList,
+      stageScope: scopeObj,
+      onStartActions: instantSystemActions,
+      onStartConditionPolicy: instPolicy,
+      condFields,
+      stopOn: [],
+      control: sysControl,
+    });
+  }
+  if (instant.audience === 'off') return;
   const ctrls = typeof actionControls === 'string'
     ? { admin: actionControls, user: actionControls }
     : (actionControls || { admin: 'auto', user: 'auto' });
@@ -380,8 +400,6 @@ function compileInstant(instant, actionsList, scopeObj, actionControls, out, sta
   if (!variants.length) return;
   const targets = instant.audience === 'both' ? ['client', 'admin'] : [instant.audience];
   const compiledActions = expandTriggerAliases(actionsList);
-  const instPolicy = instant.conditionPolicy === 'force_trail' ? 'force_trail' : 'package_default';
-  const condFields = mapCondition(instant.condition, instant.conditionValue, instant.conditions, instant.conditionValues);
   for (const who of targets) {
     const msg = who === 'client' ? instant.client : instant.admin;
     const def = defaultTemplateOf(msg);
@@ -572,7 +590,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
   }
 }
 
-function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStartActions, onStartConditionPolicy = 'package_default', stopOn, control }) {
+function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStartActions, onStartConditionPolicy = 'package_default', condFields = null, stopOn, control }) {
   const compiledActions = expandTriggerAliases(stageTriggers);
   out.push(cleanRule({
     kind: 'system_action',
@@ -582,7 +600,7 @@ function outPushStartActions(out, { stageMeta, stageTriggers, stageScope, onStar
     action: compiledActions[0],
     audience: 'customer',
     conditionPolicy: onStartConditionPolicy === 'force_trail' ? 'force_trail' : 'package_default',
-    condition: 'anytime',
+    ...(condFields || { condition: 'anytime' }),
     baseDate: 'trigger_date',
     timeoutAfterDays: 0,
     anchorStep: { timingRef: 'after_action', unit: 'days', days: 0, hours: 0 },

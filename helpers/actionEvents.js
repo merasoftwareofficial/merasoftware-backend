@@ -34,7 +34,7 @@ const PLAN_PURCHASE_CONDITIONS = [
 const PLAN_ACTIVE_CONDITIONS = PLAN_PURCHASE_CONDITIONS;
 
 const FLOW_ONLY_ACTIONS = ['stage.continue', 'reminders.stop_all'];
-const CRM_FLOW_ACTIONS = ['stage.continue', 'reminders.stop_all', 'lead.create', 'lead.change_stage', 'lead.add_note'];
+const CRM_FLOW_ACTIONS = ['stage.continue', 'reminders.stop_all', 'lead.create', 'lead.change_stage', 'lead.add_note', 'offer.subscribe'];
 const PAYMENT_ACTIONS = [...CRM_FLOW_ACTIONS, 'plan.deactivation_countdown', 'plan.expire', 'plan.stop_renewal'];
 const PLAN_ACTIONS = [...CRM_FLOW_ACTIONS, 'plan.deactivation_countdown', 'plan.pause', 'plan.expire', 'plan.stop_renewal'];
 const PLAN_EXPIRED_ACTIONS = [...CRM_FLOW_ACTIONS, 'plan.stop_renewal'];

@@ -242,6 +242,15 @@ function buildSystemActionCatalog() {
       ],
     },
     {
+      key: 'offer.subscribe',
+      label: 'Add Client / Lead to Offer Subscription',
+      group: 'Leads & CRM',
+      description: 'Adds the client (keeping Won status) or lead to Offer Subscription by setting offerSubscribedAt, so they receive future Offer Campaigns. Skips anyone already subscribed or opted out.',
+      entityTypes: ['*'],
+      usableIn: ['escalation', 'stage_start'],
+      controls: [],
+    },
+    {
       key: 'reminders.stop_all',
       label: 'Stop All Other Scheduled Reminders',
       group: 'Trail Flow',
