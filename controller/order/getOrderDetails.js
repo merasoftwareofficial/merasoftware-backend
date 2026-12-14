@@ -251,7 +251,10 @@ const getOrderDetails = async (req, res) => {
             portalUploads: order.isServicePlan ? null : projectAllowsUploads(order),
             hasPendingPayment: Boolean(pendingPaymentTransaction),
             pendingPayment: pendingPaymentTransaction || null,
-            serviceInvoices,
+            serviceInvoices: require('../../helpers/customerInvoices').attachPendingPaymentToInvoices(
+                serviceInvoices,
+                pendingPaymentTransaction ? [pendingPaymentTransaction] : [],
+            ),
             linkedServices,
             complimentaryUpgrades,
             // "Allowed right now" for a plan (helpers/serviceAllowance.js); null for a project.
