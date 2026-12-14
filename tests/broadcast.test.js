@@ -572,3 +572,38 @@ test('stopping an active campaign cancels remaining pending recipients and queue
   assert.equal(await Recipient.countDocuments({ broadcastId: run.id, state: 'cancelled' }), 2);
   assert.equal(await Queue.countDocuments({ status: 'cancelled' }), 2);
 });
+
+test('offer_targets:<slug> deduplicates with OfferSubscription, enforces eligible() on single group, and STOP removes OfferTarget', async () => {
+  const Target = require('../models/offerTargetModel');
+  const { audience, eligible } = require('../helpers/broadcastAudience');
+  const { unsubscribeByPhone } = require('../helpers/offerOptOut');
+  const [subOnly, both, targetOnly, outsider] = await Lead.create([
+    { name: 'Sub Only', phone: '9876540001', status: 'OfferSubscription', offerSubscribedAt: new Date() },
+    { name: 'In Both', phone: '9876540002', status: 'OfferSubscription', offerSubscribedAt: new Date() },
+    { name: 'Reserved Only', phone: '9876540003', status: 'Reservation' },
+    { name: 'Outsider', phone: '9876540004', status: 'Contacted' },
+  ]);
+  await Target.create([
+    { leadId: both._id, offerSlug: 'digital-boost-deal', offerTitle: 'Digital Boost Deal', stage: 'Reservation' },
+    { leadId: targetOnly._id, offerSlug: 'digital-boost-deal', offerTitle: 'Digital Boost Deal', stage: 'Reservation' },
+  ]);
+
+  // Combined audience: all 3 eligible, zero duplicates for `both`
+  const combined = await audience('leads:OfferSubscription,offer_targets:digital-boost-deal', { channel: 'whatsapp' });
+  assert.equal(combined.count, 3);
+  assert.deepEqual(
+    combined.recipients.map(r => String(r.leadId)).sort(),
+    [String(subOnly._id), String(both._id), String(targetOnly._id)].sort()
+  );
+
+  // Single-group eligible() must NOT match an outsider lead
+  assert.ok(await eligible('offer_targets:digital-boost-deal', { leadId: targetOnly._id, phone: '919876540003', channel: 'whatsapp' }));
+  assert.equal(await eligible('offer_targets:digital-boost-deal', { leadId: outsider._id, phone: '919876540004', channel: 'whatsapp' }), null);
+
+  // STOP / unsubscribe deletes OfferTarget and blocks further sends
+  await unsubscribeByPhone('919876540002');
+  assert.equal(await Target.countDocuments({ leadId: both._id }), 0);
+  const afterStop = await audience('leads:OfferSubscription,offer_targets:digital-boost-deal', { channel: 'whatsapp' });
+  assert.equal(afterStop.count, 2);
+  assert.equal(await eligible('offer_targets:digital-boost-deal', { leadId: both._id, phone: '919876540002', channel: 'whatsapp' }), null);
+});

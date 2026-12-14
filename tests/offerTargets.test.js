@@ -362,7 +362,7 @@ test('a client can move in an offer while Matured stays; editing an offer line f
   assert.equal((await stored(won._id)).status, 'Won');
   assert.equal((await follow(won._id, { badge: 'Won' })).status, 200, 'a general line on a Matured lead still works');
 });
-test('Bought this offer: a client only; the Won lead stays, and Matured is final for that offer', async () => {
+test('Bought this offer: a client only; logs purchase on timeline and removes them from target audience', async () => {
   const user = await client();
   const won = await ensureWonLead(user, admin._id);
   const target = await Target.create({ leadId: won._id, offerSlug: SLUG, offerTitle: 'One' });
@@ -372,22 +372,27 @@ test('Bought this offer: a client only; the Won lead stays, and Matured is final
   assert.equal(refused.status, 409);
   assert.match(refused.message, /Convert/);
   assert.equal((await call(`/api/offer-targets/people/${target._id}/bought`)).status, 200);
-  assert.equal((await Target.findById(target._id)).stage, 'Won');
+  assert.equal(await Target.findById(target._id), null, 'bought person is removed from target audience');
   assert.equal((await stored(won._id)).status, 'Won');
-  assert.equal((await call(`/api/offer-targets/people/${target._id}/stage`, 'PATCH', { stage: 'Negative' })).status, 409);
+  assert.ok((await stored(won._id)).followUps.some(line => /Bought One\./.test(line.note)));
+  assert.equal((await call(`/api/offer-targets/people/${target._id}/stage`, 'PATCH', { stage: 'Negative' })).status, 404);
   assert.equal((await call(`/api/offer-targets/people/${other._id}/stage`, 'PATCH', { stage: 'Won' })).status, 400);
   assert.equal((await call(`/api/offer-targets/people/${other._id}/stage`, 'PATCH', { stage: 'Positive' })).status, 200);
+  assert.equal((await call(`/api/offer-targets/people/${other._id}`, 'DELETE')).status, 200);
+  assert.equal(await Target.findById(other._id), null, 'DELETE removes person from target audience');
 });
-test('a converted lead keeps its offer, the lead page lists offers and the block, and a purge removes targets', async () => {
+test('a converted lead keeps its offer until bought, and a purge removes remaining targets', async () => {
   const open = await lead({ phone: '9000000071', email: 'keep@example.test' });
   const target = await Target.create({ leadId: open._id, offerSlug: SLUG, offerTitle: 'One', stage: 'Positive' });
+  await Target.create({ leadId: open._id, offerSlug: 'other-offer', offerTitle: 'Two', stage: 'Positive' });
   assert.equal((await call(`/admin/leads/${open._id}/convert`, 'POST', {})).status, 200);
   assert.equal((await call(`/api/offer-targets/people/${target._id}/bought`)).status, 200);
   const detail = (await call(`/admin/leads/${open._id}`, 'GET')).data;
-  assert.equal(detail.offerTargets[0].stage, 'Won');
+  assert.equal(detail.offerTargets.length, 1);
+  assert.equal(detail.offerTargets[0].offerSlug, 'other-offer');
   assert.equal(detail.contactBlock, null);
   await Lead.updateOne({ _id: open._id }, { deletedAt: new Date() });
-  assert.equal((await call(`/api/offer-targets/offers/${SLUG}`, 'GET')).data.counts.total, 0, 'a trashed lead does not count');
+  assert.equal((await call('/api/offer-targets/offers/other-offer', 'GET')).data.counts.total, 0, 'a trashed lead does not count');
   assert.equal((await call(`/trash/lead/${open._id}`, 'DELETE')).status, 200);
   assert.equal(await Target.countDocuments(), 0);
 });

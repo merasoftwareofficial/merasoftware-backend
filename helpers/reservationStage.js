@@ -43,14 +43,14 @@ async function onReserved(row, { session } = {}) {
   return lead.status !== RESERVATION ? lead._id : null;
 }
 
-/** Inside the project-creation transaction: the offer this project was made on is Matured for the person. */
+/** Inside the project-creation transaction: log the purchase on the lead timeline and remove them from this offer's target audience. */
 async function onProjectAttached(row, { session, actor = null } = {}) {
   const lead = await require('./reservationStart').leadFor(row, session);
   if (!lead) return false;
   const now = new Date();
-  const changed = await setOfferStage(lead, row, WON, { session, extra: { boughtAt: now, boughtBy: actor } });
-  if (changed) await Lead.updateOne({ _id: lead._id }, { $push: { followUps: line(`Bought ${title(row)}: a project was created on the reservation.`, WON, row.offerSlug, now) } }, { session });
-  return changed;
+  await Target.deleteMany({ leadId: lead._id, offerSlug: row.offerSlug }, { session });
+  await Lead.updateOne({ _id: lead._id }, { $push: { followUps: line(`Bought ${title(row)}: a project was created on the reservation.`, WON, row.offerSlug, now) } }, { session });
+  return true;
 }
 
 /** Another reservation of this person still running (paused ones count). */

@@ -152,17 +152,21 @@ async function setStage(id, stage, actor) {
   return target;
 }
 
-/** Client: only this offer goes Matured, and their Won lead stays as it is. Anyone else must become a client first, through the normal Convert. */
+/** Client: logs the purchase on the lead timeline and removes them from this offer's target audience. Anyone else must become a client first, through the normal Convert. */
 async function markBought(id, actor) {
   const { target, lead } = await loadTarget(id);
-  if (target.stage === WON) return target;
   if (!lead.convertedToUserId) fail('Convert this lead to a client first: open the lead and use Convert to Client. It needs a name, phone and valid email.', 409);
-  target.stage = WON;
-  target.boughtAt = new Date();
-  target.boughtBy = actor;
-  await target.save();
+  await Target.deleteOne({ _id: target._id });
   await Lead.updateOne({ _id: lead._id }, { $push: { followUps: line(`Bought ${target.offerTitle}.`, WON, actor, target.offerSlug) } });
-  return target;
+  return { removed: true, bought: true, offerSlug: target.offerSlug, offerTitle: target.offerTitle };
+}
+
+/** Removes a person from this offer's target audience and logs a line on the lead timeline. */
+async function removePerson(id, actor) {
+  const { target, lead } = await loadTarget(id);
+  await Target.deleteOne({ _id: target._id });
+  await Lead.updateOne({ _id: lead._id }, { $push: { followUps: line(`Removed from ${target.offerTitle}.`, CONTACTED, actor, target.offerSlug) } });
+  return { removed: true, offerSlug: target.offerSlug, offerTitle: target.offerTitle };
 }
 
 /** A client's general behaviour. Their Won status and every offer's stage stay as they are.
@@ -183,10 +187,11 @@ async function setBehaviour(leadId, value, actor, { note, attachment } = {}) {
     $push: { followUps: entry },
   });
   if (!changed.modifiedCount) fail('This client status changed in another window. Refresh and try again.', 409);
+  if (value === UNSUBSCRIBED) await Target.deleteMany({ leadId: lead._id });
   return { clientBehaviour: value };
 }
 
 /** The offers on a lead's page. */
 const targetsForLead = leadId => Target.find({ leadId }).select('offerSlug offerTitle stage boughtAt createdAt').sort({ createdAt: -1 }).lean();
 
-module.exports = { people, addPeople, targets, setStage, markBought, setBehaviour, targetsForLead, validSlug };
+module.exports = { people, addPeople, removePerson, targets, setStage, markBought, setBehaviour, targetsForLead, validSlug };

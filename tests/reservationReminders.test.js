@@ -448,15 +448,14 @@ test('no project by the deadline: the lead and the offer go Not Now, unless the 
   assert.equal((await Target.findOne({ offerSlug: 'test-offer' })).stage, 'NotNow');
   assert.equal((await Target.findOne({ offerSlug: 'second-offer' })).stage, 'Reservation');
 });
-test('a project made on the reservation makes that offer Matured, and no closing message or Not Now follows', async () => {
+test('a project made on the reservation logs Bought on timeline, removes from offer target audience, and no closing message follows', async () => {
   await Lead.create({ name: 'Client', phone: '+919876500002', email: 'client@example.test', status: 'Won', convertedToUserId: customer._id });
   await reserve(customer);
   const res = await projectOn((await Reservation.findOne())._id);
   assert.equal(res.statusCode, 201, JSON.stringify(res.body));
-  const target = await targetOf(customer);
-  assert.equal(target.stage, 'Won'); assert.ok(target.boughtAt);
+  assert.equal(await targetOf(customer), null, 'bought customer is removed from offer target audience');
   assert.ok((await Lead.findOne({ convertedToUserId: customer._id })).followUps.some(line => /Bought Reserved website: a project was created on the reservation/.test(line.note)));
   await age(100 * HOUR); await closeDueReservations();
   assert.equal((await queued('offer.reservation.expired')).length, 0);
-  assert.equal((await targetOf(customer)).stage, 'Won');
+  assert.equal(await targetOf(customer), null);
 });

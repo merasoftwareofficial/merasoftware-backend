@@ -250,7 +250,10 @@ const updateLeadController = async (req, res) => {
       const savedLead = await lead.save();
       if (target) await target.save();
       // Leaving Negative ends a running final message now, with its reason on the timeline.
-      else await reconcileCycle(lead._id, { actor: req.userId });
+      else {
+        if (!clientFollowUp && badge === UNSUBSCRIBED) await offerTargetModel.deleteMany({ leadId: lead._id });
+        await reconcileCycle(lead._id, { actor: req.userId });
+      }
       const finalMessage = target || clientFollowUp ? undefined : await offerFinalMessage(savedLead, previousStatus);
       let finalMessageNote = noteFor(finalMessage);
       if (!target && badge === NOT_NOW) { try { if (!await require('../../helpers/leadMessage').prepareNotNow(savedLead)) finalMessageNote = 'Final message unavailable; check template and contact details.'; } catch (error) { finalMessageNote = error.message; } }

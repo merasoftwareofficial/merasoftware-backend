@@ -1,6 +1,7 @@
 const { createHmac } = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const Lead = require('../models/leadModel');
+const Target = require('../models/offerTargetModel');
 const { EmailPolicy } = require('../models/emailControlModel');
 const { UNSUBSCRIBED } = require('./leadStatuses');
 const { phoneKey, leadPhoneKeys } = require('./leadPhone');
@@ -138,6 +139,10 @@ async function unsubscribeLeadDocs(leads) {
       { _id: { $in: leadIds } },
       { $set: { status: UNSUBSCRIBED, offerSubscribedAt: null } }
     );
+  }
+  const allLeadIds = leads.map(row => row._id).filter(Boolean);
+  if (allLeadIds.length) {
+    await Target.deleteMany({ leadId: { $in: allLeadIds } });
   }
   return { unsubscribedCount: clientIds.length + leadIds.length, alreadyUnsubscribed };
 }

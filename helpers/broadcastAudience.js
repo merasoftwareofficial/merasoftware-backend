@@ -1,4 +1,5 @@
 const Lead = require('../models/leadModel');
+const Target = require('../models/offerTargetModel');
 const { CONTACTED, WON, PROPOSAL_SENT, OFFER_SUBSCRIPTION, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_BEHAVIOURS, LEAD_CATEGORIES, CLIENT_BEHAVIOURS, NO_MARKETING_STATUSES, leadStatusLabel } = require('./leadStatuses');
 const { normalizePhone } = require('./whatsappQueue');
 const { fail } = require('./broadcastContent');
@@ -44,9 +45,30 @@ function singleGroupQuery(group) {
     : group === WON ? { status: WON, clientBehaviour: { $in: MARKETABLE_CLIENT_BEHAVIOURS } }
     : { status: group }) };
 }
+const OFFER_TARGETS_PREFIX = 'offer_targets:';
+const validOfferSlug = slug => /^[a-z0-9][a-z0-9-]{0,119}$/i.test(String(slug || ''));
+function parseOfferTargetSlug(group) {
+  if (typeof group !== 'string' || !group.startsWith(OFFER_TARGETS_PREFIX)) return null;
+  const slug = group.slice(OFFER_TARGETS_PREFIX.length).trim();
+  if (!validOfferSlug(slug)) fail('Choose a valid offer target audience.');
+  return slug;
+}
 function groupQuery(input) {
   const groups = parseGroups(input);
   return groups.length === 1 ? singleGroupQuery(groups[0]) : { $or: groups.map(singleGroupQuery) };
+}
+async function resolveSingleGroupQuery(group) {
+  const slug = parseOfferTargetSlug(group);
+  if (slug !== null) {
+    const rows = await Target.find({ offerSlug: slug }).select('leadId').lean();
+    return { deletedAt: null, requestedByUserId: null, _id: { $in: rows.map(row => row.leadId) } };
+  }
+  return singleGroupQuery(group);
+}
+async function resolveGroupQuery(input) {
+  const groups = parseGroups(input);
+  if (groups.length === 1) return resolveSingleGroupQuery(groups[0]);
+  return { $or: await Promise.all(groups.map(resolveSingleGroupQuery)) };
 }
 function resolveRecipientName(lead, { userName = '', fallback = '' } = {}) {
   if (hasConfirmedName(lead)) return String(lead.name).trim();
@@ -59,7 +81,7 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
   const groups = parseGroups(groupInput);
   const descriptors = groups.map(g => CATALOG.find(row => row.id === g)).filter(Boolean);
   const activeGroups = groups.length > 1 ? groups.filter(g => !CATALOG.find(row => row.id === g)?.blocked) : groups;
-  const query = activeGroups.length ? groupQuery(activeGroups) : groupQuery(groups);
+  const query = await resolveGroupQuery(activeGroups.length ? activeGroups : groups);
   const [leads, blocks] = await Promise.all([Lead.find(query).select('_id name nameFromWhatsapp phone altPhone email status proposalSentAt convertedToUserId clientBehaviour').sort({ _id: 1 }).lean(), knownBlocks ? Promise.resolve(knownBlocks) : contactBlocks()]);
   const phones = new Set(), emails = new Set(), recipients = [];
   const allBlocked = descriptors.length === groups.length && descriptors.every(d => d.blocked);
@@ -109,7 +131,8 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
 async function eligible(groupInput, recipient, { requireName = false, blocks: knownBlocks } = {}) {
   const groups = parseGroups(groupInput).filter(g => !CATALOG.find(row => row.id === g)?.blocked);
   if (!groups.length) return null;
-  const lead = await Lead.findOne({ ...groupQuery(groups), _id: recipient.leadId }).select('name nameFromWhatsapp phone altPhone email convertedToUserId').lean();
+  const query = await resolveGroupQuery(groups);
+  const lead = await Lead.findOne({ $and: [query, { _id: recipient.leadId }] }).select('name nameFromWhatsapp phone altPhone email convertedToUserId').lean();
   if (!lead) return null;
   let clientUser = null;
   if (lead.convertedToUserId) {
@@ -133,7 +156,7 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
   const groups = parseGroups(groupInput || 'leads:OfferSubscription');
   const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
   const safePage = Math.max(1, Number(page) || 1);
-  const query = groupQuery(groups);
+  const query = await resolveGroupQuery(groups);
   const search = String(q || '').trim().toLowerCase();
   const [leads, blocks] = await Promise.all([
     Lead.find(query)
