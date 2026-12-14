@@ -559,6 +559,7 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
       text: '',
       stopOn: rule.stopOn,
       doAlso: [],
+      ...(event?.details ? { eventDetails: event.details } : {}),
       matchKeys: event.matchKeys,
       status: 'scheduled',
     }];
@@ -717,6 +718,7 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
     text: send.text,
     stopOn: rule.stopOn,
     doAlso: Array.isArray(rule.doAlso) ? rule.doAlso : [],
+    ...(event?.details ? { eventDetails: event.details } : {}),
     matchKeys: event.matchKeys,
     status: 'scheduled',
   }));
@@ -1151,7 +1153,7 @@ const KNOWN_PLACEHOLDERS = new Set([
 ]);
 function normalizePlaceholders(text) {
   return String(text || '')
-    .replace(/\\\{\\\{\s*(#if\s+\w+|\/if)\s*\\?\}\\?\}/g, '{{$1}}')
+    .replace(/\\\{\\\{\s*\\?(#if\s+\w+|\/if)\s*\\?\}\\?\}/g, '{{$1}}')
     .replace(/\\\{\\\{\s*(\w+)\s*\\?\}\\?\}/g, '{{$1}}')
     .replace(/\\\{\\\{\s*(\w+)\s*\}\}/g, '{{$1}}')
     .replace(/(?<!\{)\{(\w+)\}(?!\})/g, (m, key) => (KNOWN_PLACEHOLDERS.has(key) ? `{{${key}}}` : m));
@@ -1660,7 +1662,17 @@ async function dispatchRun(runId, now = new Date()) {
     const clientCredentials = needsCredentials
       ? await require('./clientCredentialsFormatter').resolveClientCredentialsText(client)
       : '';
-    const values = buildActionMessageValues({ client, invoice, order, transaction, packageStart, action: run.action, clientCredentials, now });
+    const values = buildActionMessageValues({
+      client,
+      invoice,
+      order,
+      transaction,
+      packageStart,
+      event: run.eventDetails ? { details: run.eventDetails } : null,
+      action: run.action,
+      clientCredentials,
+      now,
+    });
     const { render } = require('./emailMarkup');
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);

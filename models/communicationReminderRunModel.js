@@ -17,6 +17,7 @@ const run = new Schema({
   nextStageId: { type: Number, default: null },
   stopOn: { type: [String], default: undefined },
   doAlso: { type: [Schema.Types.Mixed], default: undefined },
+  eventDetails: { type: Schema.Types.Mixed, default: undefined },
   matchKeys: { type: [String], default: undefined },
   occurrenceKey: { type: String, required: true },
   step: { type: Number, required: true, min: 0 },
