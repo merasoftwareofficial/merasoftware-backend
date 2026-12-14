@@ -11,6 +11,7 @@ const { ACTIONS, enabled, expandTriggerAliases } = require('./actionEvents');
 const { SELECTABLE_LEAD_STATUSES, WON } = require('./leadStatuses');
 const { teamContacts, teamRecipients } = require('./teamContacts');
 const { resolveDueDaysFromOrder, resolveGraceCutoff, resolveGraceMessageValues } = require('./paymentDueDate');
+const { render } = require('./emailMarkup');
 
 // Action rules (Reminder.md §4). Every minute (index.js, ACTION_RULES_ENABLED):
 // 1. each new action event stops matching scheduled runs, then plans runs for its enabled rules;
@@ -1673,7 +1674,6 @@ async function dispatchRun(runId, now = new Date()) {
       clientCredentials,
       now,
     });
-    const { render } = require('./emailMarkup');
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);
       const summary = await executeSystemActions(run, check, values, renderPlain, now);
