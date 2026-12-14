@@ -3,7 +3,7 @@ const { Broadcast, BroadcastRecipient: Recipient } = require('../models/broadcas
 const { Queue, Lock, finishedExpiry } = require('../whatsapp/src/models.js');
 const { enqueueWhatsApp } = require('./whatsappQueue');
 const { audience, eligible } = require('./broadcastAudience');
-const { readComposition, compositionParts, requiresConfirmedName, compositionHtml, compositionTitle } = require('./broadcastContent');
+const { readComposition, compositionParts, requiresConfirmedName, compositionHtml, compositionTitle, findOfferPreviewUrl } = require('./broadcastContent');
 const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter, buildUnsubscribeUrl, formatEmailFooter } = require('./offerOptOut');
 const { completeAcceptance } = require('./broadcastService');
 const ACTIVE = ['waiting', 'releasing', 'pending', 'paused', 'sending'];
@@ -142,6 +142,9 @@ async function dispatch({ now = new Date() } = {}) {
       // Store exactly what this recipient will get before enqueue, so a crash uses the same text.
       await Recipient.updateOne({ _id: recipient._id, state: { $in: ['waiting', 'releasing'] } }, { $set: { state: 'releasing', queueText: text } });
       try {
+        const linkPreviewUrl = !part.media && broadcast.templatePurpose === 'offer_campaign' && broadcast.offerSlug
+          ? findOfferPreviewUrl(text, broadcast.offerSlug)
+          : '';
         await enqueueWhatsApp({
           _id: recipient._id,
           broadcastRecipientId: recipient._id,
@@ -149,6 +152,7 @@ async function dispatch({ now = new Date() } = {}) {
           to: recipient.phone,
           text,
           ...(part.media ? { media: part.media } : {}),
+          ...(linkPreviewUrl ? { linkPreviewUrl } : {}),
           event: 'broadcast.manual',
           application: 'website',
           ...(normalizePhone(lead.phone) !== recipient.phone ? { alt: true } : {}),

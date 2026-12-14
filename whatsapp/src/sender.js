@@ -205,6 +205,7 @@ export function createSender({
           const messageId = await transport.send(jid, item.text, typingTime(rules, item.text.length, random()), {
             messageId: item.attemptMessageId,
             ...(item.media?.url ? { media: item.media } : {}),
+            ...(item.linkPreviewUrl ? { linkPreviewUrl: item.linkPreviewUrl } : {}),
             ...(item.finalMessageExpiryId ? { quoted: { key: { remoteJid: item.quotedMessage.chat, id: item.quotedMessage.id, fromMe: true }, message: { conversation: item.quotedMessage.text } } } : {}),
             beforeSend: async () => {
               if (!await reminderEligible(item) || !await reservationReminderEligible(item, now()) || !await packageStartReminderEligible(item) || !await offerPaymentReminderEligible(item, now()) || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item) || !await broadcastEligible(item) || !await stopFinalMessage.claimHandoff(item)) return false;

@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import { STATE_ID } from './models.js';
 import { clearAuthState, useMongoAuthState } from './mongoAuthState.js';
+import { createLinkPreviewResolver, selectPreviewUrl } from './linkPreview.js';
 
 const isValidVersion = v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isInteger(n) && n > 0);
 
@@ -35,12 +36,13 @@ export async function defaultFetchVersion({
 
 // The live WhatsApp Web link. Incoming messages go only to onMessages (Auto Reply, inbound.js) and are never marked read.
 // makeSocket / fetchVersion are Baileys' own; tests pass fakes to play WhatsApp's side.
-export function createConnection({ Auth, State, logger, onMessages, makeSocket = makeWASocket, fetchVersion = defaultFetchVersion, wait = sleep }) {
+export function createConnection({ Auth, State, logger, onMessages, makeSocket = makeWASocket, fetchVersion = defaultFetchVersion, wait = sleep, linkPreviewResolver = null }) {
   let sock = null;
   let connected = false;
   let running = false;
   let reconnectTimer = null;
   let failures = 0;
+  const previewResolver = linkPreviewResolver || createLinkPreviewResolver({ logger });
   // The login, loaded once and reused on every reconnect: Baileys updates these creds in place. Right after
   // a QR scan WhatsApp restarts the stream (515) and the next connection must carry the new login; reading
   // it back from the database instead raced the save and asked for a new QR ("Could not log in" on the phone).
@@ -74,6 +76,7 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
       logger,
       browser: Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: false,
+      generateHighQualityLinkPreview: true,
       // Baileys' default history filter stays: turning all sync off loses the LID mappings sending needs.
       syncFullHistory: false,
     });
@@ -107,6 +110,7 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
       if (update.connection === 'close') {
         connected = false;
         sock = null;
+        previewResolver.clear?.();
         const code = update.lastDisconnect?.error?.output?.statusCode;
         if (code === DisconnectReason.loggedOut) {
           // Unlinked from the phone: the saved session is dead, so start over immediately with a fresh QR.
@@ -207,7 +211,23 @@ export function createConnection({ Auth, State, logger, onMessages, makeSocket =
         }
         try {
           if (options.beforeSend && !await options.beforeSend()) throw Object.assign(new Error('Final message cycle changed'), { code: 'FINAL_MESSAGE_CHANGED' });
-          const message = await socket.sendMessage(jid, options.media ? { [options.media.kind]: { url: options.media.url }, ...(text ? { caption: text } : {}), ...(options.media.kind === 'video' ? { mimetype: 'video/mp4' } : {}) } : { text }, { ...(options.quoted ? { quoted: options.quoted } : {}), ...(options.messageId ? { messageId: options.messageId } : {}) });
+          let payload;
+          if (options.media) {
+            payload = { [options.media.kind]: { url: options.media.url }, ...(text ? { caption: text } : {}), ...(options.media.kind === 'video' ? { mimetype: 'video/mp4' } : {}) };
+          } else {
+            const { url: previewUrl, suppressed } = selectPreviewUrl(text, options.linkPreviewUrl);
+            if (suppressed) {
+              payload = { text, linkPreview: null };
+            } else if (previewUrl) {
+              const linkPreview = await previewResolver.resolve(previewUrl, {
+                uploadImage: typeof socket.waUploadToServer === 'function' ? socket.waUploadToServer : undefined,
+              });
+              payload = { text, linkPreview: linkPreview || null };
+            } else {
+              payload = { text };
+            }
+          }
+          const message = await socket.sendMessage(jid, payload, { ...(options.quoted ? { quoted: options.quoted } : {}), ...(options.messageId ? { messageId: options.messageId } : {}) });
           return message?.key?.id;
         } finally {
           if (typingMs > 0) await presence('unavailable');

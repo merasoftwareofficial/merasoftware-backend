@@ -181,4 +181,19 @@ function resolveOfferPlaceholders(comp, offer) {
     subject: replaceText(comp.subject || ''),
   };
 }
-module.exports = { FIELDS, content, encode, decode, render, title, usesName, textToDoc, fail, composition, readComposition, compositionParts, compositionHtml, compositionUsesName, requiresConfirmedName, compositionTitle, resolveOfferPlaceholders };
+function findOfferPreviewUrl(text, offerSlug) {
+  const slug = String(offerSlug || '').trim().toLowerCase();
+  if (!slug || !text || typeof text !== 'string') return '';
+  const matches = text.match(/https?:\/\/[^\s<>"'`]+/gi) || [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[).,;:!?\]}]+$/, '');
+    try {
+      const pathname = new URL(cleaned).pathname.replace(/\/+$/, '').toLowerCase();
+      if (pathname === `/offers/${slug}` || pathname === `/offer/${slug}`) return cleaned;
+    } catch {
+      // Ignore malformed URL-like text.
+    }
+  }
+  return '';
+}
+module.exports = { FIELDS, content, encode, decode, render, title, usesName, textToDoc, fail, composition, readComposition, compositionParts, compositionHtml, compositionUsesName, requiresConfirmedName, compositionTitle, resolveOfferPlaceholders, findOfferPreviewUrl };

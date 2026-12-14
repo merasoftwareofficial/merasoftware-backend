@@ -201,14 +201,18 @@ async function testSend(input, userId) {
     const { enqueueWhatsApp } = require('./whatsappQueue');
     const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter } = require('./offerOptOut');
     const optOutFooter = formatWhatsAppFooter(await getOptOutSettings());
+    const { findOfferPreviewUrl } = require('./broadcastContent');
+    const offerSlug = cleanOfferSlug(input?.offerSlug);
     for (let idx = 0; idx < parts.length; idx++) {
       const part = parts[idx];
       const isLastPart = idx >= parts.length - 1;
       const text = isLastPart ? appendWhatsAppFooter(part.text, optOutFooter, part.media ? 1024 : 60000) : part.text;
+      const linkPreviewUrl = !part.media && offerSlug ? findOfferPreviewUrl(text, offerSlug) : '';
       await enqueueWhatsApp({
         to: testPhone,
         text,
         ...(part.media ? { media: part.media } : {}),
+        ...(linkPreviewUrl ? { linkPreviewUrl } : {}),
         event: 'broadcast.manual',
         application: 'website',
       });

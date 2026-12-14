@@ -16,6 +16,7 @@ const queueSchema = new mongoose.Schema({
   subject: { type: String, maxlength: 500 },
   text: { type: String, required() { return !this.media?.url; }, maxlength: 60_000 },
   media: { id: String, kind: String, url: String, bytes: Number, format: String, publicId: String, assetId: String },
+  linkPreviewUrl: { type: String, maxlength: 2048 },
   event: String, // email action key, e.g. sendProjectCreatedEmail
   application: { type: String, enum: ['website', 'portal'] },
   emailDraftId: mongoose.Schema.Types.ObjectId, // the sent email this WhatsApp copies
