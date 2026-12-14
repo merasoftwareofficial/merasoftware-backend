@@ -48,7 +48,12 @@ function groupQuery(input) {
   const groups = parseGroups(input);
   return groups.length === 1 ? singleGroupQuery(groups[0]) : { $or: groups.map(singleGroupQuery) };
 }
-// requireName: the message greets by name, so a lead with none is left out rather than sent "Hi , thanks".
+function resolveRecipientName(lead, { userName = '', fallback = '' } = {}) {
+  if (hasConfirmedName(lead)) return String(lead.name).trim();
+  const accountName = String(userName || '').trim();
+  if (accountName) return accountName;
+  return fallback;
+}
 // `noName` always counts them, so the admin sees how many such a message would skip.
 async function audience(groupInput, { requireName = false, channel = 'whatsapp', blocks: knownBlocks } = {}) {
   const groups = parseGroups(groupInput);
@@ -59,23 +64,28 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
   const phones = new Set(), emails = new Set(), recipients = [];
   const allBlocked = descriptors.length === groups.length && descriptors.every(d => d.blocked);
   const hasClients = descriptors.some(d => d.kind === 'clients') || leads.some(row => Boolean(row.convertedToUserId));
-  const clientIds = hasClients ? new Set((await require('../models/userModel').find({ _id: { $in: leads.map(row => row.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id').lean()).map(row => String(row._id))) : null;
+  const clientRows = hasClients ? await require('../models/userModel').find({ _id: { $in: leads.map(row => row.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id name').lean() : null;
+  const clientIds = clientRows ? new Set(clientRows.map(row => String(row._id))) : null;
+  const clientNames = clientRows ? new Map(clientRows.map(row => [String(row._id), String(row.name || '').trim()])) : null;
   const excluded = { invalidPhone: 0, duplicatePhone: 0, noName: 0, doNotDisturb: 0, ...(channel !== 'whatsapp' ? { invalidEmail: 0, duplicateEmail: 0 } : {}) };
   for (const lead of leads) {
     const isClientLead = Boolean(lead.convertedToUserId);
     if (allBlocked || (isClientLead && clientIds && !clientIds.has(String(lead.convertedToUserId)))) { excluded.doNotDisturb++; continue; }
     const numberKeys = [normalizePhone(lead.phone), usableAlt(lead.altPhone, lead.phone)].filter(Boolean);
     if (numberKeys.some(number => blocks.has(number))) { excluded.doNotDisturb++; continue; }
+    const clientName = isClientLead && clientNames ? clientNames.get(String(lead.convertedToUserId)) || '' : '';
+    const resolvedName = resolveRecipientName(lead, { userName: clientName });
+    const hasName = Boolean(resolvedName);
     let countedName = false;
     const allowNamedDestination = () => {
-      if (!hasConfirmedName(lead) && !countedName) { excluded.noName++; countedName = true; }
-      return !requireName || hasConfirmedName(lead);
+      if (!hasName && !countedName) { excluded.noName++; countedName = true; }
+      return !requireName || hasName;
     };
     if (channel !== 'whatsapp') {
       const email = String(lead.email || '').trim().toLowerCase();
       if (!require('./emailValidator').isAccountEmail(email)) excluded.invalidEmail++;
       else if (emails.has(email)) excluded.duplicateEmail++;
-      else if (allowNamedDestination()) { emails.add(email); recipients.push({ leadId: lead._id, email, channel: 'email', name: hasConfirmedName(lead) ? lead.name : '' }); }
+      else if (allowNamedDestination()) { emails.add(email); recipients.push({ leadId: lead._id, email, channel: 'email', name: resolvedName }); }
       if (channel === 'email') continue;
     }
     const phone = normalizePhone(lead.phone);
@@ -84,12 +94,12 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
     if (phones.has(phone)) { excluded.duplicatePhone++; continue; }
     if (!allowNamedDestination()) continue;
     phones.add(phone);
-    recipients.push({ leadId: lead._id, phone, name: hasConfirmedName(lead) ? lead.name : '' });
+    recipients.push({ leadId: lead._id, phone, name: resolvedName });
     // The lead's alternate number gets its own copy, unless it is blocked or another lead already has it.
     const alt = altSendingEnabled() ? usableAlt(lead.altPhone, lead.phone) : null;
     if (alt && !blocks.has(alt) && !phones.has(alt)) {
       phones.add(alt);
-      recipients.push({ leadId: lead._id, phone: alt, name: hasConfirmedName(lead) ? lead.name : '' });
+      recipients.push({ leadId: lead._id, phone: alt, name: resolvedName });
     }
   }
   return { recipients, total: leads.length, count: recipients.length, excluded };
@@ -100,17 +110,24 @@ async function eligible(groupInput, recipient, { requireName = false, blocks: kn
   const groups = parseGroups(groupInput).filter(g => !CATALOG.find(row => row.id === g)?.blocked);
   if (!groups.length) return null;
   const lead = await Lead.findOne({ ...groupQuery(groups), _id: recipient.leadId }).select('name nameFromWhatsapp phone altPhone email convertedToUserId').lean();
-  if (!lead || (requireName && !hasConfirmedName(lead))) return null;
-  if (lead.convertedToUserId && !await require('../models/userModel').exists({ _id: lead.convertedToUserId, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } })) return null;
+  if (!lead) return null;
+  let clientUser = null;
+  if (lead.convertedToUserId) {
+    clientUser = await require('../models/userModel').findOne({ _id: lead.convertedToUserId, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id name').lean();
+    if (!clientUser) return null;
+  }
+  const resolvedName = resolveRecipientName(lead, { userName: clientUser?.name });
+  if (requireName && !resolvedName) return null;
+  const enrichedLead = { ...lead, resolvedName };
   if (recipient.channel === 'email') {
     if (String(lead.email || '').trim().toLowerCase() !== recipient.email) return null;
     const blocks = knownBlocks || await contactBlocks();
-    return [normalizePhone(lead.phone), usableAlt(lead.altPhone, lead.phone)].some(number => number && blocks.has(number)) ? null : lead;
+    return [normalizePhone(lead.phone), usableAlt(lead.altPhone, lead.phone)].some(number => number && blocks.has(number)) ? null : enrichedLead;
   }
   // The number must still be this lead's: its main number, or its alternate while alternate sending is on.
   const main = normalizePhone(lead.phone);
   if (recipient.phone !== main && !(altSendingEnabled() && main && usableAlt(lead.altPhone, lead.phone) === recipient.phone)) return null;
-  return (knownBlocks || await contactBlocks()).has(recipient.phone) ? null : lead;
+  return (knownBlocks || await contactBlocks()).has(recipient.phone) ? null : enrichedLead;
 }
 async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel = 'whatsapp', q = '', page = 1, limit = 25 } = {}) {
   const groups = parseGroups(groupInput || 'leads:OfferSubscription');
@@ -170,4 +187,4 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
   const items = rows.slice((clampedPage - 1) * safeLimit, clampedPage * safeLimit);
   return { items, total, page: clampedPage, totalPages, limit: safeLimit, group: groups.join(','), channel };
 }
-module.exports = { GROUPS, CATALOG, parseGroups, normalizeAudience, groupQuery, audience, eligible, listSubscribers };
+module.exports = { GROUPS, CATALOG, parseGroups, normalizeAudience, groupQuery, audience, eligible, listSubscribers, resolveRecipientName };

@@ -37,7 +37,8 @@ async function integrationOfferSubscribe(req, res) {
     const name = String(body.name || "").trim().replace(/\s+/g, " ");
     const email = String(body.email || "").trim().toLowerCase();
 
-    if (name && (name.length < 2 || name.length > 100)) fail("Please enter your name (2–100 characters).");
+    if (!name || name.length < 2 || name.length > 100) fail("Please enter your name (2–100 characters).");
+    if (!/\p{L}.*\p{L}/u.test(name) || /\d/.test(name)) fail("Please enter a valid name.");
     if (email && (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) || email.length > 160)) {
       fail("Please enter a valid email address.");
     }

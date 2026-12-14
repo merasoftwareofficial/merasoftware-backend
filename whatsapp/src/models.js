@@ -28,6 +28,8 @@ const queueSchema = new mongoose.Schema({
   alt: Boolean, // the copy to that recipient's alternate number (backend helpers/contactNumbers.js)
   // pending → sending → sent | failed; skipped = no usable phone; expired = waited more than a day.
   status: { type: String, enum: QUEUE_STATUSES, default: 'pending' },
+  // 10 = transactional/service/reminders (sent first); 20 = bulk campaign/broadcast.
+  priority: { type: Number, default: 10 },
   attempts: { type: Number, default: 0 },
   nextAttemptAt: { type: Date, default: Date.now },
   lastError: String,
@@ -39,6 +41,7 @@ const queueSchema = new mongoose.Schema({
   sentAt: Date,
   expiresAt: { type: Date, index: { expireAfterSeconds: 0 } }, // set when finished; Mongo deletes the row then
 }, { timestamps: true, collection: 'whatsapp_queue' });
+queueSchema.index({ status: 1, priority: 1, nextAttemptAt: 1, createdAt: 1 });
 queueSchema.index({ status: 1, nextAttemptAt: 1, createdAt: 1 });
 queueSchema.index({ broadcastRecipientId: 1 }, { unique: true, partialFilterExpression: { broadcastRecipientId: { $type: 'objectId' } } });
 // One closure message per cycle and number (a cycle may reach the main and the alternate number).

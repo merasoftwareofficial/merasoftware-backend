@@ -72,7 +72,13 @@ router.get('/opt-out-settings', handle(() => require('../helpers/offerOptOut').g
 router.put('/opt-out-settings', handle(req => require('../helpers/offerOptOut').saveOptOutSettings(req.body)));
 router.get('/opt-in-settings', handle(() => require('../helpers/offerOptIn').getOptInSettings()));
 router.put('/opt-in-settings', handle(req => require('../helpers/offerOptIn').saveOptInSettings(req.body)));
-router.post('/auto-publish', handle(req => service.autoPublishOffer(req.body, req.userId)));
+const triggerDispatchNow = result => {
+  if (result && !result.skipped && result.state === 'preparing' && process.env.CAMPAIGN_SYSTEM === 'true') {
+    setImmediate(() => require('../helpers/broadcastJobs').dispatch().catch(error => console.error('[broadcast immediate]', error.message)));
+  }
+  return result;
+};
+router.post('/auto-publish', handle(async req => triggerDispatchNow(await service.autoPublishOffer(req.body, req.userId))));
 router.post('/preview', handle(req => {
   if (req.body.version === 2) {
     const value = composition(req.body), values = { name: FIELDS[0].sample };
@@ -83,7 +89,7 @@ router.post('/preview', handle(req => {
 }));
 router.get('/subscribers', handle(req => listSubscribers(req.query.group, { channel: req.query.channel || 'whatsapp', q: req.query.q, page: req.query.page })));
 router.post('/test-send', handle(req => service.testSend(req.body, req.userId)));
-router.post('/send', handle(req => service.submit(req.body, req.userId)));
+router.post('/send', handle(async req => triggerDispatchNow(await service.submit(req.body, req.userId))));
 router.get('/history', handle(() => service.history()));
 router.post('/history/:id/retry-email', handle(req => service.retryEmail(req.params.id)));
 router.post('/history/:id/cancel', handle(req => service.cancelScheduled(req.params.id)));

@@ -80,8 +80,8 @@ router.get('/queue/upcoming', handle(async () => {
   const config = loadConfig();
   const [state, rows, total] = await Promise.all([
     State.findById(STATE_ID).lean(),
-    Queue.find({ status: { $in: WAITING } }).sort({ createdAt: 1 }).limit(UPCOMING_MAX)
-      .select('channel to email event application subject text media status attempts lastError createdAt nextAttemptAt').lean(),
+    Queue.find({ status: { $in: WAITING } }).sort({ priority: 1, createdAt: 1 }).limit(UPCOMING_MAX)
+      .select('channel to email event application subject text media status priority broadcastRecipientId attempts lastError createdAt nextAttemptAt').lean(),
     Queue.countDocuments({ status: { $in: WAITING } }),
   ]);
   const now = new Date();
@@ -115,7 +115,7 @@ router.post('/queue/cancel', handle(async req => {
   const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [req.body?.id]).map(String).filter(id => mongoose.isValidObjectId(id));
   if (!all && !ids.length) return { cancelled: 0 };
   const filter = { status: { $in: WAITING }, ...(all ? {} : { _id: { $in: ids } }) };
-  const targets = await Queue.find(filter).select('_id channel emailDraftId reminderRunId').lean();
+  const targets = await Queue.find(filter).select('_id channel emailDraftId reminderRunId broadcastRecipientId').lean();
   if (!targets.length) return { cancelled: 0 };
   const targetIds = targets.map(t => t._id);
   const result = await Queue.updateMany(
@@ -124,6 +124,7 @@ router.post('/queue/cancel', handle(async req => {
   );
   const emailDraftIds = targets.filter(t => t.channel === 'email' && t.emailDraftId).map(t => t.emailDraftId);
   const runIds = targets.map(t => t.reminderRunId).filter(Boolean);
+  const broadcastRecipientIds = targets.map(t => t.broadcastRecipientId).filter(Boolean);
   if (emailDraftIds.length) {
     const { EmailDraft } = require('../models/emailControlModel');
     await EmailDraft.updateMany({ _id: { $in: emailDraftIds }, status: { $in: ['pending', 'queued'] } }, { $set: { status: 'cancelled', failure: 'Stopped by admin.' } }).catch(() => {});
@@ -131,6 +132,21 @@ router.post('/queue/cancel', handle(async req => {
   if (runIds.length) {
     const Run = require('../models/actionRuleRunModel');
     await Run.updateMany({ _id: { $in: runIds }, status: { $in: ['scheduled', 'queued'] } }, { $set: { status: 'cancelled', reason: 'Stopped by admin.' } }).catch(() => {});
+  }
+  if (broadcastRecipientIds.length) {
+    const { Broadcast, BroadcastRecipient } = require('../models/broadcastModel');
+    const affected = await BroadcastRecipient.find({ _id: { $in: broadcastRecipientIds } }).select('broadcastId').lean();
+    await BroadcastRecipient.updateMany(
+      { _id: { $in: broadcastRecipientIds }, state: { $in: ['waiting', 'releasing', 'pending', 'paused', 'sending'] } },
+      { $set: { state: 'cancelled', reason: 'Stopped by admin.' } },
+    ).catch(() => {});
+    const broadcastIds = [...new Set(affected.map(row => String(row.broadcastId)))];
+    for (const broadcastId of broadcastIds) {
+      const stillActive = await BroadcastRecipient.exists({ broadcastId, state: { $in: ['waiting', 'releasing', 'pending', 'paused', 'sending'] } });
+      if (!stillActive) {
+        await Broadcast.updateOne({ _id: broadcastId, state: 'ready' }, { $set: { state: 'finished', finishedAt: new Date() } }).catch(() => {});
+      }
+    }
   }
   return { cancelled: Number(result.modifiedCount || 0) };
 }));

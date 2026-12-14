@@ -12,15 +12,46 @@ import packageEligibility from '../../helpers/packageStartReminderEligibility.js
 import offerPaymentEligibility from '../../helpers/offerPaymentReminderEligibility.js';
 
 const INTERRUPTED = 'The service restarted while sending this message, so it may or may not have arrived. Not sent again automatically, to avoid a duplicate.';
+const BROADCAST_ACTIVE_STATES = ['waiting', 'releasing', 'pending', 'paused', 'sending'];
+const BROADCAST_MAX_AGE_HOURS = 7 * 24;
+
 async function broadcastEligible(item) {
   if (!item.broadcastRecipientId) return true;
   const { Broadcast, BroadcastRecipient } = await import('../../models/broadcastModel.js').then(value => value.default);
   const recipient = await BroadcastRecipient.findById(item.broadcastRecipientId).lean();
   const broadcast = recipient && await Broadcast.findById(recipient.broadcastId).lean();
-  if (!broadcast) return false;
+  if (!broadcast || broadcast.state === 'cancelled') return false;
   const content = await import('../../helpers/broadcastContent.js').then(value => value.default);
   const audience = await import('../../helpers/broadcastAudience.js').then(value => value.default);
-  return !!await audience.eligible(broadcast.audience, recipient, { requireName: content.compositionUsesName(content.readComposition(broadcast.message)) });
+  return !!await audience.eligible(broadcast.audience, recipient, { requireName: content.requiresConfirmedName(broadcast) });
+}
+
+async function syncBroadcastOutcome(item, outcome) {
+  if (!item?.broadcastRecipientId) return;
+  try {
+    const { Broadcast, BroadcastRecipient } = await import('../../models/broadcastModel.js').then(value => value.default);
+    const recipient = await BroadcastRecipient.findByIdAndUpdate(
+      item.broadcastRecipientId,
+      { $set: { state: outcome.status, reason: outcome.lastError || '', ...(outcome.sentAt ? { sentAt: outcome.sentAt } : {}) } },
+      { new: true }
+    ).lean();
+    if (!recipient) return;
+    if (outcome.status === 'sent' && recipient.broadcastId && recipient.leadId) {
+      const rows = await BroadcastRecipient.find({ broadcastId: recipient.broadcastId, leadId: recipient.leadId }).select('state sentAt').lean();
+      if (rows.length && rows.every(r => r.state === 'sent' && r.sentAt)) {
+        const anchorAt = new Date(Math.max(...rows.map(r => +new Date(r.sentAt))));
+        const actionEvents = await import('../../helpers/actionEvents.js').then(value => value.default);
+        await actionEvents.broadcastSent(recipient.broadcastId, recipient.leadId, { anchorAt }).catch(err => console.error('[action broadcast.sent]', err.message));
+      }
+    }
+    if (outcome.status !== 'pending' && recipient.broadcastId) {
+      if (!await BroadcastRecipient.exists({ broadcastId: recipient.broadcastId, state: { $in: BROADCAST_ACTIVE_STATES } })) {
+        await Broadcast.updateOne({ _id: recipient.broadcastId, state: 'ready' }, { $set: { state: 'finished', finishedAt: new Date() } });
+      }
+    }
+  } catch (error) {
+    console.error('[broadcast sync]', error.message);
+  }
 }
 const NOT_ON_WHATSAPP = 'This number is not on WhatsApp.';
 const TOO_OLD = 'Not sent: it waited more than a day (WhatsApp was paused or not linked).';
@@ -102,7 +133,10 @@ export function createSender({
     const state = prefetchedState || await ensureState();
     const rules = effectiveSettings(state.settings);
     // Expire first, even while paused or offline, so the admin page never shows stale messages as waiting.
-    await Queue.updateMany({ status: 'pending', createdAt: { $lt: new Date(time.getTime() - rules.maxAgeHours * 3_600_000) } },
+    await Queue.updateMany({ status: 'pending', broadcastRecipientId: { $exists: false }, createdAt: { $lt: new Date(time.getTime() - rules.maxAgeHours * 3_600_000) } },
+      { $set: { status: 'expired', lastError: TOO_OLD, expiresAt: finishedExpiry(time) } });
+    const broadcastAgeHours = Math.max(rules.maxAgeHours, BROADCAST_MAX_AGE_HOURS);
+    await Queue.updateMany({ status: 'pending', broadcastRecipientId: { $exists: true }, createdAt: { $lt: new Date(time.getTime() - broadcastAgeHours * 3_600_000) } },
       { $set: { status: 'expired', lastError: TOO_OLD, expiresAt: finishedExpiry(time) } });
     if (state.paused) return { waitMs: POLL_MS, reason: 'paused' };
     const waConnected = transport.isConnected();
@@ -122,7 +156,7 @@ export function createSender({
     if (!slot) return { waitMs: POLL_MS, reason: 'busy' };
     await failInterrupted(time);
     const item = await Queue.findOneAndUpdate({ status: 'pending', ...channelFilter, nextAttemptAt: { $lte: time } },
-      { $set: { status: 'sending', sendPhase: 'preparing', attemptMessageId: generateMessageIDV2() }, $inc: { attempts: 1 } }, { sort: { createdAt: 1 }, new: true }).lean();
+      { $set: { status: 'sending', sendPhase: 'preparing', attemptMessageId: generateMessageIDV2() }, $inc: { attempts: 1 } }, { sort: { priority: 1, createdAt: 1 }, new: true }).lean();
     if (!item) { await releaseSlot(); return { waitMs: POLL_MS, reason: 'empty' }; }
     // Book the shortest gap now, so even a lost final write cannot let the next message go sooner.
     await State.updateOne({ _id: STATE_ID, sendingBy: owner }, { $set: { nextSendAt: new Date(time.getTime() + rules.minGapSec * 1000) } });
@@ -156,8 +190,10 @@ export function createSender({
         await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: { source } });
         const reminderStillEligible = await reminderEligible(item) && await reservationReminderEligible(item, now()) && await packageStartReminderEligible(item) && await offerPaymentReminderEligible(item, now());
         if (!reminderStillEligible || (item.alt && !contacts.altSendingEnabled()) || !await expiry.canSend(item) || !await broadcastEligible(item)) {
-          await Queue.updateOne({ _id: item._id, status: 'sending' }, { $set: { status: 'cancelled', lastError: reminderStillEligible ? expiry.CANCELLED : 'Reminder eligibility changed before sending.', expiresAt: finishedExpiry(now()) } });
+          const cancelReason = !reminderStillEligible ? 'Reminder eligibility changed before sending.' : item.broadcastRecipientId ? 'Broadcast eligibility changed before sending.' : expiry.CANCELLED;
+          await Queue.updateOne({ _id: item._id, status: 'sending' }, { $set: { status: 'cancelled', lastError: cancelReason, expiresAt: finishedExpiry(now()) } });
           await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: 'cancelled' } });
+          await syncBroadcastOutcome(item, { status: 'cancelled', lastError: cancelReason });
           await releaseSlot();
           return { waitMs: POLL_MS, reason: 'cancelled', itemId: item._id };
         }
@@ -193,6 +229,7 @@ export function createSender({
     const done = now();
     if (outcome.status !== 'pending') outcome.expiresAt = finishedExpiry(done);
     await Queue.updateOne({ _id: item._id, status: 'sending', attemptMessageId: item.attemptMessageId }, { $set: outcome });
+    await syncBroadcastOutcome(item, outcome);
     if (item.channel !== 'email') {
       await OutgoingAttempt.updateOne({ _id: item.attemptMessageId }, { $set: { phase: outcome.status === 'pending' ? 'failed' : outcome.status, ...(outcome.messageId ? { resultMessageId: outcome.messageId } : {}) } });
     }

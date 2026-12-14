@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const Template = require('../models/messageTemplateModel');
 const { Broadcast, BroadcastRecipient } = require('../models/broadcastModel');
 const { audience, normalizeAudience } = require('./broadcastAudience');
-const { content, encode, title, fail, composition, readComposition, compositionUsesName, compositionTitle, compositionParts, compositionHtml, resolveOfferPlaceholders } = require('./broadcastContent');
+const { content, encode, title, fail, composition, readComposition, requiresConfirmedName, compositionTitle, compositionParts, compositionHtml, resolveOfferPlaceholders } = require('./broadcastContent');
 const deterministicId = text => new mongoose.Types.ObjectId(crypto.createHash('sha256').update(text).digest('hex').slice(0, 24));
 const objectId = value => { if (!mongoose.isValidObjectId(value)) fail('Invalid record.'); return value; };
 const TEMPLATE_PURPOSES = ['broadcast', 'offer_campaign'];
@@ -79,7 +79,7 @@ async function acceptBroadcast(input, userId, session) {
   let row = await Broadcast.findById(id).session(session || null);
   if (!row) {
     if (templateId && !await Template.exists({ _id: templateId, purpose: { $in: TEMPLATE_PURPOSES } }).session(session || null)) fail('Saved message no longer exists.');
-    const requireName = compositionUsesName(readComposition(message));
+    const requireName = requiresConfirmedName({ templatePurpose, message });
     if (!(await audience(selectedAudience, { requireName, channel })).count) fail(requireName ? 'No one in the selected group(s) has both a usable number and a name. Remove the name from the message, or choose another group.' : 'The selected group(s) have no eligible phone numbers.');
     try {
       const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin, templatePurpose, ...(offerSlug ? { offerSlug } : {}), ...(scheduledAt ? { state: 'scheduled', scheduledAt } : {}) };
@@ -109,22 +109,46 @@ async function completeAcceptance(row, session) {
 async function history() {
   const rows = await Broadcast.find().sort({ createdAt: -1 }).limit(30).lean();
   const counts = await BroadcastRecipient.aggregate([{ $match: { broadcastId: { $in: rows.map(row => row._id) } } }, { $group: { _id: { id: '$broadcastId', state: '$state' }, count: { $sum: 1 } } }]);
-  return rows.map(row => ({ id: row._id, audience: row.audience, channel: row.channel || 'whatsapp', title: compositionTitle(readComposition(row.message)), state: row.state, scheduledAt: row.scheduledAt || null, total: row.total, excluded: row.excluded || {}, createdAt: row.createdAt,
-    counts: Object.fromEntries(counts.filter(count => String(count._id.id) === String(row._id)).map(count => [count._id.state, count.count])) }));
+  return rows.map(row => {
+    const ch = row.channel || 'whatsapp';
+    return {
+      id: row._id, audience: row.audience, channel: ch,
+      title: compositionTitle(readComposition(row.message), { preferBody: ch === 'whatsapp' }),
+      state: row.state, scheduledAt: row.scheduledAt || null, total: row.total, excluded: row.excluded || {}, createdAt: row.createdAt,
+      counts: Object.fromEntries(counts.filter(count => String(count._id.id) === String(row._id)).map(count => [count._id.state, count.count])),
+    };
+  });
 }
 async function cancelScheduled(id) {
   objectId(id);
+  const now = new Date();
   const updated = await Broadcast.findOneAndUpdate(
-    { _id: id, state: 'scheduled' },
-    { $set: { state: 'cancelled', finishedAt: new Date() } },
+    { _id: id, state: { $in: ['scheduled', 'preparing', 'ready'] } },
+    { $set: { state: 'cancelled', finishedAt: now } },
     { new: true }
   ).lean();
   if (!updated) {
     const existing = await Broadcast.findById(id).select('state').lean();
     if (!existing) throw Object.assign(new Error('Campaign not found.'), { status: 404 });
-    throw Object.assign(new Error('Only scheduled campaigns can be cancelled.'), { status: 409 });
+    throw Object.assign(new Error('Only scheduled or active campaigns can be stopped.'), { status: 409 });
   }
-  return { id: updated._id, state: updated.state, message: 'Scheduled campaign cancelled.' };
+  const cancellableStates = ['waiting', 'releasing', 'pending', 'paused'];
+  const targets = await BroadcastRecipient.find({ broadcastId: id, state: { $in: cancellableStates } }).select('_id').lean();
+  if (targets.length) {
+    const targetIds = targets.map(row => row._id);
+    const { Queue, finishedExpiry } = require('../whatsapp/src/models.js');
+    await Promise.all([
+      BroadcastRecipient.updateMany(
+        { _id: { $in: targetIds }, state: { $in: cancellableStates } },
+        { $set: { state: 'cancelled', reason: 'Stopped by admin.' } }
+      ),
+      Queue.updateMany(
+        { broadcastRecipientId: { $in: targetIds }, status: { $in: ['pending', 'paused'] } },
+        { $set: { status: 'cancelled', lastError: 'Stopped by admin.', expiresAt: finishedExpiry(now) } }
+      ),
+    ]);
+  }
+  return { id: updated._id, state: updated.state, cancelledRecipients: targets.length, message: targets.length ? `Campaign stopped (${targets.length} remaining delivery cancelled).` : 'Campaign stopped.' };
 }
 async function recipients(id, pageInput) {
   objectId(id);

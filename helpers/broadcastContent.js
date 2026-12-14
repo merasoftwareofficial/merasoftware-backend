@@ -14,6 +14,14 @@ function marksFor(value) {
 }
 function content(input, { fields = FIELDS, allowEmpty = false } = {}) {
   let size = 0;
+  const supportsNameField = fields.some(field => field.key === 'name');
+  function expandNameTokens(child) {
+    if (!supportsNameField || child.type !== 'text' || !/\{\{\s*name\s*\}\}/.test(child.text)) return [child];
+    const parts = child.text.split(/(\{\{\s*name\s*\}\})/g).filter(Boolean);
+    return parts.map(part => (/^\{\{\s*name\s*\}\}$/.test(part)
+      ? { type: 'emailVariable', attrs: { key: 'name' }, ...(child.marks ? { marks: child.marks } : {}) }
+      : { type: 'text', text: part, ...(child.marks ? { marks: child.marks } : {}) }));
+  }
   function node(value, depth = 0) {
     if (!value || depth > 12 || ++size > 4000) fail('Message is too large.');
     const { type } = value;
@@ -30,9 +38,10 @@ function content(input, { fields = FIELDS, allowEmpty = false } = {}) {
     if (type === 'hardBreak') return { type };
     const allowedChildren = { doc: ['paragraph', 'bulletList'], paragraph: ['text', 'emailVariable', 'hardBreak'], bulletList: ['listItem'], listItem: ['paragraph', 'bulletList'] };
     if (!allowedChildren[type] || !Array.isArray(value.content)) fail('Invalid message document.');
-    const children = value.content.map(child => {
+    const children = value.content.flatMap(child => {
       if (!allowedChildren[type].includes(child.type)) fail('Unsupported message structure.');
-      return node(child, depth + 1);
+      const built = node(child, depth + 1);
+      return type === 'paragraph' ? expandNameTokens(built) : [built];
     });
     return { type, content: children };
   }
@@ -115,7 +124,13 @@ function compositionHtml(value, values) {
     : render(value.doc, values, { html: true })).join('');
 }
 const compositionUsesName = value => usesName(value.doc) || (value.caption && usesName(value.caption));
-const compositionTitle = value => (value.subject || render(value.doc, { name: 'Recipient' }) || (value.caption && render(value.caption, { name: 'Recipient' })) || 'Media message').slice(0, 100);
+const requiresConfirmedName = broadcast => broadcast?.templatePurpose !== 'offer_campaign' && compositionUsesName(readComposition(broadcast.message));
+const firstLine = text => String(text || '').split('\n').map(line => line.trim()).find(Boolean) || '';
+const compositionTitle = (value, { preferBody = false } = {}) => {
+  const bodyLine = firstLine(render(value.doc, { name: 'Recipient' }) || (value.caption && render(value.caption, { name: 'Recipient' }))).replace(/[*_]/g, '');
+  const primary = preferBody ? (bodyLine || value.subject) : (value.subject || bodyLine);
+  return (primary || 'Media message').slice(0, 100);
+};
 function resolveOfferPlaceholders(comp, offer) {
   const price = Number(offer?.offerPrice || 0);
   const tokens = {
@@ -147,4 +162,4 @@ function resolveOfferPlaceholders(comp, offer) {
     subject: replaceText(comp.subject || ''),
   };
 }
-module.exports = { FIELDS, content, encode, decode, render, title, usesName, textToDoc, fail, composition, readComposition, compositionParts, compositionHtml, compositionUsesName, compositionTitle, resolveOfferPlaceholders };
+module.exports = { FIELDS, content, encode, decode, render, title, usesName, textToDoc, fail, composition, readComposition, compositionParts, compositionHtml, compositionUsesName, requiresConfirmedName, compositionTitle, resolveOfferPlaceholders };

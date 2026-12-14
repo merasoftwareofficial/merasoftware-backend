@@ -1,17 +1,17 @@
 const crypto = require('node:crypto');
-const { Broadcast, BroadcastRecipient: Recipient, BroadcastGate: Gate } = require('../models/broadcastModel');
-const { Queue, State, Lock, STATE_ID, finishedExpiry } = require('../whatsapp/src/models.js');
-const { effectiveSettings, inQuietHours } = require('../whatsapp/src/settings.js');
-const { loadConfig } = require('../whatsapp/src/config.js');
-const { stoppedReason } = require('./whatsappReadiness');
+const { Broadcast, BroadcastRecipient: Recipient } = require('../models/broadcastModel');
+const { Queue, Lock, finishedExpiry } = require('../whatsapp/src/models.js');
 const { enqueueWhatsApp } = require('./whatsappQueue');
 const { audience, eligible } = require('./broadcastAudience');
-const { readComposition, compositionParts, compositionUsesName, compositionHtml, compositionTitle } = require('./broadcastContent');
+const { readComposition, compositionParts, requiresConfirmedName, compositionHtml, compositionTitle } = require('./broadcastContent');
 const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter, buildUnsubscribeUrl, formatEmailFooter } = require('./offerOptOut');
 const { completeAcceptance } = require('./broadcastService');
-const ACTIVE = ['waiting', 'releasing', 'pending', 'sending'];
-const QUEUED = ['releasing', 'pending', 'sending'];
-const nameRule = broadcast => ({ requireName: compositionUsesName(readComposition(broadcast.message)) });
+const ACTIVE = ['waiting', 'releasing', 'pending', 'paused', 'sending'];
+const QUEUED = ['releasing', 'pending', 'paused', 'sending'];
+const BROADCAST_PRIORITY = 20;
+const EMAIL_BATCH_LIMIT = 25;
+const nameRule = broadcast => ({ requireName: requiresConfirmedName(broadcast) });
+const recipientNameValue = (broadcast, lead) => lead?.resolvedName || (broadcast?.templatePurpose === 'offer_campaign' ? 'there' : '');
 
 async function maybeEmitBroadcastSent(broadcastId, leadId) {
   if (!broadcastId || !leadId) return;
@@ -26,12 +26,12 @@ async function reconcile() {
     const queued = await Queue.findById(recipient._id).lean();
     if (!queued) {
       if (recipient.queuedAt) await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'expired', reason: 'Queue record is no longer available; not resent automatically.' } });
-      continue; // a releasing recipient without queuedAt is recovered through the persistent gate
+      continue;
     }
     const broadcast = await Broadcast.findById(recipient.broadcastId).lean();
-    if (queued.status === 'pending' && (!broadcast || !await eligible(broadcast.audience, recipient, nameRule(broadcast)))) {
+    if (queued.status === 'pending' && (!broadcast || broadcast.state === 'cancelled' || !await eligible(broadcast.audience, recipient, nameRule(broadcast)))) {
       // Compare-and-set: do not cancel a row the real sender has already claimed.
-      await Queue.updateOne({ _id: queued._id, status: 'pending' }, { $set: { status: 'cancelled', lastError: 'Lead left the selected group or its number changed.', expiresAt: finishedExpiry(new Date()) } });
+      await Queue.updateOne({ _id: queued._id, status: 'pending' }, { $set: { status: 'cancelled', lastError: broadcast?.state === 'cancelled' ? 'Stopped by admin.' : 'Lead left the selected group or its number changed.', expiresAt: finishedExpiry(new Date()) } });
     }
     const latest = await Queue.findById(recipient._id).lean();
     if (latest) {
@@ -49,14 +49,13 @@ async function reconcile() {
 
 async function dispatch({ now = new Date() } = {}) {
   if (process.env.CAMPAIGN_SYSTEM !== 'true') return { reason: 'disabled' };
-  const [hasBroadcast, hasQueued, hasGate] = await Promise.all([
+  const [hasBroadcast, hasQueued] = await Promise.all([
     Broadcast.exists({ $or: [{ state: { $in: ['preparing', 'ready'] } }, { state: 'scheduled', scheduledAt: { $lte: now } }] }),
-    Recipient.exists({ channel: { $ne: 'email' }, state: { $in: QUEUED } }),
-    Gate.exists({ _id: 'main', recipientId: { $exists: true } }),
+    Recipient.exists({ $or: [{ channel: { $ne: 'email' }, state: { $in: QUEUED } }, { channel: 'email', state: 'releasing' }] }),
   ]);
-  if (!hasBroadcast && !hasQueued && !hasGate) return { reason: 'empty' };
+  if (!hasBroadcast && !hasQueued) return { reason: 'empty' };
   const owner = crypto.randomUUID();
-  // Lease makes recovery possible; the persistent gate + queue uniqueness fence stale claimants.
+  // Lease prevents overlapping dispatchers; queue unique index on broadcastRecipientId fences duplicates.
   try {
     await Lock.updateOne({ _id: 'broadcast-dispatch', $or: [{ expiresAt: { $lte: now } }, { owner }] }, { $set: { owner, expiresAt: new Date(now.getTime() + 120000) } }, { upsert: true });
   } catch (error) { if (error.code === 11000) return { reason: 'busy' }; throw error; }
@@ -66,7 +65,7 @@ async function dispatch({ now = new Date() } = {}) {
   try {
     await Broadcast.updateMany({ state: 'scheduled', scheduledAt: { $lte: now } }, { $set: { state: 'preparing' } });
     await reconcile();
-    // Prepare only one accepted broadcast per tick. Preparation is replayable after a crash.
+    // Prepare accepted broadcasts (replayable after a crash).
     const preparing = await Broadcast.findOne({ state: 'preparing' }).sort({ createdAt: 1 }).lean();
     if (preparing) {
       await completeAcceptance(preparing);
@@ -77,7 +76,8 @@ async function dispatch({ now = new Date() } = {}) {
         if (!await ownsLease()) return { reason: 'lease-lost' };
         const channel = recipient.channel || 'whatsapp';
         let parts = 1, invalidContent = '';
-        try { if (channel !== 'email') parts = compositionParts(value, { name: recipient.name }).length; }
+        const previewName = recipient.name || (preparing.templatePurpose === 'offer_campaign' ? 'there' : '');
+        try { if (channel !== 'email') parts = compositionParts(value, { name: previewName }).length; }
         catch (error) { invalidContent = error.message; }
         for (let part = 0; part < parts; part++) {
           const key = { broadcastId: preparing._id, channel, ...(channel === 'email' ? { email: recipient.email } : { phone: recipient.phone }), part };
@@ -89,71 +89,81 @@ async function dispatch({ now = new Date() } = {}) {
       await Broadcast.updateOne({ _id: preparing._id, state: 'preparing' }, { $set: { state: 'ready', total, excluded } });
     }
     await releaseEmail(ownsLease);
-    const state = await State.findById(STATE_ID).select('-qr').lean();
-    const stopped = stoppedReason(state, now);
-    if (stopped) return { reason: stopped };
-    if (inQuietHours(effectiveSettings(state?.settings), now, loadConfig().timeZone)) return { reason: 'quiet-hours' };
-    await Gate.updateOne({ _id: 'main' }, { $setOnInsert: { _id: 'main' } }, { upsert: true });
-    let gate = await Gate.findById('main').lean();
-    if (gate.recipientId) {
-      const held = await Recipient.findById(gate.recipientId).lean();
-      if (!held || !ACTIVE.includes(held.state)) {
-        await Gate.updateOne({ _id: 'main', recipientId: gate.recipientId }, { $unset: { recipientId: 1 } });
-        gate = await Gate.findById('main').lean();
+    const readyBroadcasts = await Broadcast.find({ state: 'ready' }).sort({ createdAt: 1 }).lean();
+    if (!readyBroadcasts.length) return { reason: 'empty' };
+    const broadcastById = new Map(readyBroadcasts.map(row => [String(row._id), row]));
+    const readyIds = readyBroadcasts.map(row => row._id);
+    const pendingRecipients = await Recipient.find({
+      channel: { $ne: 'email' },
+      state: { $in: ['waiting', 'releasing'] },
+      broadcastId: { $in: readyIds },
+    }).sort({ createdAt: 1, part: 1, _id: 1 }).lean();
+    if (!pendingRecipients.length) {
+      await reconcile();
+      return { reason: 'empty' };
+    }
+    let optOutFooter = null;
+    let queuedCount = 0;
+    let lastQueuedId = null;
+    const { normalizePhone } = require('./whatsappQueue');
+    for (const recipient of pendingRecipients) {
+      if (!await ownsLease()) return { reason: 'lease-lost' };
+      const broadcast = broadcastById.get(String(recipient.broadcastId));
+      if (!broadcast) continue;
+      if (recipient.part > 0) {
+        const previous = await Recipient.findOne({ broadcastId: recipient.broadcastId, phone: recipient.phone, part: recipient.part - 1 }).lean();
+        if (previous?.state !== 'sent') {
+          if (previous && !ACTIVE.includes(previous.state)) {
+            await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'cancelled', reason: 'An earlier message part was not sent.' } });
+          }
+          continue;
+        }
+      }
+      const lead = await eligible(broadcast.audience, recipient, nameRule(broadcast));
+      if (!lead) {
+        await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: 'Lead left the selected group or its number changed.' } });
+        continue;
+      }
+      let part;
+      try { part = compositionParts(readComposition(broadcast.message), { name: recipientNameValue(broadcast, lead) })[recipient.part || 0]; }
+      catch (error) {
+        await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: error.message } });
+        continue;
+      }
+      let text = recipient.queueText;
+      if (text === undefined || text === null) {
+        text = part.text;
+        const isLastPart = (recipient.part || 0) >= (recipient.parts || 1) - 1;
+        if (isLastPart && broadcast.templatePurpose === 'offer_campaign') {
+          if (optOutFooter === null) optOutFooter = formatWhatsAppFooter(await getOptOutSettings());
+          text = appendWhatsAppFooter(text, optOutFooter, part.media ? 1024 : 60000);
+        }
+      }
+      // Store exactly what this recipient will get before enqueue, so a crash uses the same text.
+      await Recipient.updateOne({ _id: recipient._id, state: { $in: ['waiting', 'releasing'] } }, { $set: { state: 'releasing', queueText: text } });
+      try {
+        await enqueueWhatsApp({
+          _id: recipient._id,
+          broadcastRecipientId: recipient._id,
+          priority: BROADCAST_PRIORITY,
+          to: recipient.phone,
+          text,
+          ...(part.media ? { media: part.media } : {}),
+          event: 'broadcast.manual',
+          application: 'website',
+          ...(normalizePhone(lead.phone) !== recipient.phone ? { alt: true } : {}),
+        });
+      } catch (error) { if (error.code !== 11000) throw error; }
+      const queued = await Queue.findById(recipient._id).lean();
+      if (queued) {
+        await Recipient.updateOne({ _id: recipient._id }, { $set: { state: queued.status, queuedAt: queued.createdAt, reason: queued.lastError || '', ...(queued.sentAt ? { sentAt: queued.sentAt } : {}) } });
+        if (queued.status === 'sent') await maybeEmitBroadcastSent(recipient.broadcastId, recipient.leadId);
+        queuedCount += 1;
+        lastQueuedId = recipient._id;
       }
     }
-    if (await Queue.exists({ status: { $in: ['pending', 'sending'] }, broadcastRecipientId: { $exists: true } })) return { reason: 'broadcast-in-queue' };
-    if (await Queue.exists({ status: 'pending', nextAttemptAt: { $lte: now }, broadcastRecipientId: { $exists: false } })) return { reason: 'service-first' };
-    if (!gate.recipientId) {
-      const readyIds = await Broadcast.find({ state: 'ready' }).distinct('_id');
-      const next = await Recipient.findOne({ channel: { $ne: 'email' }, state: 'waiting', broadcastId: { $in: readyIds } }).sort({ createdAt: 1, part: 1, _id: 1 }).lean();
-      if (!next) return { reason: 'empty' };
-      await Gate.updateOne({ _id: 'main', recipientId: { $exists: false } }, { $set: { recipientId: next._id } });
-      gate = await Gate.findById('main').lean();
-    }
-    const recipient = await Recipient.findById(gate.recipientId).lean();
-    if (!recipient || !['waiting', 'releasing'].includes(recipient.state)) return { reason: 'waiting' };
-    const broadcast = await Broadcast.findById(recipient.broadcastId).lean();
-    if (recipient.part > 0) {
-      const previous = await Recipient.findOne({ broadcastId: recipient.broadcastId, phone: recipient.phone, part: recipient.part - 1 }).lean();
-      if (previous?.state !== 'sent') {
-        if (previous && !ACTIVE.includes(previous.state)) await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'cancelled', reason: 'An earlier message part was not sent.' } });
-        await Gate.updateOne({ _id: 'main', recipientId: recipient._id }, { $unset: { recipientId: 1 } });
-        return { reason: 'previous-part' };
-      }
-    }
-    const lead = broadcast && await eligible(broadcast.audience, recipient, nameRule(broadcast));
-    if (!lead) {
-      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: 'Lead left the selected group or its number changed.' } });
-      return { reason: 'skipped' };
-    }
-    if (!await ownsLease()) return { reason: 'lease-lost' };
-    let part;
-    try { part = compositionParts(readComposition(broadcast.message), { name: lead.name })[recipient.part || 0]; }
-    catch (error) {
-      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: error.message } });
-      return { reason: 'invalid-personalization' };
-    }
-    let text = recipient.queueText;
-    if (text === undefined || text === null) {
-      text = part.text;
-      const isLastPart = (recipient.part || 0) >= (recipient.parts || 1) - 1;
-      if (isLastPart && broadcast.templatePurpose === 'offer_campaign') {
-        const optOut = await getOptOutSettings();
-        text = appendWhatsAppFooter(text, formatWhatsAppFooter(optOut), part.media ? 1024 : 60000);
-      }
-    }
-    // Store exactly what this recipient will get before enqueue, so a crash uses the same text.
-    await Recipient.updateOne({ _id: recipient._id, state: { $in: ['waiting', 'releasing'] } }, { $set: { state: 'releasing', queueText: text } });
-    try {
-      await enqueueWhatsApp({ _id: recipient._id, broadcastRecipientId: recipient._id, to: recipient.phone, text, ...(part.media ? { media: part.media } : {}), event: 'broadcast.manual', application: 'website',
-        ...(require('./whatsappQueue').normalizePhone(lead.phone) !== recipient.phone ? { alt: true } : {}) });
-    } catch (error) { if (error.code !== 11000) throw error; }
-    // Recover the actual outcome if the worker claimed it immediately.
-    const queued = await Queue.findById(recipient._id).lean();
-    await Recipient.updateOne({ _id: recipient._id }, { $set: { state: queued.status, queuedAt: queued.createdAt, reason: queued.lastError || '', ...(queued.sentAt ? { sentAt: queued.sentAt } : {}) } });
-    if (queued.status === 'sent') await maybeEmitBroadcastSent(recipient.broadcastId, recipient.leadId);
-    return { reason: 'queued', recipientId: recipient._id };
+    await reconcile();
+    return queuedCount ? { reason: 'queued', count: queuedCount, recipientId: lastQueuedId } : { reason: 'empty' };
   } finally {
     clearInterval(renew);
     await Lock.updateOne({ _id: 'broadcast-dispatch', owner }, { $set: { expiresAt: new Date(0) } });
@@ -171,56 +181,76 @@ async function upgradeRecipientIndex() {
 }
 async function releaseEmail(ownsLease) {
   const readyIds = await Broadcast.find({ state: 'ready' }).distinct('_id');
-  const recipient = await Recipient.findOne({ channel: 'email', state: { $in: ['waiting', 'releasing'] }, broadcastId: { $in: readyIds } }).sort({ createdAt: 1, part: 1, _id: 1 }).lean();
-  if (!recipient || !await ownsLease()) return;
-  const broadcast = await Broadcast.findById(recipient.broadcastId).lean();
-  const lead = await eligible(broadcast.audience, recipient, nameRule(broadcast));
-  if (!lead) return Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: 'Person left the group, was blocked or their email changed.' } });
+  const recipients = await Recipient.find({
+    channel: 'email',
+    $or: [
+      ...(readyIds.length ? [{ state: { $in: ['waiting', 'releasing'] }, broadcastId: { $in: readyIds } }] : []),
+      { state: 'releasing' },
+    ],
+  }).sort({ createdAt: 1, part: 1, _id: 1 }).limit(EMAIL_BATCH_LIMIT).lean();
+  if (!recipients.length) return;
   const { EmailDraft, EmailHistory } = require('../models/emailControlModel');
-  let draft = await EmailDraft.findById(recipient._id).lean();
-  const audit = await EmailHistory.findOne({ draftId: recipient._id, status: 'sent', providerId: { $nin: [null, ''] } }).select('sentAt providerId').lean();
-  if (draft?.status === 'sent' || draft?.providerId || audit) {
-    await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'sent', sentAt: draft?.sentAt || audit?.sentAt, reason: '' } });
-    await maybeEmitBroadcastSent(recipient.broadcastId, recipient.leadId);
-    return;
-  }
-  if (draft?.status === 'sending') {
-    // Provider outcome is uncertain; never automatically resend after its idempotency window.
-    return Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'failed', reason: 'Email delivery was interrupted; check Email history before retrying.' } });
-  }
-  if (draft?.attemptCount && Date.now() - draft.createdAt.getTime() >= 23 * 3600000) {
-    return Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'failed', reason: 'The safe email retry window ended before release. Review the provider result before sending again.' } });
-  }
-  if (!draft) {
-    const value = readComposition(broadcast.message), values = { name: lead.name };
-    let parts;
-    try { parts = compositionParts(value, values); }
-    catch (error) { return Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: error.message } }); }
-    let plain = parts.map(part => [part.text, part.media?.url].filter(Boolean).join('\n')).join('\n\n');
-    let html = compositionHtml(value, values);
-    if (broadcast.templatePurpose === 'offer_campaign') {
-      const optOut = await getOptOutSettings();
-      const footer = formatEmailFooter(optOut, buildUnsubscribeUrl(lead._id, recipient.email));
-      plain = `${plain}${footer.plain}`;
-      html = `${html}${footer.html}`;
+  let optOutCache = null;
+  for (const recipient of recipients) {
+    if (!await ownsLease()) return;
+    const broadcast = await Broadcast.findById(recipient.broadcastId).lean();
+    if (!broadcast || broadcast.state === 'cancelled') continue;
+    const lead = await eligible(broadcast.audience, recipient, nameRule(broadcast));
+    if (!lead) {
+      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: 'Person left the group, was blocked or their email changed.' } });
+      continue;
     }
-    draft = await EmailDraft.findOneAndUpdate({ _id: recipient._id }, { $setOnInsert: {
-      event: 'broadcast.manual', application: 'portal', actor: broadcast.createdBy, to: [recipient.email],
-      subject: value.subject || compositionTitle(value), text: plain, plain, html,
-      delivery: { channels: ['email'], lockedAt: new Date(), subject: value.subject || compositionTitle(value), text: plain, emailStatus: 'pending', whatsappStatus: 'not-selected' },
-      status: 'pending', expiresAt: new Date(Date.now() + 30 * 86400000), source: 'broadcast',
-    } }, { upsert: true, new: true });
-  }
-  await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'releasing', emailDraftId: draft._id } });
-  try {
-    const accepted = draft.status === 'sent' || await EmailHistory.exists({ draftId: draft._id, status: 'sent', providerId: { $nin: [null, ''] } });
-    if (!accepted) await require('./emailController').decide(String(draft._id), broadcast.createdBy, { choice: 'send', channels: 'email', subject: draft.subject, text: draft.text }, { application: 'portal', portalAdmin: true, broadcastDelivery: true });
-    const result = await EmailDraft.findById(draft._id).lean();
-    const sentAudit = result?.status === 'sent' ? null : await EmailHistory.findOne({ draftId: draft._id, status: 'sent', providerId: { $nin: [null, ''] } }).select('sentAt').lean();
-    const sent = result?.status === 'sent' || !!result?.providerId || !!sentAudit;
-    await Recipient.updateOne({ _id: recipient._id }, { $set: { state: sent ? 'sent' : 'failed', sentAt: result?.sentAt || sentAudit?.sentAt, reason: sent ? '' : result?.failure || 'Email delivery needs review.' } });
-  } catch (error) {
-    await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'failed', reason: error.message } });
+    let draft = await EmailDraft.findById(recipient._id).lean();
+    const audit = await EmailHistory.findOne({ draftId: recipient._id, status: 'sent', providerId: { $nin: [null, ''] } }).select('sentAt providerId').lean();
+    if (draft?.status === 'sent' || draft?.providerId || audit) {
+      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'sent', sentAt: draft?.sentAt || audit?.sentAt, reason: '' } });
+      await maybeEmitBroadcastSent(recipient.broadcastId, recipient.leadId);
+      continue;
+    }
+    if (draft?.status === 'sending') {
+      // Provider outcome is uncertain; never automatically resend after its idempotency window.
+      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'failed', reason: 'Email delivery was interrupted; check Email history before retrying.' } });
+      continue;
+    }
+    if (draft?.attemptCount && Date.now() - draft.createdAt.getTime() >= 23 * 3600000) {
+      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'failed', reason: 'The safe email retry window ended before release. Review the provider result before sending again.' } });
+      continue;
+    }
+    if (!draft) {
+      const value = readComposition(broadcast.message), values = { name: recipientNameValue(broadcast, lead) };
+      let parts;
+      try { parts = compositionParts(value, values); }
+      catch (error) {
+        await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'skipped', reason: error.message } });
+        continue;
+      }
+      let plain = parts.map(part => [part.text, part.media?.url].filter(Boolean).join('\n')).join('\n\n');
+      let html = compositionHtml(value, values);
+      if (broadcast.templatePurpose === 'offer_campaign') {
+        if (!optOutCache) optOutCache = await getOptOutSettings();
+        const footer = formatEmailFooter(optOutCache, buildUnsubscribeUrl(lead._id, recipient.email));
+        plain = `${plain}${footer.plain}`;
+        html = `${html}${footer.html}`;
+      }
+      draft = await EmailDraft.findOneAndUpdate({ _id: recipient._id }, { $setOnInsert: {
+        event: 'broadcast.manual', application: 'portal', actor: broadcast.createdBy, to: [recipient.email],
+        subject: value.subject || compositionTitle(value), text: plain, plain, html,
+        delivery: { channels: ['email'], lockedAt: new Date(), subject: value.subject || compositionTitle(value), text: plain, emailStatus: 'pending', whatsappStatus: 'not-selected' },
+        status: 'pending', expiresAt: new Date(Date.now() + 30 * 86400000), source: 'broadcast',
+      } }, { upsert: true, new: true });
+    }
+    await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'releasing', emailDraftId: draft._id } });
+    try {
+      const accepted = draft.status === 'sent' || await EmailHistory.exists({ draftId: draft._id, status: 'sent', providerId: { $nin: [null, ''] } });
+      if (!accepted) await require('./emailController').decide(String(draft._id), broadcast.createdBy, { choice: 'send', channels: 'email', subject: draft.subject, text: draft.text }, { application: 'portal', portalAdmin: true, broadcastDelivery: true });
+      const result = await EmailDraft.findById(draft._id).lean();
+      const sentAudit = result?.status === 'sent' ? null : await EmailHistory.findOne({ draftId: draft._id, status: 'sent', providerId: { $nin: [null, ''] } }).select('sentAt').lean();
+      const sent = result?.status === 'sent' || !!result?.providerId || !!sentAudit;
+      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: sent ? 'sent' : 'failed', sentAt: result?.sentAt || sentAudit?.sentAt, reason: sent ? '' : result?.failure || 'Email delivery needs review.' } });
+      if (sent) await maybeEmitBroadcastSent(recipient.broadcastId, recipient.leadId);
+    } catch (error) {
+      await Recipient.updateOne({ _id: recipient._id }, { $set: { state: 'failed', reason: error.message } });
+    }
   }
 }
 module.exports = { dispatch, reconcile, upgradeRecipientIndex };

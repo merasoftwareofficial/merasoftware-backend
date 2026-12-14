@@ -105,46 +105,42 @@ test('template reuse never auto-saves or overwrites; explicit CRUD is isolated f
   assert.equal(await Broadcast.countDocuments(), 1, 'history is independent');
   assert.equal(render(decode((await Broadcast.findOne()).message)), 'This send only');
 });
-test('real sender uses the existing queue and gap; three dispatchers release one recipient; service message goes first', async () => {
+test('real sender uses the existing queue and gap; all recipients enqueue immediately at lower priority; service message goes first', async () => {
   await Lead.create([{ name: 'Sandeep', phone: '9876543210' }, { name: 'Neha', phone: '9876543211' }]);
   await send();
   await Promise.all([dispatch(), dispatch(), dispatch()]);
-  assert.equal(await Queue.countDocuments({ status: 'pending' }), 1);
-  assert.match((await Queue.findOne()).text, /Dear Sandeep/);
+  assert.equal(await Queue.countDocuments({ status: 'pending' }), 2);
+  const queuedRows = await Queue.find({ status: 'pending' }).sort({ createdAt: 1 }).lean();
+  assert.ok(queuedRows.every(row => row.priority === 20));
+  assert.match(queuedRows[0].text, /Dear Sandeep/);
   let time = new Date(); const delivered = [];
   const sender = createSender({ Queue, State, config: { timeZone: 'Asia/Kolkata' }, now: () => time, random: () => 0, transport: { isConnected: () => true, resolve: async to => to, send: async (to, text) => { delivered.push([to, text]); return 'test-message'; } } });
   assert.equal((await sender.step()).reason, 'sent');
-  await reconcile();
   assert.equal((await Recipient.findOne({ state: 'sent' })).phone, '919876543210');
   const { enqueueWhatsApp } = require('../helpers/whatsappQueue');
   await enqueueWhatsApp({ to: '919000000000', text: 'Service message' });
-  assert.equal((await dispatch()).reason, 'service-first');
   assert.equal((await sender.step()).reason, 'gap');
   time = new Date(time.getTime() + 31000);
   assert.equal((await sender.step()).reason, 'sent');
-  await dispatch();
-  assert.equal(await Queue.countDocuments({ broadcastRecipientId: { $exists: true }, status: 'pending' }), 1);
   time = new Date(time.getTime() + 31000);
   assert.equal((await sender.step()).reason, 'sent');
-  await dispatch();
   assert.equal((await Broadcast.findOne()).state, 'finished');
   assert.deepEqual(delivered.map(row => row[0]), ['919876543210', '919000000000', '919876543211']);
 });
-test('stage/phone changes cancel pending rows; off/pause/offline/quiet hours hold release', async () => {
+test('stage/phone changes cancel pending rows; off/pause/offline/quiet hours hold sending in sender', async () => {
   const lead = await Lead.create({ name: 'Lead', phone: '9876543210' });
   await send();
-  await State.updateOne({ _id: 'main' }, { paused: true });
-  assert.equal((await dispatch()).reason, 'paused'); assert.equal(await Queue.countDocuments(), 0);
-  await State.updateOne({ _id: 'main' }, { paused: false, connection: 'disconnected' });
-  assert.equal((await dispatch()).reason, 'offline');
-  await State.updateOne({ _id: 'main' }, { connection: 'connected' });
-  process.env.ENABLE_WHATSAPP = 'false'; assert.equal((await dispatch()).reason, 'off');
-  process.env.ENABLE_WHATSAPP = 'true';
-  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
-  await State.updateOne({ _id: 'main' }, { settings: { quietHours: true, quietFrom: hour, quietTo: (hour + 1) % 24 } });
-  assert.equal((await dispatch()).reason, 'quiet-hours');
-  await State.updateOne({ _id: 'main' }, { settings: { quietHours: false } });
   await dispatch();
+  assert.equal(await Queue.countDocuments({ status: 'pending' }), 1);
+  let time = new Date();
+  const sender = createSender({ Queue, State, config: { timeZone: 'Asia/Kolkata' }, now: () => time, random: () => 0, transport: { isConnected: () => true, resolve: async to => to, send: async () => 'sent-1' } });
+  await State.updateOne({ _id: 'main' }, { paused: true });
+  assert.equal((await sender.step()).reason, 'paused');
+  await State.updateOne({ _id: 'main' }, { paused: false });
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hourCycle: 'h23' }).format(time));
+  await State.updateOne({ _id: 'main' }, { settings: { quietHours: true, quietFrom: hour, quietTo: (hour + 1) % 24 } });
+  assert.equal((await sender.step()).reason, 'quiet-hours');
+  await State.updateOne({ _id: 'main' }, { settings: { quietHours: false } });
   await Lead.updateOne({ _id: lead._id }, { status: 'Negative' });
   await dispatch();
   assert.equal((await Queue.findOne()).status, 'cancelled');
@@ -259,7 +255,7 @@ test('Both uses the existing email provider path once, without an extra WhatsApp
     await State.updateOne({ _id: 'main' }, { paused: true });
     await dispatch(); await dispatch();
     assert.equal(mails.length, 1);
-    assert.equal(await Queue.countDocuments(), 0, 'WhatsApp still waits for its existing readiness gate');
+    assert.equal(await Queue.countDocuments({ status: 'pending' }), 1, 'WhatsApp is queued and held by sender while paused');
     assert.equal(await Recipient.countDocuments({ channel: 'email', state: 'sent' }), 1);
     await State.updateOne({ _id: 'main' }, { paused: false }); await dispatch();
     assert.equal(await Queue.countDocuments(), 1, 'exactly one original Broadcast queue row');
@@ -462,11 +458,12 @@ test('signed image/video broadcasts pass through the actual dispatcher, sender a
       assert.equal(result.status, 200);
       const start = payloads.length;
       await State.updateOne({ _id: 'main' }, { nextSendAt: new Date(0) });
-      await dispatch();
+      while ((await dispatch()).reason === 'busy') await new Promise(r => setTimeout(r, 10));
       time = new Date(Math.max(time.getTime(), Date.now()) + 1000);
       assert.equal((await sender.step()).reason, 'sent');
       time = new Date(time.getTime() + 40000);
-      await dispatch(); await sender.step(); await reconcile();
+      while ((await dispatch()).reason === 'busy') await new Promise(r => setTimeout(r, 10));
+      await sender.step(); await reconcile();
       const delivered = payloads.slice(start);
       assert.equal(delivered.length, 2);
       const mediaPayload = delivered[position === 'before' ? 1 : 0];
@@ -521,4 +518,54 @@ test('multi-group audience combines groups, deduplicates overlapping contacts, a
   assert.equal(stored.audience, 'leads:Inquiry,leads:Contacted');
   await Lead.updateOne({ _id: l1._id }, { $set: { status: 'Dead' } });
   assert.equal(await eligible(stored.audience, { leadId: l1._id, phone: '919876543210', channel: 'whatsapp' }), null);
+});
+
+test('bold {{name}} stored as text node normalizes to emailVariable; offer_campaign falls back to "there" and WhatsApp title prefers body', async () => {
+  await Lead.create([
+    { name: 'Sahilpreet Kaur', phone: '9876543210', status: 'OfferSubscription', offerSubscribedAt: new Date() },
+    { name: '', phone: '9876543211', status: 'OfferSubscription', offerSubscribedAt: new Date() },
+  ]);
+  const legacyBoldNameDoc = {
+    type: 'doc',
+    content: [{
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Hi ' },
+        { type: 'text', text: '{{name}}', marks: [{ type: 'bold' }] },
+        { type: 'text', text: ', Digital Blast Offer is live!' },
+      ],
+    }],
+  };
+  const run = await submit({
+    version: 2,
+    requestKey: 'offer-name-fallback-0001',
+    audience: 'leads:OfferSubscription',
+    channel: 'whatsapp',
+    templatePurpose: 'offer_campaign',
+    origin: 'new',
+    subject: 'Stale Email Subject',
+    doc: legacyBoldNameDoc,
+  }, admin._id);
+  await dispatch();
+  const rows = await Queue.find({ status: 'pending' }).sort({ to: 1 }).lean();
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].text, /^Hi \*Sahilpreet Kaur\*, Digital Blast Offer is live!/);
+  assert.match(rows[1].text, /^Hi \*there\*, Digital Blast Offer is live!/);
+  const hist = await require('../helpers/broadcastService').history();
+  assert.match(hist[0].title, /^Hi Recipient, Digital Blast Offer is live!/);
+});
+
+test('stopping an active campaign cancels remaining pending recipients and queue rows cleanly', async () => {
+  await Lead.create([
+    { name: 'One', phone: '9876543210', status: 'Contacted' },
+    { name: 'Two', phone: '9876543211', status: 'Contacted' },
+  ]);
+  const run = await send({ requestKey: 'active-cancel-test-0001' });
+  await dispatch();
+  assert.equal(await Queue.countDocuments({ status: 'pending' }), 2);
+  const res = await api(`/api/broadcast/history/${run.id}/cancel`, 'POST', {});
+  assert.equal(res.status, 200);
+  assert.equal((await Broadcast.findById(run.id)).state, 'cancelled');
+  assert.equal(await Recipient.countDocuments({ broadcastId: run.id, state: 'cancelled' }), 2);
+  assert.equal(await Queue.countDocuments({ status: 'cancelled' }), 2);
 });
