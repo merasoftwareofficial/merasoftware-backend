@@ -16,7 +16,23 @@ const businessProfileLinkSchema = new mongoose.Schema(
     },
     selectedFields: {
       type: [String],
-      required: true,
+      default: [],
+    },
+    selectedPlatforms: {
+      type: [
+        {
+          _id: false,
+          platformKey: { type: String, required: true, trim: true },
+          platformName: { type: String, required: true, trim: true },
+          credentialId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'clientCredential',
+            default: null,
+          },
+          selectedFields: { type: [String], default: [] },
+          prefillContext: { type: mongoose.Schema.Types.Mixed, default: {} },
+        },
+      ],
       default: [],
     },
     status: {
