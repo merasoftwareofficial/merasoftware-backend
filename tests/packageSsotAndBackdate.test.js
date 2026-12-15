@@ -409,3 +409,161 @@ test('7. Fixed-days advance sets installment dueDates on settlement without 40%/
     else process.env.ACTION_RULES_ENABLED = prevFlag;
   }
 });
+
+test('8. Advance overdue deactivationDate resolves from dueDate + overdueDeactivateDays, and advance_overdue vs inactivity Trails stay isolated', async () => {
+  const prevFlag = process.env.ACTION_RULES_ENABLED;
+  process.env.ACTION_RULES_ENABLED = 'true';
+  try {
+    const Run = require('../models/communicationReminderRunModel');
+    const { deactivateOverdueAdvanceProjects, deactivateInactiveOneTimeProjects } = require('../cron/servicePlanRenewalCron');
+
+    const duePast = new Date(Date.now() - 20 * 86400000);
+    const dueFuture = new Date(Date.now() + 5 * 86400000);
+
+    const overdueOrder = await Order.create({
+      userId: customer._id,
+      price: 5000,
+      totalAmount: 5000,
+      paidAmount: 1000,
+      remainingAmount: 4000,
+      isWebsiteProject: true,
+      isPartialPayment: true,
+      currentInstallment: 2,
+      orderVisibility: 'approved',
+      status: 'in_progress',
+      projectProgress: 50,
+      paymentPolicy: { mode: 'advance', dueDays: 7, balanceDueBasis: 'days' },
+      installments: [
+        { installmentNumber: 1, percentage: 20, amount: 1000, paid: true, paymentStatus: 'none', progressThreshold: null },
+        { installmentNumber: 2, percentage: 80, amount: 4000, paid: false, paymentStatus: 'none', progressThreshold: null, dueDate: duePast },
+      ],
+      projectSnapshot: {
+        displayName: 'Overdue Pkg',
+        category: 'web',
+        categoryLabel: 'Web',
+        finalPrice: 5000,
+        salesAgreement: { package: { paymentRule: { mode: 'advance', dueDays: 7, balanceDueBasis: 'days', overdueDeactivateDays: 15 } } },
+      },
+    });
+
+    const countdownOrder = await Order.create({
+      userId: customer._id,
+      price: 5000,
+      totalAmount: 5000,
+      paidAmount: 1000,
+      remainingAmount: 4000,
+      isWebsiteProject: true,
+      isPartialPayment: true,
+      currentInstallment: 2,
+      orderVisibility: 'approved',
+      status: 'in_progress',
+      projectProgress: 0,
+      paymentPolicy: { mode: 'advance', dueDays: 7, balanceDueBasis: 'days' },
+      installments: [
+        { installmentNumber: 1, percentage: 20, amount: 1000, paid: true, paymentStatus: 'none', progressThreshold: null },
+        { installmentNumber: 2, percentage: 80, amount: 4000, paid: false, paymentStatus: 'none', progressThreshold: null, dueDate: dueFuture },
+      ],
+      projectSnapshot: {
+        displayName: 'Countdown Pkg',
+        category: 'web',
+        categoryLabel: 'Web',
+        finalPrice: 5000,
+        salesAgreement: { package: { paymentRule: { mode: 'advance', dueDays: 7, balanceDueBasis: 'days', overdueDeactivateDays: 15 } } },
+      },
+    });
+
+    const noExpireOrder = await Order.create({
+      userId: customer._id,
+      price: 5000,
+      totalAmount: 5000,
+      paidAmount: 1000,
+      remainingAmount: 4000,
+      isWebsiteProject: true,
+      isPartialPayment: true,
+      currentInstallment: 2,
+      orderVisibility: 'approved',
+      status: 'in_progress',
+      projectProgress: 0,
+      paymentPolicy: { mode: 'advance', dueDays: 7, balanceDueBasis: 'days' },
+      installments: [
+        { installmentNumber: 1, percentage: 20, amount: 1000, paid: true, paymentStatus: 'none', progressThreshold: null },
+        { installmentNumber: 2, percentage: 80, amount: 4000, paid: false, paymentStatus: 'none', progressThreshold: null, dueDate: dueFuture },
+      ],
+      projectSnapshot: {
+        displayName: 'No Expire Pkg',
+        category: 'web',
+        categoryLabel: 'Web',
+        finalPrice: 5000,
+        salesAgreement: { package: { paymentRule: { mode: 'advance', dueDays: 7, balanceDueBasis: 'days', overdueDeactivateDays: 0 } } },
+      },
+    });
+
+    const valsWithExpiry = worker.buildActionMessageValues({ client: customer, order: countdownOrder, action: 'installment.due' });
+    assert.ok(valsWithExpiry.deactivationDate, 'deactivationDate should be populated when overdueDeactivateDays > 0');
+    assert.equal(valsWithExpiry.deactivationDays, '20');
+
+    const valsNoExpiry = worker.buildActionMessageValues({ client: customer, order: noExpireOrder, action: 'installment.due' });
+    assert.equal(valsNoExpiry.deactivationDate, '');
+
+    const inactivityOrder = await Order.create({
+      userId: customer._id,
+      price: 4000,
+      totalAmount: 4000,
+      paidAmount: 4000,
+      remainingAmount: 0,
+      paymentComplete: true,
+      isWebsiteProject: true,
+      orderVisibility: 'approved',
+      status: 'in_progress',
+      projectProgress: 10,
+      createdAt: new Date(Date.now() - 50 * 86400000),
+      approvedAt: new Date(Date.now() - 50 * 86400000),
+      projectSnapshot: {
+        displayName: 'Inactive Pkg',
+        category: 'web',
+        categoryLabel: 'Web',
+        finalPrice: 4000,
+        salesAgreement: { package: { inactivityDeactivateDays: 45, inactivityCondition: 'incomplete' } },
+      },
+    });
+
+    await createTrail({
+      triggers: ['project.deactivated'],
+      scope: 'all',
+      control: 'auto',
+      instant: {
+        audience: 'client',
+        conditions: ['advance_overdue'],
+        client: { channel: 'whatsapp', subject: '', text: 'Overdue expired', templates: [{ id: '6b2000000000000000000001', name: 'Overdue', channel: 'whatsapp', subject: '', text: 'Overdue expired', isDefault: true }] },
+      },
+    }, admin._id);
+
+    await createTrail({
+      triggers: ['project.deactivated'],
+      scope: 'all',
+      control: 'auto',
+      instant: {
+        audience: 'client',
+        conditions: ['inactivity'],
+        client: { channel: 'whatsapp', subject: '', text: 'Inactivity expired', templates: [{ id: '6b2000000000000000000002', name: 'Inactivity', channel: 'whatsapp', subject: '', text: 'Inactivity expired', isDefault: true }] },
+      },
+    }, admin._id);
+
+    const d1 = await deactivateOverdueAdvanceProjects(new Date());
+    const d2 = await deactivateInactiveOneTimeProjects(new Date());
+    assert.equal(d1, 1);
+    assert.equal(d2, 1);
+
+    await worker.processEvents();
+    const runs = await Run.find({ action: 'project.deactivated' }).lean();
+    const overdueRuns = runs.filter(r => String(r.entityId) === String(overdueOrder._id));
+    const inactRuns = runs.filter(r => String(r.entityId) === String(inactivityOrder._id));
+    assert.equal(overdueRuns.length, 1);
+    assert.equal(overdueRuns[0].text, 'Overdue expired');
+    assert.equal(inactRuns.length, 1);
+    assert.equal(inactRuns[0].text, 'Inactivity expired');
+  } finally {
+    if (prevFlag === undefined) delete process.env.ACTION_RULES_ENABLED;
+    else process.env.ACTION_RULES_ENABLED = prevFlag;
+  }
+});

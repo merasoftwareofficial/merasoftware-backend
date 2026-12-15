@@ -291,11 +291,33 @@ function resolveOneTimeDeactivationDate(order) {
   if (!order || order.projectDeactivated || Number(order.projectProgress || 0) >= 100) return null;
   if (order.isServicePlan && !order.isWebsiteProject) return null;
   const pkg = resolveOneTimePackageConfig(order);
+  const overdueDays = Number((pkg?.paymentRule || order?.paymentPolicy)?.overdueDeactivateDays || 0);
+  if (order.isPartialPayment && Number(order.remainingAmount || 0) > 0 && overdueDays > 0) {
+    const dueInst = require('./projectDuePayment').dueInstallment(order);
+    if (dueInst?.dueDate && !dueInst.paid) {
+      const dueMs = +new Date(dueInst.dueDate);
+      if (Number.isFinite(dueMs)) return new Date(dueMs + overdueDays * DAY);
+    }
+  }
   const days = Number(pkg?.inactivityDeactivateDays || 0);
   if (!Number.isFinite(days) || days <= 0 || !order.createdAt) return null;
   const createdMs = +new Date(order.createdAt);
   if (!Number.isFinite(createdMs)) return null;
   return new Date(createdMs + days * DAY);
+}
+
+function resolveDeactivationReason(eventDetails, order) {
+  const explicit = String(eventDetails?.deactivationReason || '').trim();
+  if (explicit === 'advance_overdue' || explicit === 'inactivity') return explicit;
+  return (order?.isPartialPayment && Number(order?.remainingAmount || 0) > 0) ? 'advance_overdue' : 'inactivity';
+}
+
+function matchesDeactivationReason(conds, reason, order) {
+  if (!conds.includes('advance_overdue') && !conds.includes('inactivity')) return true;
+  const resolved = reason || resolveDeactivationReason(null, order);
+  if (conds.includes('advance_overdue') && resolved !== 'advance_overdue') return false;
+  if (conds.includes('inactivity') && resolved !== 'inactivity') return false;
+  return true;
 }
 
 async function orderHasPendingApproval(order) {
@@ -385,7 +407,8 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   const monthlyPkg = order?.salesPackage?.package?.monthly || order?.projectSnapshot?.salesAgreement?.package?.monthly || null;
   const preDueReminderDays = monthlyPkg?.preDueReminderDays !== undefined ? Number(monthlyPkg.preDueReminderDays) : null;
   const graceReminderDays = monthlyPkg?.graceReminderDays !== undefined ? Number(monthlyPkg.graceReminderDays) : null;
-  return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate, deactivationDate, inactivityCondition, inactivityCountdownDays, preDueReminderDays, graceReminderDays };
+  const deactivationReason = resolveDeactivationReason(event?.details, order);
+  return { invoice, order, isPaid, isPendingApproval, isInstallmentDue, progress, remainingLimit, isMonthly, isOfferPayment, offerOffsets, packageSlug, hasUploaded, originSurface, dueDate, graceEndDate, expiryDate, deadlineDate, deactivationDate, deactivationReason, inactivityCondition, inactivityCountdownDays, preDueReminderDays, graceReminderDays };
 }
 
 function hasActiveGracePeriod({ order, invoice = null, dueDate = null, graceEndDate = null, now = Date.now() }) {
@@ -412,6 +435,7 @@ function ruleMatchesContext(rule, ctx) {
   if (conds.includes('upload_pending') && ctx.hasUploaded) return false;
   if (conds.includes('has_grace_period') && resolveDueDaysFromOrder(ctx.order) <= 0) return false;
   if (conds.includes('within_grace_period') && !hasActiveGracePeriod({ order: ctx.order, invoice: ctx.invoice, dueDate: ctx.dueDate, graceEndDate: ctx.graceEndDate })) return false;
+  if (!matchesDeactivationReason(conds, ctx.deactivationReason, ctx.order)) return false;
   const isDeactivationRule = rule.baseDate === 'deactivation_date'
     || (rule.timingMode === 'package' && (rule.steps || []).some(st => st.packageStage === 'pre_deactivation' || st.packageStage === 'on_deactivation'));
   if (rule.conditionPolicy !== 'force_trail' && isDeactivationRule && ctx.order) {
@@ -1059,6 +1083,9 @@ async function stillValid(run, now = new Date()) {
     if (!hasActiveGracePeriod({ order, invoice, dueDate, now })) {
       return { ok: false, reason: 'Grace period has ended.' };
     }
+  }
+  if (!matchesDeactivationReason(conds, resolveDeactivationReason(run.eventDetails, order), order)) {
+    return { ok: false, reason: 'Deactivation reason does not match rule condition.' };
   }
   if (Number(rule.minProgress || 0) > 0 && order && Number(order.projectProgress || 0) < Number(rule.minProgress)) {
     return { ok: false, reason: 'Project progress is below rule threshold.' };

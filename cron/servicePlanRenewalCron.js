@@ -245,7 +245,7 @@ const deactivateInactiveOneTimeProjects = async (now = new Date()) => {
     order.projectDeactivated = true;
     order.projectDeactivatedAt = new Date(nowMs);
     await order.save();
-    await projectDeactivated(order).catch(() => {});
+    await projectDeactivated(order, { deactivationReason: 'inactivity' }).catch(() => {});
     deactivatedCount += 1;
   }
   return deactivatedCount;
@@ -282,7 +282,7 @@ const deactivateOverdueAdvanceProjects = async (now = new Date()) => {
     order.projectDeactivated = true;
     order.projectDeactivatedAt = now;
     await order.save();
-    await require('../helpers/actionEvents').projectDeactivated(order).catch((err) => console.error('[action project.deactivated]', err.message));
+    await projectDeactivated(order, { deactivationReason: 'advance_overdue' }).catch((err) => console.error('[action project.deactivated]', err.message));
     deactivatedCount += 1;
   }
   return deactivatedCount;

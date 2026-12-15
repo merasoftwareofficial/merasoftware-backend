@@ -23,6 +23,11 @@ const PROJECT_CONDITIONS = [
   { key: 'paid', label: 'Only if payment is already paid' },
   { key: 'upload_pending', label: 'Only if data upload is pending' },
 ];
+const DEACTIVATION_CONDITIONS = [
+  ...PROJECT_CONDITIONS,
+  { key: 'advance_overdue', label: 'Only if deactivated due to unpaid advance balance' },
+  { key: 'inactivity', label: 'Only if deactivated due to data/work inactivity' },
+];
 const PLAN_PURCHASE_CONDITIONS = [
   ...ALWAYS_ONLY,
   { key: 'unpaid', label: 'Only if payment is still unpaid' },
@@ -271,16 +276,16 @@ const ACTIONS = {
     systemActions: CRM_FLOW_ACTIONS,
   },
   'project.deactivated': {
-    label: 'Project / One-Time Package Deactivated (Inactivity)',
+    label: 'Project / One-Time Package Deactivated',
     folder: 'Projects, Plans & Packages',
-    when: 'One-Time only: fires when a paid one-time project or package is soft-locked after inactivity days without completing.',
+    when: 'One-Time only: fires when a paid or advance one-time project/package is soft-locked after inactivity days OR overdue advance balance days.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_USER,
     canStop: true,
     supportsScope: true,
     baseDates: ['trigger_date'],
-    conditions: PROJECT_CONDITIONS,
+    conditions: DEACTIVATION_CONDITIONS,
     systemActions: CRM_FLOW_ACTIONS,
   },
   'project.upgraded': {
@@ -1256,7 +1261,7 @@ const projectCancelled = order => {
   });
 };
 
-const projectDeactivated = order => {
+const projectDeactivated = (order, { deactivationReason = '' } = {}) => {
   if (!order?._id) return Promise.resolve(false);
   return emitAction('project.deactivated', {
     key: `project.deactivated:${id(order._id)}`,
@@ -1264,6 +1269,7 @@ const projectDeactivated = order => {
     clientId: order.userId?._id || order.userId || null,
     orderId: order._id,
     matchKeys: [`order:${id(order._id)}`],
+    ...(deactivationReason ? { details: { deactivationReason } } : {}),
     occurredAt: order.projectDeactivatedAt || new Date(),
   });
 };
