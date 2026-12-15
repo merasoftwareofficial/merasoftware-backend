@@ -9,6 +9,8 @@ async function connnectDB () {
     }
 
     await mongoose.connect(mongoUri, {
+      maxPoolSize: 20,
+      maxIdleTimeMS: 30000,
       serverSelectionTimeoutMS: 10000,
       heartbeatFrequencyMS: 30000,
       monitorCommands: true,
