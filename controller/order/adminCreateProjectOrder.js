@@ -8,7 +8,7 @@ const { sellableFeatureFilter, featureLines } = require("../../helpers/featureCa
 const { ADMIN_PAYMENT_METHODS, preparePaymentEvidence } = require("../../helpers/paymentEvidence");
 const { sendProjectCreatedEmail } = require("../../helpers/emailService");
 const { resolveProjectPricing } = require('../../helpers/projectPricing');
-const { buildInstallments, buildAdvanceInstallments } = require('../../helpers/projectInstallments');
+const { buildInstallments, buildAdvanceInstallments, resolveAdvanceSecondThreshold } = require('../../helpers/projectInstallments');
 const { minimumAdvanceAmount, allowsDeferredPayment } = require('../../helpers/offerPaymentPolicy');
 const { parseAdminPaymentDate } = require('../../helpers/paymentDueDate');
 const { createHash } = require('node:crypto');
@@ -295,9 +295,7 @@ const adminCreateProjectOrderController = async (req, res) => {
     if (isPartialPayment) {
       if (minAdvance != null && selectedAdvance != null && selectedAdvance < finalPrice) {
         const count = Number(installmentCount) === 3 ? 3 : 2;
-        const secondThreshold = commercial?.paymentPolicy?.balanceDueBasis === 'progress'
-          ? commercial.paymentPolicy.balanceDueProgress
-          : undefined;
+        const secondThreshold = resolveAdvanceSecondThreshold(commercial?.paymentPolicy);
         orderData.installments = buildAdvanceInstallments(finalPrice, count, selectedAdvance, { secondThreshold });
       } else {
         orderData.installments = buildInstallments(finalPrice, installmentCount);

@@ -11,8 +11,13 @@
 // They keep the portal's long-standing 40% / 75% rule for #2 / #3 (ProjectDetails.js), so the
 // server and the screen give one answer for them too.
 const LEGACY_THRESHOLDS = { 2: 40, 3: 75 };
-const installmentThreshold = (installment) =>
-  installment.progressThreshold ?? LEGACY_THRESHOLDS[installment.installmentNumber] ?? null;
+const isFixedDaysAdvance = (order) =>
+  order?.paymentPolicy?.mode === 'advance' && order?.paymentPolicy?.balanceDueBasis !== 'progress';
+const installmentThreshold = (installment, order = null) => (
+  isFixedDaysAdvance(order)
+    ? null
+    : (installment.progressThreshold ?? LEGACY_THRESHOLDS[installment.installmentNumber] ?? null)
+);
 
 // Is this installment due right now? Read from the installment itself, never from whether its
 // invoice exists: a later installment's invoice is only created when it is paid
@@ -20,7 +25,7 @@ const installmentThreshold = (installment) =>
 // "nothing due" (merasoftware/src/docs/package.md, decision 17).
 function isInstallmentDue(order, installment, now = new Date()) {
   if (!installment || installment.paid) return false;
-  const threshold = installmentThreshold(installment);
+  const threshold = installmentThreshold(installment, order);
   return threshold == null || Number(order.projectProgress || 0) >= Number(threshold);
 }
 

@@ -326,3 +326,86 @@ test('6. Trail package_default preserves extra Send-only-if conditions on instan
   assert.deepEqual(remRule.conditions, ['upload_pending']);
   assert.equal(remRule.minRemainingLimit, 2);
 });
+
+test('7. Fixed-days advance sets installment dueDates on settlement without 40%/90% thresholds, keeps uploads open until dueDate, and emits installment.due', async () => {
+  const prevFlag = process.env.ACTION_RULES_ENABLED;
+  process.env.ACTION_RULES_ENABLED = 'true';
+  try {
+    const ActionEvent = require('../models/communicationActionEventModel');
+    const { buildAdvanceInstallments, resolveAdvanceSecondThreshold } = require('../helpers/projectInstallments');
+    const { dueInstallment } = require('../helpers/projectDuePayment');
+    const { getPaymentAccess } = require('../helpers/offerPaymentPolicy');
+
+    const policy = { mode: 'advance', dueDays: 10, balanceDueBasis: 'days', appliedAt: new Date() };
+    const secondThreshold = resolveAdvanceSecondThreshold(policy);
+    assert.equal(secondThreshold, null);
+
+    const installments = buildAdvanceInstallments(3000, 3, 1000, { secondThreshold });
+    assert.deepEqual(installments.map(i => i.progressThreshold), [null, null, null]);
+
+    const order = await Order.create({
+      userId: customer._id,
+      price: 3000,
+      totalAmount: 3000,
+      paidAmount: 0,
+      remainingAmount: 3000,
+      isWebsiteProject: true,
+      isPartialPayment: true,
+      currentInstallment: 1,
+      orderVisibility: 'pending-approval',
+      status: 'pending',
+      projectProgress: 0,
+      paymentPolicy: policy,
+      installments,
+      projectSnapshot: { displayName: 'Fixed Days Site', category: 'web', categoryLabel: 'Web', finalPrice: 3000 },
+    });
+
+    await Invoice.create({
+      userId: customer._id,
+      orderId: order._id,
+      invoiceNumber: 'INV-FD-1',
+      invoiceType: 'project',
+      installmentNumber: 1,
+      amount: 1000,
+      amountPaid: 0,
+      status: 'unpaid',
+      invoiceDate: new Date(),
+      dueDate: new Date(),
+    });
+
+    await recordAdminProjectPayment({
+      orderId: order._id,
+      actorId: admin._id,
+      payment: { paymentMethod: 'cash', notes: 'Advance #1' },
+      preparedEvidence: {},
+    });
+
+    const afterFirst = await Order.findById(order._id).lean();
+    assert.equal(afterFirst.currentInstallment, 2);
+    assert.ok(afterFirst.installments[1].dueDate, 'Installment #2 should receive a dueDate immediately after #1 is paid');
+    assert.equal(afterFirst.installments[2].dueDate || null, null);
+
+    // At 0% progress (no 40%/90% gate), dueInstallment returns #2 and uploads stay open while dueDate is in the future.
+    const due2 = dueInstallment(afterFirst);
+    assert.equal(due2?.installmentNumber, 2);
+    const accessOpen = await getPaymentAccess(afterFirst);
+    assert.equal(accessOpen.allowed, true);
+    assert.equal(accessOpen.overdue, false);
+
+    // Once #2's dueDate passes, uploads lock cleanly.
+    const overdueOrder = {
+      ...afterFirst,
+      installments: afterFirst.installments.map(i => (i.installmentNumber === 2 ? { ...i, dueDate: new Date(Date.now() - 86400000) } : i)),
+    };
+    const accessLocked = await getPaymentAccess(overdueOrder);
+    assert.equal(accessLocked.allowed, false);
+    assert.equal(accessLocked.overdue, true);
+
+    const emitted = await ActionEvent.findOne({ action: 'installment.due', orderId: order._id }).lean();
+    assert.ok(emitted, 'installment.due should emit for Fixed Days as soon as #1 is settled');
+    assert.equal(emitted.details?.installmentNumber, 2);
+  } finally {
+    if (prevFlag === undefined) delete process.env.ACTION_RULES_ENABLED;
+    else process.env.ACTION_RULES_ENABLED = prevFlag;
+  }
+});

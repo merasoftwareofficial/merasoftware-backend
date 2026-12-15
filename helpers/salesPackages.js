@@ -330,9 +330,8 @@ function quoteChoice(item, quoted, choice = {}) {
     if (!Number.isFinite(rawAdvance) || Math.abs(rawAdvance * 100 - Math.round(rawAdvance * 100)) > 0.00001
       || selected < minimumAdvance || selected > finalPrice) fail(`Choose an advance from ₹${minimumAdvance} up to ₹${finalPrice}`);
     const count = option === 'installments_3' ? 3 : 2;
-    const secondThreshold = item.paymentRule?.mode === 'advance'
-      ? (item.paymentRule.balanceDueBasis === 'progress' ? item.paymentRule.balanceDueProgress : null)
-      : undefined;
+    const { resolveAdvanceSecondThreshold } = require('./projectInstallments');
+    const secondThreshold = resolveAdvanceSecondThreshold(item.paymentRule);
     installments = buildAdvanceInstallments(finalPrice, count, selected, { secondThreshold });
     advance = { minimum: minimumAdvance, selected, type: advanceRule.type, value: advanceRule.value };
   } else {

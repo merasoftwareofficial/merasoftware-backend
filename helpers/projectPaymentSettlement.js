@@ -9,8 +9,24 @@ const { syncProjectFinalInvoice } = require('./projectFinalInvoice');
 const { deductWalletInstant, refundWalletInstant, createPaymentTransaction } = require('./transactionService');
 const { markOrderApproved } = require('./orderLifecycle');
 const { logRejected, ACTOR_TYPE } = require('./orderLifecycleLog');
-const { minimumAdvanceAmount } = require('./offerPaymentPolicy');
-const { buildAdvanceInstallments } = require('./projectInstallments');
+const { minimumAdvanceAmount, DAY } = require('./offerPaymentPolicy');
+const { buildAdvanceInstallments, resolveAdvanceSecondThreshold } = require('./projectInstallments');
+
+// Assigns the due date for the next unpaid installment of a fixed-days advance order
+// as soon as the previous installment is settled.
+function activateNextFixedDaysInstallmentDueDate(order, { anchorDate = new Date() } = {}) {
+  if (!order?.isWebsiteProject || order?.isServicePlan || !order?.isPartialPayment) return null;
+  if (order.paymentPolicy?.mode !== 'advance' || order.paymentPolicy?.balanceDueBasis === 'progress') return null;
+  const next = order.installments?.find(
+    (row) => Number(row.installmentNumber) === Number(order.currentInstallment) && !row.paid && Number(row.installmentNumber || 1) >= 2,
+  );
+  if (!next || next.dueDate) return null;
+  const dueDays = Math.max(0, Number(order.paymentPolicy.dueDays || 0));
+  const baseMs = new Date(anchorDate).getTime();
+  next.dueDate = new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + dueDays * DAY);
+  if (typeof order.markModified === 'function') order.markModified('installments');
+  return next;
+}
 
 const same = (a, b) => String(a?._id || a) === String(b?._id || b);
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
@@ -57,13 +73,21 @@ async function applyReceived(order, invoice, installment, transaction, session, 
   await setOrderPaidAmount(order, { session });
   await require('./offerReservations').confirmReservationPayment({ order, invoice: result.invoice, session });
   order.paymentComplete = cents(order.remainingAmount) === 0;
+  let newlyDueInstallment = null;
   if (installment) {
     installment.paid = result.invoice.status === 'paid';
     installment.paidDate = installment.paid ? result.invoice.paidDate : null;
     installment.paymentStatus = 'none';
     installment.transactionId = transaction.transactionId;
     const next = order.installments.find(row => !row.paid);
-    if (next) order.currentInstallment = next.installmentNumber;
+    if (next) {
+      order.currentInstallment = next.installmentNumber;
+      if (installment.paid) {
+        newlyDueInstallment = activateNextFixedDaysInstallmentDueDate(order, {
+          anchorDate: result.invoice.paidDate || transaction.verificationDate || transaction.createdAt || new Date(),
+        });
+      }
+    }
   }
   const wasPendingApproval = order.orderVisibility === 'pending-approval';
   if (result.invoice.status === 'paid' && markOrderApproved(order, { actorId: transaction.verifiedBy || order.userId, actorType })) order.rejectionReason = null;
@@ -71,6 +95,9 @@ async function applyReceived(order, invoice, installment, transaction, session, 
   order.uploadRevision = Number(order.uploadRevision || 0) + 1;
   await order.save({ session });
   await syncProjectFinalInvoice(order, { session });
+  if (newlyDueInstallment) {
+    await require('./actionEvents').installmentDue(order, newlyDueInstallment, { session });
+  }
   if (wasPendingApproval && order.orderVisibility === 'approved') {
     await require('./actionEvents').planStarted(order, { session });
   }
@@ -250,9 +277,7 @@ async function prepareAdvanceScheduleForUnpaidOrder({ order, advanceAmount, inst
   }
   if (rounded >= totalAmount) return;
   const count = Number(installmentCount) === 3 ? 3 : 2;
-  const secondThreshold = order.paymentPolicy?.balanceDueBasis === 'progress'
-    ? order.paymentPolicy.balanceDueProgress
-    : undefined;
+  const secondThreshold = resolveAdvanceSecondThreshold(order.paymentPolicy);
   order.installments = buildAdvanceInstallments(totalAmount, count, rounded, { secondThreshold });
   order.isPartialPayment = true;
   order.currentInstallment = 1;
