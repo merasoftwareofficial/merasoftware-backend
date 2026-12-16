@@ -21,5 +21,7 @@ const definitions = [
   ['leads', require('../models/leadModel'), ['referredByUserId', 'convertedToUserId', 'requestedByUserId', 'reservationUserId']],
   ['leads', require('../models/offerTargetModel'), null],
   ['leads', FinalMessage, null],
+  ['trails', require('../models/communicationActionRuleModel'), null],
+  ['schedule', require('../models/communicationReminderRunModel'), 'userId'],
 ];
 module.exports = definitions.map(([domain, model, owner]) => ({ domain, model, owner, collection: model.collection.name }));
