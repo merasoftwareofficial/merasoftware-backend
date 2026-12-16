@@ -630,7 +630,8 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
         }
       }
       if (isBackdated && +dueAt < nowMs) {
-        if (rule.kind === 'reminder' && step.timingRef !== 'before_due') {
+        const hasFutureStepBase = Boolean(stepBase && +new Date(stepBase) > nowMs);
+        if (rule.kind === 'reminder' && (step.timingRef !== 'before_due' || (hasFutureStepBase && repeatMode !== 'off'))) {
           const snapped = (repeatMode !== 'off' && windowStart && step.unit !== 'hours')
             ? nextWindowSlotAfter(nowMs, everyDays, perDay, windowStart, windowEnd, tz)
             : new Date(nowMs);
@@ -1177,6 +1178,7 @@ const KNOWN_PLACEHOLDERS = new Set([
   'progress', 'remainingLimit', 'workStatus', 'nodeTitle', 'developerComment',
   'rejectionReason', 'reason',
   'deactivationDays', 'deactivationDate',
+  'startDate', 'inactiveDays',
   'remainingDays', 'remaining_days', 'elapsedDays', 'elapsed_days',
 ]);
 function normalizePlaceholders(text) {
@@ -1570,6 +1572,10 @@ function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, 
   return formatDayCount(Math.max(0, Math.ceil((targetMs - nowMs) / DAY)));
 }
 
+function resolveOrderStartAnchor(order, invoice, event = null) {
+  return order?.serviceCurrentCycleStartDate || order?.approvedAt || order?.createdAt || invoice?.createdAt || event?.occurredAt || null;
+}
+
 function resolveElapsedDaysText({ order, invoice, dueInst, now }) {
   const nowMs = +new Date(now);
   const openDue = resolveOpenDueDate({ order, invoice, dueInst });
@@ -1579,7 +1585,7 @@ function resolveElapsedDaysText({ order, invoice, dueInst, now }) {
       return formatDayCount(Math.max(1, Math.ceil((nowMs - dueMs) / DAY)));
     }
   }
-  const anchor = order?.serviceCurrentCycleStartDate || order?.approvedAt || order?.createdAt || invoice?.createdAt || null;
+  const anchor = resolveOrderStartAnchor(order, invoice);
   if (!anchor) return '';
   const anchorMs = +new Date(anchor);
   if (!Number.isFinite(anchorMs)) return '';
@@ -1623,6 +1629,12 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? String(Math.max(0, Math.ceil((+new Date(activeDeactEndsAt) - +now) / DAY)))
     : '';
   const deactivationDate = activeDeactEndsAt ? day(activeDeactEndsAt) : '';
+  const startAnchor = resolveOrderStartAnchor(order, invoice, event);
+  const startDate = startAnchor ? day(startAnchor) : '';
+  const startAnchorMs = startAnchor ? +new Date(startAnchor) : NaN;
+  const inactiveDays = Number.isFinite(startAnchorMs)
+    ? String(Math.max(0, Math.floor((+new Date(now) - startAnchorMs) / DAY)))
+    : '';
   const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, action, now });
   const elapsedDays = resolveElapsedDaysText({ order, invoice, dueInst, now });
   const formatRupees = value => `₹${Math.max(0, Number(value || 0)).toLocaleString('en-IN')}`;
@@ -1693,6 +1705,8 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     reason: rejectionReason,
     deactivationDays,
     deactivationDate,
+    startDate,
+    inactiveDays,
     remainingDays,
     remaining_days: remainingDays,
     elapsedDays,
@@ -2319,6 +2333,9 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         dueDate: dueInst?.dueDate || order.serviceNextBillingDate || null,
         expiryDate: order.serviceNextBillingDate || null,
         deadlineDate: order.expectedCompletionDate || null,
+        deactivationDate: resolveOneTimeDeactivationDate(order),
+        inactivityCondition: resolveOneTimePackageConfig(order)?.inactivityCondition || 'upload_pending',
+        inactivityCountdownDays: resolveOneTimePackageConfig(order)?.inactivityCountdownDays ?? 3,
       };
 
       const matchedRules = [];

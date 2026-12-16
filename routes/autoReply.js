@@ -138,6 +138,7 @@ router.post('/package-starts/:id/close', handle(req => require('../helpers/packa
 router.get('/payment-reminders', handle(req => require('../helpers/offerReminderOverview').offerReminderOverview({ page: req.query.page, view: req.query.view })));
 router.get('/reminder-work-summary', handle(() => require('../helpers/reminderWorkSummary').workSummary()));
 router.get('/reminder-runs', handle(req => require('../helpers/communicationReminderHistory').reminderHistory({ page: req.query.page, view: req.query.view, source: req.query.source })));
+router.get('/reminder-schedule', handle(req => require('../helpers/communicationReminderHistory').upcomingTriggerSchedule({ window: req.query.window })));
 router.post('/reminder-runs/:id/retry', handle(req => require('../helpers/communicationReminderRetry').retryQueueFailure(req.params.id)));
 
 // Applies to messages prepared from now on. A message already out keeps the wait it promised.

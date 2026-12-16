@@ -228,7 +228,7 @@ const ACTIONS = {
     packageTimingKind: 'onetime_inactivity',
     supportsLimit: true,
     supportsProjectedBilling: true,
-    baseDates: ['trigger_date', 'due_date', 'grace_end_date', 'expiry_date'],
+    baseDates: ['trigger_date', 'deactivation_date', 'due_date', 'grace_end_date', 'expiry_date'],
     conditions: PLAN_ACTIVE_CONDITIONS,
     systemActions: PLAN_ACTIONS,
     defaultStopOn: ['upload.completed', 'payment.received'],
