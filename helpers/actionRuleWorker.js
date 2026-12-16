@@ -22,7 +22,7 @@ const LOCK_MS = 120000;
 const OPEN = ['unpaid', 'partially_paid', 'overdue'];
 const BILLED = ['project', 'plan_renewal'];
 // Fail-closed SSOT filter: only new Automated Message System trails (`trailId != null`) run unless legacy mode is explicitly opted in.
-const activeRuleFilter = () => (process.env.ACTION_RULES_LEGACY_ENABLED === 'true' ? {} : { $or: [{ trailId: { $ne: null } }, { purpose: 'manual_followup' }] });
+const activeRuleFilter = () => (process.env.ACTION_RULES_LEGACY_ENABLED === 'true' ? {} : { trailId: { $ne: null } });
 
 const COUNTRY_CODE_TZ = [
   ['971', 'Asia/Dubai'],
@@ -903,7 +903,10 @@ async function processEvents(limit = 200) {
 // The check right before sending: the reason for the message must still be true, even if the
 // stop action came through a path that records no event.
 async function stillValid(run, now = new Date()) {
-  const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
+  const ruleFilter = process.env.ACTION_RULES_LEGACY_ENABLED === 'true'
+    ? {}
+    : { $or: [{ trailId: { $ne: null } }, { purpose: 'manual_followup' }] };
+  const rule = await Rule.findOne({ _id: run.ruleId, ...ruleFilter, enabled: true, control: { $in: ['auto', 'review'] } })
     .select('_id revision trailId purpose kind startMode stageId nextStageId condition conditionPolicy conditions baseDate timingMode steps minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
   if (Number.isInteger(run.ruleRevision) && Number.isInteger(rule.revision) && run.ruleRevision !== rule.revision) {
