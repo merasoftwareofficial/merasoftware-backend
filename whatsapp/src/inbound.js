@@ -5,6 +5,7 @@ import { AUTO_REPLY_EVENT, FinalMessage as FinalMessageModel, OUR_SIDE_REPLIED, 
 import { effectiveSettings } from './settings.js';
 import stopFinalMessage from '../../helpers/stopFinalMessage.js';
 import offerOptOut from '../../helpers/offerOptOut.js';
+import manualFollowUps from '../../helpers/manualFollowUps.js';
 import offerOptIn from '../../helpers/offerOptIn.js';
 
 const MAX_SAVED_TEXT = 2_000;
@@ -150,6 +151,7 @@ export function createInbound({ Inbox, Queue, Rule, State, FinalMessage = FinalM
         const text = incomingText(message);
         await offerOptOut.handleInboundStop(text, phone).catch(error => logger.error({ err: error }, 'Offer opt-out check failed'));
         await offerOptIn.handleInboundStart(text, phone).catch(error => logger.error({ err: error }, 'Offer opt-in check failed'));
+        await manualFollowUps.handleInboundWhatsAppReply(phone).catch(error => logger.error({ err: error }, 'Manual follow-up reply stop check failed'));
       }
     }
     const state = await State.findById(STATE_ID).select('autoReply settings').lean();

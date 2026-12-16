@@ -139,6 +139,10 @@ router.get('/payment-reminders', handle(req => require('../helpers/offerReminder
 router.get('/reminder-work-summary', handle(() => require('../helpers/reminderWorkSummary').workSummary()));
 router.get('/reminder-runs', handle(req => require('../helpers/communicationReminderHistory').reminderHistory({ page: req.query.page, view: req.query.view, source: req.query.source })));
 router.get('/reminder-schedule', handle(req => require('../helpers/communicationReminderHistory').upcomingTriggerSchedule({ window: req.query.window })));
+router.get('/active-followups', handle(() => require('../helpers/communicationReminderHistory').activeManualFollowUps()));
+router.get('/followups/active', handle(req => require('../helpers/manualFollowUps').getActiveForTarget({ clientId: req.query.clientId, leadId: req.query.leadId, orderId: req.query.orderId })));
+router.post('/followups', handle(req => require('../helpers/manualFollowUps').startFollowUp(req.body, req.userId)));
+router.post('/followups/stop', handle(req => require('../helpers/manualFollowUps').stopForTarget({ runId: req.body?.runId, clientId: req.body?.clientId, leadId: req.body?.leadId })));
 router.post('/reminder-runs/:id/retry', handle(req => require('../helpers/communicationReminderRetry').retryQueueFailure(req.params.id)));
 
 // Applies to messages prepared from now on. A message already out keeps the wait it promised.

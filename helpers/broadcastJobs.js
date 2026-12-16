@@ -40,9 +40,44 @@ async function reconcile() {
     }
   }
   // A finished send stays in Broadcast history even after the shared queue TTL.
-  for (const row of await Broadcast.find({ state: 'ready' }).select('_id').lean()) {
+  for (const row of await Broadcast.find({ state: 'ready' }).lean()) {
     if (!await Recipient.exists({ broadcastId: row._id, state: { $in: ACTIVE } })) {
-      await Broadcast.updateOne({ _id: row._id, state: 'ready' }, { $set: { state: 'finished', finishedAt: new Date() } });
+      const done = await Broadcast.findOneAndUpdate(
+        { _id: row._id, state: 'ready' },
+        { $set: { state: 'finished', finishedAt: new Date() } },
+        { new: true },
+      ).lean();
+      if (done?.repeat?.enabled) {
+        const nextCycle = (done.repeat.cycle || 1) + 1;
+        const withinLimit = done.repeat.limitMode === 'until_stopped' || nextCycle <= Math.max(1, Number(done.repeat.maxTimes || 1));
+        if (withinLimit) {
+          const parentId = done.repeat.parentBroadcastId || done._id;
+          const everyDays = Math.max(1, Number(done.repeat.everyDays || 2));
+          const reqKey = `repeat:${parentId}:c${nextCycle}`;
+          await Broadcast.updateOne(
+            { createdBy: done.createdBy, requestKey: reqKey },
+            {
+              $setOnInsert: {
+                createdBy: done.createdBy,
+                requestKey: reqKey,
+                fingerprint: `${done.fingerprint}:c${nextCycle}`,
+                audience: done.audience,
+                message: done.message,
+                channel: done.channel,
+                templateId: done.templateId,
+                origin: done.origin,
+                templatePurpose: done.templatePurpose,
+                offerSlug: done.offerSlug || '',
+                includeStopFooter: Boolean(done.includeStopFooter),
+                repeat: { ...done.repeat, cycle: nextCycle, parentBroadcastId: parentId },
+                state: 'scheduled',
+                scheduledAt: new Date(Date.now() + everyDays * 86400000),
+              },
+            },
+            { upsert: true },
+          );
+        }
+      }
     }
   }
 }
@@ -71,7 +106,42 @@ async function dispatch({ now = new Date() } = {}) {
       await completeAcceptance(preparing);
       await upgradeRecipientIndex();
       const value = readComposition(preparing.message);
-      const { recipients, excluded } = await audience(preparing.audience, { ...nameRule(preparing), channel: preparing.channel || 'whatsapp' });
+      const { recipients: rawRecipients, excluded } = await audience(preparing.audience, { ...nameRule(preparing), channel: preparing.channel || 'whatsapp' });
+      let recipients = rawRecipients;
+      if ((preparing.repeat?.cycle || 1) > 1 && Array.isArray(preparing.repeat?.stopOn) && preparing.repeat.stopOn.length) {
+        const stopSet = new Set(preparing.repeat.stopOn);
+        const leadIds = [...new Set(rawRecipients.map(r => r.leadId).filter(Boolean))];
+        const leadDocs = leadIds.length
+          ? await Lead.find({ _id: { $in: leadIds } }).select('status clientBehaviour convertedToUserId').lean()
+          : [];
+        const leadById = new Map(leadDocs.map(l => [String(l._id), l]));
+        const userIds = leadDocs.map(l => l.convertedToUserId).filter(Boolean);
+        let paidOrPendingUserIds = new Set();
+        let completedUserIds = new Set();
+        if (userIds.length && (stopSet.has('payment.received') || stopSet.has('order.upi_pending') || stopSet.has('project.completed'))) {
+          const Order = require('../models/orderProductModel');
+          const parentId = preparing.repeat.parentBroadcastId || preparing._id;
+          const parentDoc = await Broadcast.findById(parentId).select('createdAt').lean();
+          const since = parentDoc?.createdAt || preparing.createdAt;
+          const orders = await Order.find({ userId: { $in: userIds }, updatedAt: { $gte: since } })
+            .select('userId paymentStatus upiApprovalStatus status projectProgress')
+            .lean();
+          for (const o of orders) {
+            const uid = String(o.userId);
+            if (stopSet.has('payment.received') && o.paymentStatus === 'paid') paidOrPendingUserIds.add(uid);
+            if (stopSet.has('order.upi_pending') && o.upiApprovalStatus === 'pending') paidOrPendingUserIds.add(uid);
+            if (stopSet.has('project.completed') && (o.status === 'cancelled' || Number(o.projectProgress || 0) >= 100)) completedUserIds.add(uid);
+          }
+        }
+        recipients = rawRecipients.filter(r => {
+          const l = leadById.get(String(r.leadId));
+          if (!l) return true;
+          if (stopSet.has('whatsapp.reply') && (l.status === 'unsubscribed' || l.clientBehaviour === 'unsubscribed')) return false;
+          const uid = l.convertedToUserId ? String(l.convertedToUserId) : '';
+          if (uid && (paidOrPendingUserIds.has(uid) || completedUserIds.has(uid))) return false;
+          return true;
+        });
+      }
       for (const recipient of recipients) {
         if (!await ownsLease()) return { reason: 'lease-lost' };
         const channel = recipient.channel || 'whatsapp';
@@ -134,7 +204,7 @@ async function dispatch({ now = new Date() } = {}) {
       if (text === undefined || text === null) {
         text = part.text;
         const isLastPart = (recipient.part || 0) >= (recipient.parts || 1) - 1;
-        if (isLastPart && broadcast.templatePurpose === 'offer_campaign') {
+        if (isLastPart && broadcast.includeStopFooter === true) {
           if (optOutFooter === null) optOutFooter = formatWhatsAppFooter(await getOptOutSettings());
           text = appendWhatsAppFooter(text, optOutFooter, part.media ? 1024 : 60000);
         }
@@ -230,7 +300,7 @@ async function releaseEmail(ownsLease) {
       }
       let plain = parts.map(part => [part.text, part.media?.url].filter(Boolean).join('\n')).join('\n\n');
       let html = compositionHtml(value, values);
-      if (broadcast.templatePurpose === 'offer_campaign') {
+      if (broadcast.includeStopFooter === true) {
         if (!optOutCache) optOutCache = await getOptOutSettings();
         const footer = formatEmailFooter(optOutCache, buildUnsubscribeUrl(lead._id, recipient.email));
         plain = `${plain}${footer.plain}`;

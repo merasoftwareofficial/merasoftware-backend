@@ -72,7 +72,18 @@ async function acceptBroadcast(input, userId, session) {
       fail('Choose a future date and time to schedule.');
     }
   }
-  const fingerprint = crypto.createHash('sha256').update(JSON.stringify([selectedAudience, message, input.origin, templateId, channel, scheduledAt ? scheduledAt.toISOString() : null])).digest('hex');
+  const includeStopFooter = Boolean(input.includeStopFooter);
+  const rawRepeat = input.repeat && typeof input.repeat === 'object' ? input.repeat : null;
+  const repeat = rawRepeat?.enabled ? {
+    enabled: true,
+    everyDays: Math.max(1, Math.min(90, Number.parseInt(rawRepeat.everyDays, 10) || 2)),
+    limitMode: rawRepeat.limitMode === 'until_stopped' ? 'until_stopped' : 'limited',
+    maxTimes: Math.max(1, Math.min(30, Number.parseInt(rawRepeat.maxTimes, 10) || 3)),
+    cycle: 1,
+    parentBroadcastId: null,
+    stopOn: Array.isArray(rawRepeat.stopOn) ? [...new Set(rawRepeat.stopOn.map(String).filter(Boolean))] : [],
+  } : { enabled: false, everyDays: 2, limitMode: 'limited', maxTimes: 3, cycle: 1, parentBroadcastId: null, stopOn: [] };
+  const fingerprint = crypto.createHash('sha256').update(JSON.stringify([selectedAudience, message, input.origin, templateId, channel, scheduledAt ? scheduledAt.toISOString() : null, includeStopFooter, repeat])).digest('hex');
   const id = deterministicId(`${userId}:${input.requestKey}`);
   const templatePurpose = resolvePurpose(input.templatePurpose);
   const offerSlug = templatePurpose === 'offer_campaign' ? cleanOfferSlug(input.offerSlug) : '';
@@ -82,7 +93,7 @@ async function acceptBroadcast(input, userId, session) {
     const requireName = requiresConfirmedName({ templatePurpose, message });
     if (!(await audience(selectedAudience, { requireName, channel })).count) fail(requireName ? 'No one in the selected group(s) has both a usable number and a name. Remove the name from the message, or choose another group.' : 'The selected group(s) have no eligible phone numbers.');
     try {
-      const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin, templatePurpose, ...(offerSlug ? { offerSlug } : {}), ...(scheduledAt ? { state: 'scheduled', scheduledAt } : {}) };
+      const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin, templatePurpose, includeStopFooter, repeat, ...(offerSlug ? { offerSlug } : {}), ...(scheduledAt ? { state: 'scheduled', scheduledAt } : {}) };
       row = session ? (await Broadcast.create([data], { session }))[0] : await Broadcast.create(data);
     } catch (error) { if (session || error.code !== 11000) throw error; row = await Broadcast.findById(id); }
   }

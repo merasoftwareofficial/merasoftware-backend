@@ -10,6 +10,16 @@ const broadcastSchema = new Schema({
   offerSlug: { type: String, trim: true, default: '' },
   state: { type: String, enum: ['scheduled', 'preparing', 'ready', 'finished', 'cancelled'], default: 'preparing' },
   scheduledAt: Date,
+  includeStopFooter: { type: Boolean, default: false },
+  repeat: {
+    enabled: { type: Boolean, default: false },
+    everyDays: { type: Number, default: 2 },
+    limitMode: { type: String, enum: ['limited', 'until_stopped'], default: 'limited' },
+    maxTimes: { type: Number, default: 3 },
+    cycle: { type: Number, default: 1 },
+    parentBroadcastId: { type: Schema.Types.ObjectId, default: null },
+    stopOn: { type: [String], default: [] },
+  },
   excluded: { type: Schema.Types.Mixed, default: undefined },
   total: { type: Number, default: 0 }, finishedAt: Date, acceptanceCompletedAt: Date,
 }, { timestamps: true });

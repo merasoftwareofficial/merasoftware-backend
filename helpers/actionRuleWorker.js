@@ -22,7 +22,7 @@ const LOCK_MS = 120000;
 const OPEN = ['unpaid', 'partially_paid', 'overdue'];
 const BILLED = ['project', 'plan_renewal'];
 // Fail-closed SSOT filter: only new Automated Message System trails (`trailId != null`) run unless legacy mode is explicitly opted in.
-const activeRuleFilter = () => (process.env.ACTION_RULES_LEGACY_ENABLED === 'true' ? {} : { trailId: { $ne: null } });
+const activeRuleFilter = () => (process.env.ACTION_RULES_LEGACY_ENABLED === 'true' ? {} : { $or: [{ trailId: { $ne: null } }, { purpose: 'manual_followup' }] });
 
 const COUNTRY_CODE_TZ = [
   ['971', 'Asia/Dubai'],
@@ -904,7 +904,7 @@ async function processEvents(limit = 200) {
 // stop action came through a path that records no event.
 async function stillValid(run, now = new Date()) {
   const rule = await Rule.findOne({ _id: run.ruleId, ...activeRuleFilter(), enabled: true, control: { $in: ['auto', 'review'] } })
-    .select('_id revision trailId kind startMode stageId nextStageId condition conditionPolicy conditions baseDate timingMode steps minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
+    .select('_id revision trailId purpose kind startMode stageId nextStageId condition conditionPolicy conditions baseDate timingMode steps minProgress maxProgress minRemainingLimit maxRemainingLimit control scope repeat').lean();
   if (!rule) return { ok: false, reason: 'Rule is off.' };
   if (Number.isInteger(run.ruleRevision) && Number.isInteger(rule.revision) && run.ruleRevision !== rule.revision) {
     return { ok: false, reason: 'Rule updated to a newer revision.' };
@@ -931,6 +931,12 @@ async function stillValid(run, now = new Date()) {
     return { ok: false, reason: 'Customer or lead is unavailable.' };
   }
   const conds = ruleConditionsOf(rule);
+  if (conds.includes('skip_stop_keyword')) {
+    const checkLead = lead || (run.clientId ? await Lead.findOne({ convertedToUserId: run.clientId, deletedAt: null }).select('status clientBehaviour').lean() : null);
+    if (checkLead && (checkLead.status === 'unsubscribed' || checkLead.clientBehaviour === 'unsubscribed')) {
+      return { ok: false, reason: 'Skipped because user sent stop keyword.' };
+    }
+  }
   const waitsForPayment = (run.stopOn || []).includes('payment.received') || conds.includes('unpaid') || conds.includes('installment_due');
   const entityType = ACTIONS[run.action]?.entityType || 'none';
   let invoice = null, order = null, transaction = null, packageStart = null;
@@ -1109,9 +1115,9 @@ async function stillValid(run, now = new Date()) {
   if (run.audience === 'admin') {
     const contacts = await teamContacts();
     if (!contacts.length) return { ok: false, reason: 'No admin contact configured.' };
-    return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, packageStart, contacts };
+    return { ok: true, trailId: rule.trailId || null, purpose: rule.purpose || '', ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, packageStart, contacts };
   }
-  return { ok: true, trailId: rule.trailId || null, ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, packageStart };
+  return { ok: true, trailId: rule.trailId || null, purpose: rule.purpose || '', ruleKind: rule.kind, conditionPolicy: rule.conditionPolicy || 'package_default', control: rule.control, repeat: rule.repeat, client, lead, invoice, order, transaction, packageStart };
 }
 
 // Same check for the email provider and WhatsApp handoff (communicationReminderEligibility.js),
@@ -1802,13 +1808,19 @@ async function dispatchRun(runId, now = new Date()) {
     const isAdmin = run.audience === 'admin';
     const to = isAdmin ? (contacts || []).map(c => c.email).filter(Boolean) : (client.email ? [client.email] : []);
     const phone = isAdmin ? ((contacts || []).flatMap(c => c.numbers)[0] || '') : client.phone;
+    let mailText = normalizePlaceholders(run.text);
+    if (run.eventDetails?.includeStopFooter === true) {
+      const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter } = require('./offerOptOut');
+      const optSettings = await getOptOutSettings();
+      mailText = appendWhatsAppFooter(mailText, formatWhatsAppFooter(optSettings));
+    }
     const mail = {
       reviewed: true,
       fromActionRule: true,
       to,
       phone,
       subject: render(normalizePlaceholders(run.subject), values, {}, { plain: true }),
-      text: normalizePlaceholders(run.text),
+      text: mailText,
       values,
       reminderRunId: run._id,
       ...(check.trailId && check.ruleKind === 'template' ? { trailId: check.trailId, trailAudience: isAdmin ? 'admin' : 'client', trailTrigger: run.action || null } : {}),
@@ -1829,9 +1841,10 @@ async function dispatchRun(runId, now = new Date()) {
       const draft = await EmailDraft.findOne({ dedupeKey: key }).select('_id delivery sentAt').lean();
       const queued = draft?.delivery?.whatsappStatus === 'queued' || draft?.delivery?.emailStatus === 'queued';
       await finish(queued ? 'queued' : 'sent', { ...(draft?._id ? { emailDraftId: draft._id } : {}), ...(!queued ? { sentAt: draft?.sentAt || new Date() } : {}) });
-      // Rolling Repeat: schedule the next run only after this one succeeds (day permanent + all hourly repeat modes).
+      // Rolling Repeat: schedule the next run only after this one succeeds (day permanent + manual_followup limited + all hourly repeat modes).
       const isRollingHourly = check.repeat?.unit === 'hours' && ['permanent', 'limited', 'until_due'].includes(check.repeat?.mode);
-      if (check.repeat?.mode === 'permanent' || isRollingHourly) {
+      const isManualLimited = check.purpose === 'manual_followup' && check.repeat?.mode === 'limited' && (run.step + 1) < Math.max(1, Number(check.repeat?.times || 1));
+      if (check.repeat?.mode === 'permanent' || isRollingHourly || isManualLimited) {
         const ruleStillActive = await Rule.exists({ _id: run.ruleId, revision: run.ruleRevision, enabled: true, control: { $in: ['auto', 'review'] } });
         const hasNext = ruleStillActive && await Run.exists({
           ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey,
@@ -2541,4 +2554,4 @@ async function reconcileOrdersAfterPolicySync(orderIds = []) {
   return { reconciledInvoices: openInvoices.length };
 }
 
-module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules, orderUploadStatus, orderHasUpload, hasOneTimeProjectUpload, reconcileOrdersAfterPolicySync };
+module.exports = { processActionRules, processEvents, planProjectedMonthlyRuns, dispatchDue, dispatchRun, planRuns, stillValid, actionEligibility, resolveEventContext, ruleConditionsOf, ruleMatchesContext, executeDoAlso, executeSystemActions, hasForceTrailForOrder, normalizePlaceholders, hasActiveActionRule, enrollPendingInvoices, syncActiveOrdersAndInvoices, filterOverriddenRules, buildActionMessageValues, activeRuleFilter, cancelRunsForRules, orderUploadStatus, orderHasUpload, hasOneTimeProjectUpload, reconcileOrdersAfterPolicySync, nextWindowSlotAfter, parseHHMM, zonedWallTimeToUtc, getZonedParts };
