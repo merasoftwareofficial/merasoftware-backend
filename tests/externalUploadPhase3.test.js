@@ -134,3 +134,103 @@ test("existing authenticated upload route still uses auth before the shared mult
   const routeSource = fs.readFileSync(path.join(__dirname, "../routes/index.js"), "utf8");
   assert.match(routeSource, /router\.post\("\/user-request-update", authToken, upload\.any\(\), submitUpdateRequest\)/);
 });
+
+test("link exchange distinguishes used vs replaced links and releases stale single-use lock", async () => {
+  const originalFindOne = externalUploadLinkModel.findOne;
+  const originalUpdateOne = externalUploadLinkModel.updateOne;
+  const originalUserFindOne = userModel.findOne;
+  const originalOrderFindOne = orderModel.findOne;
+  const queryFor = (value) => ({ select() { return this; }, lean: async () => value });
+  let mockLink = null;
+  let clearedReservation = false;
+
+  externalUploadLinkModel.findOne = () => ({ lean: async () => mockLink });
+  externalUploadLinkModel.updateOne = async (filter, update) => {
+    if (filter.status === "active" && update.$set?.reservationId === null) clearedReservation = true;
+    return { modifiedCount: 1 };
+  };
+  userModel.findOne = () => queryFor({ _id: "customer-1", isActive: true, isGuest: false, deletedAt: null, allowLoginFreeUploadLinks: true });
+  orderModel.findOne = () => queryFor({ _id: "order-1", userId: "customer-1", isWebsiteProject: true, isServicePlan: false });
+
+  const callExchange = async () => {
+    const res = {
+      statusCode: 200,
+      set() { return this; },
+      cookie() { return this; },
+      status(value) { this.statusCode = value; return this; },
+      json(value) { this.payload = value; return this; },
+    };
+    await externalUploadController.exchange({ body: { token: createExternalUploadToken() } }, res);
+    return res;
+  };
+
+  try {
+    mockLink = { _id: "link-1", customerId: "customer-1", orderId: "order-1", status: "used", mode: "single" };
+    const usedRes = await callExchange();
+    assert.equal(usedRes.statusCode, 410);
+    assert.match(usedRes.payload.message, /already been used/i);
+
+    mockLink = { _id: "link-2", customerId: "customer-1", orderId: "order-1", status: "replaced", mode: "multiple" };
+    const replacedRes = await callExchange();
+    assert.equal(replacedRes.statusCode, 410);
+    assert.match(replacedRes.payload.message, /latest link/i);
+
+    mockLink = { _id: "link-3", customerId: "customer-1", orderId: "order-1", status: "active", mode: "single", reservationId: "stale-res" };
+    const activeRes = await callExchange();
+    assert.equal(activeRes.statusCode, 200);
+    assert.equal(clearedReservation, true);
+  } finally {
+    externalUploadLinkModel.findOne = originalFindOne;
+    externalUploadLinkModel.updateOne = originalUpdateOne;
+    userModel.findOne = originalUserFindOne;
+    orderModel.findOne = originalOrderFindOne;
+  }
+});
+
+test("getSession exposes link mode and refreshes cookie only for multiple-use links", async () => {
+  const originalFindOne = externalUploadLinkModel.findOne;
+  const originalUserFindOne = userModel.findOne;
+  const originalOrderFindOne = orderModel.findOne;
+  const queryFor = (value) => ({ select() { return this; }, lean: async () => value });
+  let mode = "multiple";
+
+  externalUploadLinkModel.findOne = () => ({ lean: async () => ({ _id: "link-1", customerId: "customer-1", orderId: "order-1", status: "active", mode }) });
+  userModel.findOne = () => queryFor({ _id: "customer-1", isActive: true, isGuest: false, deletedAt: null, allowLoginFreeUploadLinks: true });
+  orderModel.findOne = () => queryFor({ _id: "order-1", userId: "customer-1", isWebsiteProject: true, isServicePlan: false, isActive: true });
+
+  const { issueExternalUploadSession } = require("../helpers/externalUploadSession");
+  const runGetSession = async () => {
+    let initialCookie;
+    const seedRes = { cookie(name, value) { initialCookie = value; return this; } };
+    issueExternalUploadSession({ res: seedRes, linkId: "link-1", customerId: "customer-1", orderId: "order-1", stage: SESSION_STAGE.ACCESS, authMode: AUTH_MODE.LINK });
+
+    let refreshed = false;
+    const res = {
+      statusCode: 200,
+      set() { return this; },
+      cookie() { refreshed = true; return this; },
+      clearCookie() { return this; },
+      status(value) { this.statusCode = value; return this; },
+      json(value) { this.payload = value; return this; },
+    };
+    await externalUploadController.getSession({ cookies: { [COOKIE_NAME]: initialCookie } }, res);
+    return { res, refreshed };
+  };
+
+  try {
+    const multi = await runGetSession();
+    assert.equal(multi.res.statusCode, 200);
+    assert.equal(multi.res.payload.data.context.mode, "multiple");
+    assert.equal(multi.refreshed, true);
+
+    mode = "single";
+    const single = await runGetSession();
+    assert.equal(single.res.statusCode, 200);
+    assert.equal(single.res.payload.data.context.mode, "single");
+    assert.equal(single.refreshed, false);
+  } finally {
+    externalUploadLinkModel.findOne = originalFindOne;
+    userModel.findOne = originalUserFindOne;
+    orderModel.findOne = originalOrderFindOne;
+  }
+});

@@ -45,10 +45,25 @@ const requireAllowedOrigin = (req, res, next) => {
 const exchange = async (req, res) => {
   try {
     const tokenDigest = digestExternalUploadToken(req.body?.token);
-    const link = await externalUploadLinkModel.findOne({ tokenDigest, status: "active" }).lean();
+    const link = await externalUploadLinkModel.findOne({ tokenDigest }).lean();
     if (!link) throw fail("Upload link is invalid or no longer active", 404);
+    if (link.status === "used") {
+      throw fail("This upload link has already been used and your update has been submitted.", 410);
+    }
+    if (link.status === "revoked" || link.status === "replaced") {
+      throw fail("This upload link is no longer active. Please ask the admin for the latest link.", 410);
+    }
+    if (link.status !== "active") throw fail("Upload link is invalid or no longer active", 404);
     const context = await resolveEligibleUploadTarget({ customerId: link.customerId, orderId: link.orderId });
     assertActiveCustomer(context.customer);
+
+    // Reopening an unconsumed single-use link releases any stale in-flight reservation.
+    if (link.mode === "single") {
+      await externalUploadLinkModel.updateOne(
+        { _id: link._id, status: "active", reservationId: { $ne: null } },
+        { $set: { reservationId: null, reservationExpiresAt: null } },
+      );
+    }
 
     const loginFree = context.customer.allowLoginFreeUploadLinks === true;
     issueExternalUploadSession({
@@ -131,6 +146,18 @@ const verifyCredentials = async (req, res) => {
   }
 };
 
+const refreshMultipleSession = ({ res, session, context }) => {
+  if (context.link.mode !== "multiple" || session.stage !== SESSION_STAGE.ACCESS) return;
+  issueExternalUploadSession({
+    res,
+    linkId: context.link._id,
+    customerId: context.customer._id,
+    orderId: context.order._id,
+    stage: SESSION_STAGE.ACCESS,
+    authMode: session.authMode,
+  });
+};
+
 const requireAccess = async (req, res, next) => {
   try {
     const session = readExternalUploadSession(req);
@@ -138,6 +165,7 @@ const requireAccess = async (req, res, next) => {
     req.externalUpload = { session };
     const previous = await findSubmission(req);
     const context = await resolveExternalUploadAccess({ session, allowUsed: previous?.status === 'succeeded' });
+    refreshMultipleSession({ res, session, context });
     req.externalUpload = { session, ...context };
     req.existingUploadSubmission = previous;
     return next();
@@ -147,7 +175,7 @@ const requireAccess = async (req, res, next) => {
   }
 };
 
-const buildContextPayload = async ({ order, kind }) => {
+const buildContextPayload = async ({ order, kind, link }) => {
   const snapshot = order.servicePlanSnapshot || {};
   let refusal = null;
   let maxFiles = MAX_PROJECT_FILES_PER_UPLOAD;
@@ -169,6 +197,7 @@ const buildContextPayload = async ({ order, kind }) => {
   if (!refusal && !order.isActive) refusal = "This record is not active";
 
   return {
+    mode: link?.mode || "single",
     target: {
       id: String(order._id),
       kind,
@@ -195,6 +224,7 @@ const getSession = async (req, res) => {
       return res.json({ success: true, error: false, data: { requiresCredentials: true, context: null } });
     }
     const context = await resolveExternalUploadAccess({ session });
+    refreshMultipleSession({ res, session, context });
     const payload = await buildContextPayload(context);
     res.set("Cache-Control", "no-store");
     return res.json({ success: true, error: false, data: { requiresCredentials: false, context: payload } });
