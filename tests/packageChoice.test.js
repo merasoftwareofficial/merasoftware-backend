@@ -93,6 +93,30 @@ test('an advance offer lets every one-time mode choose a token above the offer m
   assert.equal(quotePackageChoice(item, [offer], { paymentOption: 'full', advanceAmount: 9999 }).installments.length, 0);
 });
 
+test('fixed-days package advance reports balanceDueBasis days and dueDays with null progress thresholds', () => {
+  const daysPack = {
+    ...ONE_TIME,
+    id: 'days-pack',
+    paymentOptions: ['full'],
+    paymentRule: { mode: 'advance', advanceType: 'fixed', advanceValue: 2000, balanceDueBasis: 'days', dueDays: 7 },
+  };
+  const quote = quotePackageChoice(daysPack, [], { paymentOption: 'full', advanceAmount: 2500 });
+  assert.equal(quote.advance.balanceDueBasis, 'days');
+  assert.equal(quote.advance.dueDays, 7);
+  assert.deepEqual(quote.installments.map(row => row.progressThreshold), [null, null]);
+
+  const progressPack = {
+    ...ONE_TIME,
+    id: 'progress-pack',
+    paymentOptions: ['full'],
+    paymentRule: { mode: 'advance', advanceType: 'percentage', advanceValue: 20, balanceDueBasis: 'progress', balanceDueProgress: 80, dueDays: 0 },
+  };
+  const progressQuote = quotePackageChoice(progressPack, [], { paymentOption: 'full', advanceAmount: 2500 });
+  assert.equal(progressQuote.advance.balanceDueBasis, 'progress');
+  assert.equal(progressQuote.advance.balanceDueProgress, 80);
+  assert.deepEqual(progressQuote.installments.map(row => row.progressThreshold), [null, 80]);
+});
+
 test('the website quote route needs the integration key and answers the one choice quote', async () => {
   const saved = await savePackage({ ...ONE_TIME, id: '' }, true, []);
   const call = async (auth, body) => { const res = response(); await integrationQuote({ get: () => auth, body }, res); return res; };

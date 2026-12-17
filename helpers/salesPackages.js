@@ -333,7 +333,21 @@ function quoteChoice(item, quoted, choice = {}) {
     const { resolveAdvanceSecondThreshold } = require('./projectInstallments');
     const secondThreshold = resolveAdvanceSecondThreshold(item.paymentRule);
     installments = buildAdvanceInstallments(finalPrice, count, selected, { secondThreshold });
-    advance = { minimum: minimumAdvance, selected, type: advanceRule.type, value: advanceRule.value };
+    const packageAdvance = item.paymentRule?.mode === 'advance';
+    const balanceDueBasis = packageAdvance
+      ? (item.paymentRule.balanceDueBasis === 'progress' ? 'progress' : 'days')
+      : 'progress';
+    const dueDays = packageAdvance && balanceDueBasis === 'days' ? Number(item.paymentRule.dueDays ?? 0) : undefined;
+    const balanceDueProgress = packageAdvance && balanceDueBasis === 'progress' ? Number(item.paymentRule.balanceDueProgress) : undefined;
+    advance = {
+      minimum: minimumAdvance,
+      selected,
+      type: advanceRule.type,
+      value: advanceRule.value,
+      balanceDueBasis,
+      ...(dueDays !== undefined ? { dueDays } : {}),
+      ...(balanceDueProgress !== undefined ? { balanceDueProgress } : {}),
+    };
   } else {
     installments = INSTALLMENT_COUNT[option] ? buildInstallments(finalPrice, INSTALLMENT_COUNT[option]) : [];
   }
