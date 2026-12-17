@@ -15,6 +15,7 @@ const purgePlan = async (req, res) => {
       confirmName: req.body?.confirmName,
       actorId: req.userId,
     });
+    require("../../helpers/websiteCacheSync").notifyWebsiteCacheInvalidation();
     return res.json({ message: result.message, success: true, error: false, data: result.data });
   } catch (error) {
     return res.status(error.statusCode || 400).json({

@@ -14,6 +14,7 @@ const createServicePlanController = async (req, res) => {
     }
 
     const savedPlan = await savePlan({ ...(req.body || {}), creating: true }, { requireCategory: false });
+    require("../../helpers/websiteCacheSync").notifyWebsiteCacheInvalidation();
     return res.status(201).json({ message: "Service created successfully", error: false, success: true, data: savedPlan });
   } catch (error) {
     if (!error.statusCode) console.error("Error creating service:", error);

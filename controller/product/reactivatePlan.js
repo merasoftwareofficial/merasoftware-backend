@@ -9,6 +9,7 @@ const reactivatePlan = async (req, res) => {
       return res.status(403).json({ message: "Permission denied", error: true, success: false });
     }
     const result = await restorePlan({ planId: req.params.planId || req.body?._id });
+    require("../../helpers/websiteCacheSync").notifyWebsiteCacheInvalidation();
     return res.json({ message: result.message, success: true, error: false, data: result.data });
   } catch (error) {
     return res.status(error.statusCode || 400).json({

@@ -42,9 +42,11 @@ const savePlanController = async (req, res) => {
       const product = body.planId ? await Product.findById(body.planId).select('isServicePlan category').lean().catch(() => null) : null;
       if (!product || !product.isServicePlan || product.category !== 'service_plan') fail('Plan not found', 404);
       const result = await run(body, req.userId);
+      require('../../helpers/websiteCacheSync').notifyWebsiteCacheInvalidation();
       return res.json({ message: result.message, success: true, error: false, data: result.data });
     }
     const data = await savePlan(body);
+    require('../../helpers/websiteCacheSync').notifyWebsiteCacheInvalidation();
     return res.json({ message: body.creating === true ? 'Plan created' : 'Plan saved', success: true, error: false, data });
   } catch (error) {
     return respondError(res, error, 'Failed to save plan');

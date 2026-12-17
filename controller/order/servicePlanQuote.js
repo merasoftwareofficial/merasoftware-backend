@@ -83,8 +83,8 @@ const integrationCatalogue = respond(async (req, res) => {
 // PATCH /api/integration/plan-catalogue/quote (website estimator; PATCH = salesBackend's body verb).
 const integrationQuote = respond(async (req, res) => {
   requireIntegration(req);
-  const { quote } = await quoteFor(req.body);
-  res.set('Cache-Control', 'no-store').json({ success: true, data: { planId: req.body.planId, quote } });
+  const { quote, quoteKey } = await quoteFor(req.body);
+  res.set('Cache-Control', 'no-store').json({ success: true, data: { planId: req.body.planId, quote, quoteKey } });
 });
 
 module.exports = { customerQuote, customerCatalogue, integrationCatalogue, integrationQuote, publicPlan };

@@ -42,12 +42,14 @@ const savePlanCategoryController = async (req, res) => {
     if (body.action === 'save_project_category') {
       const { action, ...category } = body;
       const data = await require('../../helpers/projectCategories').saveProjectCategory(category, req.userId);
+      require('../../helpers/websiteCacheSync').notifyWebsiteCacheInvalidation();
       return res.json({ success: true, error: false, data });
     }
     if (body.action !== undefined && body.action !== 'use_project_category') return res.status(400).json({ success: false, error: true, message: 'Unknown category action' });
     const data = body.action === 'use_project_category'
       ? await useProjectCategory(body.projectCategoryKey, req.userId)
       : await savePlanCategory(body, req.userId);
+    require('../../helpers/websiteCacheSync').notifyWebsiteCacheInvalidation();
     return res.json({
       message: req.body?.creating === true ? 'Plan category created' : 'Plan category saved',
       success: true,
