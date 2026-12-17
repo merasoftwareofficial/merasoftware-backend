@@ -17,6 +17,7 @@ const definitions = [
   ['catalog', require('../models/productModel'), '*'],
   ['catalog', require('../models/categoryBasePriceModel'), '*'],
   ['catalog', require('../models/servicePlanCategoryModel'), '*'],
+  ['catalog', require('../models/salesCatalogueModel'), '*'],
   ['settings', require('../models/adminSettingsModel'), null],
   ['leads', require('../models/leadModel'), ['referredByUserId', 'convertedToUserId', 'requestedByUserId', 'reservationUserId']],
   ['leads', require('../models/offerTargetModel'), null],
