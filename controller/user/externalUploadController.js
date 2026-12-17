@@ -27,11 +27,14 @@ const CREDENTIAL_MAX_FAILURES = 5;
 const SINGLE_USE_RESERVATION_MS = 30 * 60 * 1000;
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
-const sendError = (res, error) => res.status(error.status || 400).json({
-  success: false,
-  error: true,
-  message: error.message || "External upload request failed",
-});
+const sendError = (res, error) => {
+  res.set?.("Cache-Control", "no-store");
+  return res.status(error.status || 400).json({
+    success: false,
+    error: true,
+    message: error.message || "External upload request failed",
+  });
+};
 
 const assertActiveCustomer = (customer) => {
   if (customer.isActive === false) throw fail("Client account is not active", 403);
