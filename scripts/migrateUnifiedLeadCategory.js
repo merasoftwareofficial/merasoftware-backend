@@ -30,6 +30,7 @@ async function migrateUnifiedLeadCategory(db, { apply = false, backupFile, maint
     $or: [
       { status: { $in: ['Won', ...RETIRED_ALL] } },
       { clientBehaviour: { $exists: true } },
+      { offerSubscribedAt: { $ne: null }, status: { $in: ['Won', 'Contacted', ...RETIRED_TO_NEUTRAL] } },
     ],
   };
 
@@ -38,6 +39,7 @@ async function migrateUnifiedLeadCategory(db, { apply = false, backupFile, maint
       status: 1,
       clientBehaviour: 1,
       clientBehaviourRevision: 1,
+      offerSubscribedAt: 1,
       convertedToUserId: 1,
       deletedAt: 1,
       updatedAt: 1,
@@ -85,9 +87,12 @@ async function migrateUnifiedLeadCategory(db, { apply = false, backupFile, maint
   let leadsSkipped = 0;
   for (const item of items) {
     if (item.blocked) { leadsSkipped++; continue; }
-    const nextStatus = item.convertedToUserId || item.status === 'Won'
+    const baseStatus = item.convertedToUserId || item.status === 'Won'
       ? resolveClientUnifiedStatus(item.clientBehaviour)
       : resolveLeadUnifiedStatus(item.status);
+    const nextStatus = item.offerSubscribedAt && baseStatus === 'Contacted'
+      ? 'OfferSubscription'
+      : baseStatus;
 
     const update = { $set: { status: nextStatus } };
     if (Object.prototype.hasOwnProperty.call(item, 'clientBehaviour')) {

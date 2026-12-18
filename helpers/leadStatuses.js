@@ -20,7 +20,7 @@ const HISTORICAL_BADGES = [WON, PROPOSAL_SENT, "Positive", "Active", "Lazy", "To
 const LEAD_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
 const LEAD_CATEGORIES = LEAD_STATUSES;
 const SELECTABLE_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
-const CLIENT_CATEGORIES = [CONTACTED, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD];
+const CLIENT_CATEGORIES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD];
 const SELECTABLE_CLIENT_CATEGORIES = CLIENT_CATEGORIES;
 const FOLLOW_UP_BADGES = [...LEAD_STATUSES, ...HISTORICAL_BADGES];
 
@@ -46,7 +46,7 @@ const CATEGORY_META = {
   [INQUIRY]: { label: "Inquiry", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
   [CONTACTED]: { label: "Neutral", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
   [RESERVATION]: { label: "Reservation", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
-  [OFFER_SUBSCRIPTION]: { label: "Offer Subscription", tone: "pending", systemOnly: false, leadOnly: false, marketable: true, attributeManaged: true },
+  [OFFER_SUBSCRIPTION]: { label: "Offer Subscription", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
   [NOT_NOW]: { label: "Not Now", tone: "pending", systemOnly: false, leadOnly: false, marketable: false },
   [NEGATIVE]: { label: "Negative", tone: "error", systemOnly: false, leadOnly: false, marketable: false },
   [UNSUBSCRIBED]: { label: "Unsubscribed", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },

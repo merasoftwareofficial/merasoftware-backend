@@ -115,7 +115,7 @@ test('client category updates the unified status on the linked lead and shows on
 test('the website panel gets its stages, client categories and names from the one list', async () => {
   const { options } = (await call(`/api/offer-targets/offers/${SLUG}`, 'GET')).data;
   assert.deepEqual(options.stages.map(row => row.value), ['Contacted', 'Negative']);
-  assert.deepEqual(options.behaviours.map(row => row.value), ['Contacted', 'NotNow', 'Negative', 'Unsubscribed', 'Dead']);
+  assert.deepEqual(options.behaviours.map(row => row.value), ['Contacted', 'OfferSubscription', 'NotNow', 'Negative', 'Unsubscribed', 'Dead']);
   assert.deepEqual(options.allStages.map(row => row.value), ['Contacted', 'Reservation', 'NotNow', 'Negative', 'Won']);
   assert.deepEqual(options.leadCategories.map(row => row.value), ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NotNow', 'Negative', 'Unsubscribed', 'Dead', 'Wrong']);
   assert.equal(options.labels.Contacted, 'Neutral');
