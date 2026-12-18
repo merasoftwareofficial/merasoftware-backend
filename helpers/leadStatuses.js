@@ -46,7 +46,7 @@ const CATEGORY_META = {
   [INQUIRY]: { label: "Inquiry", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
   [CONTACTED]: { label: "Neutral", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
   [RESERVATION]: { label: "Reservation", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
-  [OFFER_SUBSCRIPTION]: { label: "Offer Subscription", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
+  [OFFER_SUBSCRIPTION]: { label: "Subscribed", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
   [NOT_NOW]: { label: "Not Now", tone: "pending", systemOnly: false, leadOnly: false, marketable: false },
   [NEGATIVE]: { label: "Negative", tone: "error", systemOnly: false, leadOnly: false, marketable: false },
   [UNSUBSCRIBED]: { label: "Unsubscribed", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
