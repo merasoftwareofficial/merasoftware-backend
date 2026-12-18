@@ -935,8 +935,8 @@ async function stillValid(run, now = new Date()) {
   }
   const conds = ruleConditionsOf(rule);
   if (conds.includes('skip_stop_keyword')) {
-    const checkLead = lead || (run.clientId ? await Lead.findOne({ convertedToUserId: run.clientId, deletedAt: null }).select('status clientBehaviour').lean() : null);
-    if (checkLead && (checkLead.status === 'unsubscribed' || checkLead.clientBehaviour === 'unsubscribed')) {
+    const checkLead = lead || (run.clientId ? await Lead.findOne({ convertedToUserId: run.clientId, deletedAt: null }).select('status').lean() : null);
+    if (checkLead && ['unsubscribed', UNSUBSCRIBED].includes(checkLead.status)) {
       return { ok: false, reason: 'Skipped because user sent stop keyword.' };
     }
   }
@@ -1459,17 +1459,17 @@ async function executeSystemActions(run, check, values, render, now = new Date()
       } else {
         const isClientLead = Boolean(targetLead.convertedToUserId);
         const optedOut = isClientLead
-          ? [UNSUBSCRIBED, DEAD, NEGATIVE].includes(targetLead.clientBehaviour)
+          ? [UNSUBSCRIBED, DEAD, NEGATIVE].includes(targetLead.status)
           : [UNSUBSCRIBED, DEAD, NEGATIVE, WRONG].includes(targetLead.status);
         if (optedOut) {
           summary.push('Offer subscription skipped (opted out)');
         } else if (targetLead.offerSubscribedAt) {
           summary.push('Already subscribed to Offer Updates');
         } else {
-          const nextStatus = (!isClientLead && targetLead.status !== WON) ? OFFER_SUBSCRIPTION : targetLead.status;
+          const nextStatus = !isClientLead ? OFFER_SUBSCRIPTION : targetLead.status;
           const setFields = {
             offerSubscribedAt: now,
-            ...(!isClientLead && targetLead.status !== WON ? { status: OFFER_SUBSCRIPTION } : {}),
+            ...(!isClientLead ? { status: OFFER_SUBSCRIPTION } : {}),
           };
           await Lead.updateOne(
             { _id: targetLead._id },
@@ -1478,7 +1478,7 @@ async function executeSystemActions(run, check, values, render, now = new Date()
               $push: {
                 followUps: {
                   note: 'Subscribed to Offer Updates automatically by System Action.',
-                  badge: nextStatus || WON,
+                  badge: nextStatus || 'Contacted',
                   date: now,
                   createdAt: now,
                 },

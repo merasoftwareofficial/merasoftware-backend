@@ -4,12 +4,11 @@ const Lead = require('../models/leadModel');
 const { EmailPolicy } = require('../models/emailControlModel');
 const {
   DEAD,
-  DEFAULT_CLIENT_BEHAVIOUR,
-  MARKETABLE_CLIENT_BEHAVIOURS,
+  DEFAULT_CLIENT_CATEGORY,
+  MARKETABLE_CLIENT_CATEGORIES,
   NEGATIVE,
   NOT_NOW,
   OFFER_SUBSCRIPTION,
-  UNHAPPY,
   UNSUBSCRIBED,
 } = require('./leadStatuses');
 const { endFinalMessage, findPersonLead, takeRequest } = require('./leadPhone');
@@ -134,12 +133,12 @@ async function subscribePerson({ name = '', phone = '', email = '', source = DEF
       known.followUps.push({ note: extra, badge: known.status });
     }
     if (known.convertedToUserId) {
-      if (!MARKETABLE_CLIENT_BEHAVIOURS.includes(known.clientBehaviour)) {
-        if ([DEAD, NEGATIVE].includes(known.clientBehaviour)) await endFinalMessage(known._id);
-        known.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
+      if (!MARKETABLE_CLIENT_CATEGORIES.includes(known.status)) {
+        if ([DEAD, NEGATIVE].includes(known.status)) await endFinalMessage(known._id);
+        known.status = DEFAULT_CLIENT_CATEGORY;
       }
     } else if (
-      [UNSUBSCRIBED, NOT_NOW, UNHAPPY, DEAD, NEGATIVE].includes(known.status) ||
+      [UNSUBSCRIBED, NOT_NOW, DEAD, NEGATIVE].includes(known.status) ||
       !String(known.name || '').trim()
     ) {
       if ([DEAD, NEGATIVE].includes(known.status)) await endFinalMessage(known._id);
@@ -171,10 +170,10 @@ async function subscribePerson({ name = '', phone = '', email = '', source = DEF
 async function previewSubscribeToken(token) {
   const claims = verifySubscribeToken(token);
   const lead = await Lead.findOne({ _id: claims.leadId, deletedAt: null })
-    .select('name phone email offerSubscribedAt status clientBehaviour convertedToUserId')
+    .select('name phone email offerSubscribedAt status convertedToUserId')
     .lean();
   if (!lead) throw Object.assign(new Error('Subscriber record not found.'), { status: 404 });
-  const isUnsubscribed = lead.convertedToUserId ? lead.clientBehaviour === UNSUBSCRIBED : lead.status === UNSUBSCRIBED;
+  const isUnsubscribed = lead.status === UNSUBSCRIBED;
   return {
     name: lead.name || claims.name || '',
     phone: lead.phone || claims.phone || '',
@@ -188,11 +187,11 @@ async function subscribeByToken(token) {
   const lead = await Lead.findOne({ _id: claims.leadId, deletedAt: null });
   if (!lead) throw Object.assign(new Error('Subscriber record not found.'), { status: 404 });
   if (lead.convertedToUserId) {
-    if (!MARKETABLE_CLIENT_BEHAVIOURS.includes(lead.clientBehaviour)) {
-      if ([DEAD, NEGATIVE].includes(lead.clientBehaviour)) await endFinalMessage(lead._id);
-      lead.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
+    if (!MARKETABLE_CLIENT_CATEGORIES.includes(lead.status)) {
+      if ([DEAD, NEGATIVE].includes(lead.status)) await endFinalMessage(lead._id);
+      lead.status = DEFAULT_CLIENT_CATEGORY;
     }
-  } else if ([UNSUBSCRIBED, NOT_NOW, UNHAPPY, DEAD, NEGATIVE].includes(lead.status)) {
+  } else if ([UNSUBSCRIBED, NOT_NOW, DEAD, NEGATIVE].includes(lead.status)) {
     if ([DEAD, NEGATIVE].includes(lead.status)) await endFinalMessage(lead._id);
     lead.status = OFFER_SUBSCRIPTION;
   }

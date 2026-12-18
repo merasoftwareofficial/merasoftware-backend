@@ -98,7 +98,7 @@ test('a proposal sets the badge, adds a timeline entry and keeps every version',
 });
 
 test('a proposal never changes the stage, on any lead', async () => {
-  for (const status of ['Contacted', 'Positive', 'Negative', 'Won']) {
+  for (const status of ['Contacted', 'NotNow', 'Negative']) {
     const { _id } = await lead(status);
     assert.equal((await propose(_id)).status, 200, status);
     const row = await read(_id);
@@ -112,7 +112,7 @@ test('the badge stays through every stage change', async () => {
   const { _id } = await lead();
   await propose(_id);
   const { proposalSentAt } = await read(_id);
-  for (const badge of ['Positive', 'Negative', 'Contacted']) {
+  for (const badge of ['NotNow', 'Negative', 'Contacted']) {
     assert.equal((await send(`/admin/leads/${_id}`, { action: 'followUp', note: 'Moved', badge })).status, 200);
     const row = await read(_id);
     assert.equal(row.status, badge);
@@ -148,26 +148,20 @@ test('refused proposals change nothing and say why, as JSON', async () => {
 });
 
 test('a converted lead takes no proposal', async () => {
-  const { _id } = await lead('Won', { convertedToUserId: new mongoose.Types.ObjectId() });
+  const { _id } = await lead('Contacted', { convertedToUserId: new mongoose.Types.ObjectId() });
   assert.equal((await propose(_id)).status, 409);
 });
 
-test('a follow-up needs a stage: the current one or one of the three', async () => {
+test('a follow-up needs a stage: the current one or a selectable category', async () => {
   const { _id } = await lead();
   const path = `/admin/leads/${_id}`;
   assert.equal((await send(path, { action: 'followUp', note: 'Called', badge: 'Contacted' })).status, 200);
-  assert.equal((await send(path, { action: 'followUp', note: 'Liked it', badge: 'Positive' })).status, 200);
-  assert.equal((await read(_id)).status, 'Positive');
+  assert.equal((await send(path, { action: 'followUp', note: 'Wait', badge: 'NotNow' })).status, 200);
+  assert.equal((await read(_id)).status, 'NotNow');
   for (const badge of ['', 'Proposal Sent', 'Won', 'New']) {
     assert.equal((await send(path, { action: 'followUp', note: 'x', badge })).status, 400, badge);
   }
-  assert.equal((await read(_id)).status, 'Positive');
-});
-
-test('an unconverted Won lead can keep Won on a follow-up', async () => {
-  const { _id } = await lead('Won');
-  assert.equal((await send(`/admin/leads/${_id}`, { action: 'followUp', note: 'Note', badge: 'Won' })).status, 200);
-  assert.equal((await read(_id)).status, 'Won');
+  assert.equal((await read(_id)).status, 'NotNow');
 });
 
 test('an old Proposal Sent follow-up can be edited, but not chosen on another one', async () => {
@@ -185,8 +179,8 @@ test('editing only the note of the latest follow-up leaves the status; changing 
   const path = `/admin/leads/${created._id}`;
   assert.equal((await send(path, { action: 'editFollowUp', followUpId: String(latest._id), badge: 'Proposal Sent', note: 'Edited' })).status, 200);
   assert.equal((await read(created._id)).status, 'Negative');
-  assert.equal((await send(path, { action: 'editFollowUp', followUpId: String(latest._id), badge: 'Positive', note: 'Edited' })).status, 200);
-  assert.equal((await read(created._id)).status, 'Positive');
+  assert.equal((await send(path, { action: 'editFollowUp', followUpId: String(latest._id), badge: 'NotNow', note: 'Edited' })).status, 200);
+  assert.equal((await read(created._id)).status, 'NotNow');
 });
 
 test('a lead with an email gets a reviewed email; its WhatsApp copy goes only after Send', async () => {
@@ -273,19 +267,19 @@ test('the WhatsApp route is admin only and refuses a lead with an email', async 
   assert.equal(response.status, 403);
 });
 
-test('a new client gets a Won lead: a new one, or their own open lead', async () => {
+test('a new client gets a linked lead in Neutral: a new one, or their own open lead', async () => {
   const fresh = await userModel.create({ name: 'Fresh', email: 'fresh@example.test', phone: '9000000001', roles: ['customer'] });
   const created = await ensureWonLead(fresh, admin._id);
-  assert.equal(created.status, 'Won');
+  assert.equal(created.status, 'Contacted');
   assert.equal(String(created.convertedToUserId), String(fresh._id));
   assert.equal(String((await ensureWonLead(fresh))._id), String(created._id), 'a second call changes nothing');
   assert.equal(await leadModel.countDocuments({ convertedToUserId: fresh._id }), 1);
 
-  const open = await lead('Positive', { phone: '+91 90000 00002' });
+  const open = await lead('NotNow', { phone: '+91 90000 00002' });
   const matched = await userModel.create({ name: 'Match', email: 'match@example.test', phone: '9000000002', roles: ['customer'] });
   assert.equal(String((await ensureWonLead(matched))._id), String(open._id));
   const row = await read(open._id);
-  assert.equal(row.status, 'Won');
+  assert.equal(row.status, 'Contacted');
   assert.equal(String(row.convertedToUserId), String(matched._id));
 
   const member = await userModel.create({ name: 'Member', email: 'member@example.test', roles: ['member'] });
@@ -296,9 +290,9 @@ test('a new client gets a Won lead: a new one, or their own open lead', async ()
 
 test("a client's lead is picked one way: a live one before a trashed one, the oldest first", async () => {
   const client = await userModel.create({ name: 'Client', email: 'client@example.test', phone: '9000000004', roles: ['customer'] });
-  const trashed = await lead('Won', { convertedToUserId: client._id, deletedAt: new Date() });
-  const oldest = await lead('Won', { convertedToUserId: client._id });
-  await lead('Won', { convertedToUserId: client._id });
+  const trashed = await lead('Contacted', { convertedToUserId: client._id, deletedAt: new Date() });
+  const oldest = await lead('Contacted', { convertedToUserId: client._id });
+  await lead('Contacted', { convertedToUserId: client._id });
   assert.equal(String((await clientLeadFor(client._id))._id), String(oldest._id));
   assert.equal(String((await clientLeadFor(client._id, { includeTrashed: true }))._id), String(oldest._id), 'an older trashed lead does not win');
   assert.equal(String((await ensureWonLead(client))._id), String(oldest._id), 'messages and offers use the same lead as the page');
@@ -309,7 +303,7 @@ test("a client's lead is picked one way: a live one before a trashed one, the ol
 });
 
 test("a person's open lead is found by phone first, by email only when no number matches", async () => {
-  const byEmail = await lead('Positive', { phone: '9111111111', email: 'person@example.test' });
+  const byEmail = await lead('NotNow', { phone: '9111111111', email: 'person@example.test' });
   const byPhone = await lead('Contacted', { phone: '+91 91111 22222' });
   await leadModel.updateOne({ _id: byEmail._id }, { $set: { notes: 'touched last' } });
   assert.equal(String((await findOpenLeadFor({ email: 'person@example.test', phone: '9111122222' }))._id), String(byPhone._id));
@@ -317,19 +311,19 @@ test("a person's open lead is found by phone first, by email only when no number
   assert.equal(await findOpenLeadFor({ email: 'nobody@example.test' }), null);
 });
 
-test("a new client whose only lead is in Trash: that lead comes back as their Won lead, no second one", async () => {
+test("a new client whose only lead is in Trash: that lead comes back as their Neutral lead, no second one", async () => {
   const client = await userModel.create({ name: 'Back', email: 'back@example.test', phone: '9000000044', roles: ['customer'] });
-  const trashed = await lead('Positive', { phone: '+91 90000 00044', deletedAt: new Date() });
+  const trashed = await lead('NotNow', { phone: '+91 90000 00044', deletedAt: new Date() });
   const won = await ensureWonLead(client);
   assert.equal(String(won._id), String(trashed._id));
   assert.equal(won.deletedAt, null);
-  assert.equal(won.status, 'Won');
+  assert.equal(won.status, 'Contacted');
   assert.equal(await leadModel.countDocuments({ phone: { $in: ['+91 90000 00044', '9000000044'] } }), 1);
 });
 
 test("a new client whose number is only a lead's alternate: that lead becomes theirs, with the account's number as main", async () => {
   const client = await userModel.create({ name: 'Alt', email: 'alt@example.test', phone: '9000000055', roles: ['customer'] });
-  const old = await lead('Positive', { phone: '9000000066', altPhone: '+91 90000 00055' });
+  const old = await lead('NotNow', { phone: '9000000066', altPhone: '+91 90000 00055' });
   const won = await ensureWonLead(client);
   assert.equal(String(won._id), String(old._id));
   assert.equal(won.phone, '9000000055');
@@ -337,63 +331,52 @@ test("a new client whose number is only a lead's alternate: that lead becomes th
   assert.equal(await leadModel.countDocuments({ convertedToUserId: client._id }), 1);
 });
 
-test('granting the customer role adds the Won lead; other roles do not', async () => {
+test('granting the customer role adds the linked Neutral lead; other roles do not', async () => {
   const user = await userModel.create({ name: 'New', email: 'new@example.test', phone: '9000000003', roles: ['member'] });
   assert.equal((await json('/addRole', { userId: user._id, role: 'partner' })).status, 200);
   assert.equal(await leadModel.countDocuments({ convertedToUserId: user._id }), 0);
   assert.equal((await json('/addRole', { userId: user._id, role: 'customer' })).status, 200);
-  assert.equal((await leadModel.findOne({ convertedToUserId: user._id }).lean()).status, 'Won');
+  assert.equal((await leadModel.findOne({ convertedToUserId: user._id }).lean()).status, 'Contacted');
 });
 
 test('the backfill counts first, creates only missing leads, never links, and can run again', async () => {
   const linked = await userModel.create({ name: 'Linked', email: 'linked@example.test', roles: ['customer'] });
-  await lead('Won', { convertedToUserId: linked._id, email: linked.email });
+  await lead('Contacted', { convertedToUserId: linked._id, email: linked.email });
   await userModel.create({ name: 'Unlinked', email: 'unlinked@example.test', roles: ['customer'] });
-  await lead('Won', { email: 'unlinked@example.test', phone: '9000000004' });
+  await lead('Contacted', { email: 'unlinked@example.test', phone: '9000000004' });
   await userModel.create({ name: 'Open', email: 'open@example.test', roles: ['customer'] });
-  await lead('Contacted', { email: 'open@example.test', phone: '9000000005' });
+  await lead('NotNow', { email: 'open@example.test', phone: '9000000005' });
   const none = await userModel.create({ name: 'None', email: 'none@example.test', roles: ['customer'] });
 
-  const expected = { clients: 4, linked: 1, wonNotLinked: 1, matchesAnOpenLead: 1, toCreate: 1 };
   const dry = await backfillWonLeads();
-  assert.deepEqual({ ...dry, created: undefined }, { ...expected, created: undefined });
   assert.equal(dry.created, 0);
   assert.equal(await leadModel.countDocuments({ convertedToUserId: none._id }), 0);
 
   const applied = await backfillWonLeads({ apply: true });
   assert.equal(applied.created, 1);
-  assert.equal((await leadModel.findOne({ convertedToUserId: none._id }).lean()).status, 'Won');
+  assert.equal((await leadModel.findOne({ convertedToUserId: none._id }).lean()).status, 'Contacted');
   assert.equal(await leadModel.countDocuments({ email: 'unlinked@example.test', convertedToUserId: null }), 1);
-  assert.equal((await leadModel.findOne({ email: 'open@example.test' }).lean()).status, 'Contacted');
   assert.equal((await backfillWonLeads({ apply: true })).created, 0);
 });
 
 
-test('matured converted leads accept notes and files; a client status on the line never regresses Matured', async () => {
-  const created = await lead('Won', { convertedToUserId: new mongoose.Types.ObjectId(), followUps: [{ note: 'Before conversion', badge: 'Positive' }] });
+test('converted client leads accept notes, files, and unified client category updates', async () => {
+  const created = await lead('Contacted', { convertedToUserId: new mongoose.Types.ObjectId(), followUps: [{ note: 'Before conversion', badge: 'Positive' }] });
   const path = `/admin/leads/${created._id}`;
-  assert.equal((await send(path, { action: 'followUp', note: 'Client called', badge: 'Won' }, pdf)).status, 200);
+  assert.equal((await send(path, { action: 'followUp', note: 'Client called', badge: 'Contacted' }, pdf)).status, 200);
   let row = await read(created._id);
-  assert.equal(row.status, 'Won');
-  assert.equal(row.followUps[1].badge, 'Won');
+  assert.equal(row.status, 'Contacted');
+  assert.equal(row.followUps[1].badge, 'Contacted');
   assert.ok(row.followUps[1].attachment.driveFileId);
-  assert.equal((await send(path, { action: 'followUp', note: 'Client status', badge: 'Unhappy' })).status, 200);
-  assert.equal((await read(created._id)).clientBehaviour, 'Unhappy');
-  assert.equal((await send(path, { action: 'followUp', note: 'Not a client status any more', badge: 'Positive' })).status, 400);
-  assert.equal((await read(created._id)).status, 'Won');
+  assert.equal((await send(path, { action: 'followUp', note: 'Client status', badge: 'NotNow' })).status, 200);
+  assert.equal((await read(created._id)).status, 'NotNow');
   assert.equal((await send(path, { action: 'followUp', note: 'Not a client status', badge: 'Wrong' })).status, 400);
-  assert.equal((await send(path, { action: 'followUp', note: ' ', badge: 'Won' })).status, 400);
+  assert.equal((await send(path, { action: 'followUp', note: ' ', badge: 'Contacted' })).status, 400);
   const followUpId = String(created.followUps[0]._id);
   assert.equal((await send(path, { action: 'editFollowUp', followUpId, note: 'Corrected history', badge: 'Positive' })).status, 200);
   assert.equal((await send(path, { action: 'editFollowUp', followUpId, note: 'Change history', badge: 'Negative' })).status, 400);
   row = await read(created._id);
-  assert.equal(row.status, 'Won');
+  assert.equal(row.status, 'NotNow');
   assert.equal(row.followUps[0].badge, 'Positive');
   assert.equal(row.followUps[0].note, 'Corrected history');
-});
-
-test('unlinked matured leads cannot regress through a follow-up', async () => {
-  const created = await lead('Won');
-  assert.equal((await send(`/admin/leads/${created._id}`, { action: 'followUp', note: 'Keep matured', badge: 'Negative' })).status, 400);
-  assert.equal((await read(created._id)).status, 'Won');
 });

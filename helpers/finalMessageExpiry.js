@@ -16,7 +16,7 @@ async function eligible(row) {
   if (!lead || lead.deletedAt || normalizePhone(lead.phone) !== row.phone) return false;
   if (row.subjectKind === 'client') {
     const { clientEligible } = require('./finalMessage');
-    return lead.clientBehaviour === 'Dead' && clientEligible({ ...lead, clientBehaviour: 'Negative' }, row);
+    return lead.status === 'Dead' && clientEligible({ ...lead, status: 'Negative' }, row);
   }
   return lead.status === 'Dead' && !lead.convertedToUserId && !lead.requestedByUserId;
 }

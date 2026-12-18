@@ -4,6 +4,7 @@ const invoiceModel = require("../../models/invoiceModel");
 const transactionModel = require("../../models/transactionModel");
 const readClientActivity = require('../../helpers/clientActivity');
 const { clientLeadExtras } = require("../../helpers/wonLead");
+const { leadCategoryConfig } = require("../../helpers/leadStatuses");
 const { ORDER_SUMMARY_FIELDS, PRODUCT_SUMMARY_FIELDS } = require("../../helpers/orderSummary");
 const { getOrderState, isPlanOrder, isServiceOrder, STATUS } = require("../../helpers/orderStatusEngine");
 
@@ -142,6 +143,7 @@ async function getAdminClients(req, res, dashboard = false) {
     res.json({
       message: "Clients fetched successfully",
       data,
+      ...(!dashboard ? { categoryConfig: leadCategoryConfig() } : {}),
       success: true,
       error: false,
     });

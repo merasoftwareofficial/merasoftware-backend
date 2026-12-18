@@ -312,13 +312,13 @@ test('every stage: one remark and one reply, on the same lead, with the stage as
   for (const [lead, status, cameBack] of [
     [{ name: 'I', phone: '+919876543210', status: 'Inquiry', inquiry: { message: 'old' } }, 'Inquiry'],
     [{ name: 'C', phone: '9876543210', status: 'Contacted' }, 'Contacted'],
-    [{ name: 'P', phone: '919876543210', status: 'Positive' }, 'Positive'],
+    [{ name: 'P', phone: '919876543210', status: 'NotNow' }, 'NotNow'],
     [{ name: 'S', phone: '9876543210', status: 'Contacted', proposalSentAt: proposal }, 'Contacted'],
     [{ name: 'N', phone: '+91 98765 43210', status: 'Negative' }, 'Contacted', 'Negative'],
     [{ phone: '9876543210', status: 'Negative' }, 'Inquiry', 'Negative'],
     [{ name: 'D', phone: '9876543210', status: 'Dead' }, 'Contacted', 'Dead'],
     [{ phone: '9876543210', status: 'Dead' }, 'Inquiry', 'Dead'],
-    [{ name: 'T', phone: '9876543210', status: 'Positive', deletedAt: new Date() }, 'Contacted', 'Trash'],
+    [{ name: 'T', phone: '9876543210', status: 'NotNow', deletedAt: new Date() }, 'Contacted', 'Trash'],
     [{ phone: '9876543210', status: 'Negative', deletedAt: new Date() }, 'Inquiry', 'Trash'],
     // A name guessed from WhatsApp is not a real name: these come back as Inquiry too.
     [{ name: 'Ravi', nameFromWhatsapp: true, phone: '9876543210', status: 'Negative' }, 'Inquiry', 'Negative'],
@@ -360,14 +360,14 @@ test('a client: the remark goes on their Matured lead, made if missing; a Negati
   await Inbox.create(row());
   await processInbox();
   let lead = await Lead.findOne().lean();
-  assert.equal(lead.status, 'Won');
+  assert.equal(lead.status, 'Contacted');
   assert.equal(String(lead.convertedToUserId), String(user._id));
   assert.equal(lead.followUps.length, 1);
   assert.equal(await Queue.countDocuments(), 1);
 
   await freshStart();
   const again = await userModel.create(client);
-  const won = await Lead.create({ name: 'U', phone: '9876543210', status: 'Won', convertedToUserId: again._id });
+  const won = await Lead.create({ name: 'U', phone: '9876543210', status: 'Contacted', convertedToUserId: again._id });
   const project = await Lead.create({ name: 'Own request', phone: '9876543210', status: 'Negative', requestedByUserId: again._id });
   await Inbox.create(row());
   await processInbox();
@@ -407,7 +407,7 @@ test('a member whose lead has their email but an older number: that lead is link
   await setSwitches();
   await freshStart();
   const user = await userModel.create({ name: 'Member', email: 'known@example.test', phone: '9876543210', roles: ['member'] });
-  const old = await Lead.create({ name: 'Member', phone: '9811100000', email: 'known@example.test', status: 'Positive' });
+  const old = await Lead.create({ name: 'Member', phone: '9811100000', email: 'known@example.test', status: 'NotNow' });
   await Inbox.create(row());
   await processInbox();
   assert.equal(await Lead.countDocuments(), 1);
@@ -415,7 +415,7 @@ test('a member whose lead has their email but an older number: that lead is link
   assert.equal(String(lead.reservationUserId), String(user._id));
   assert.equal(lead.phone, '9876543210', 'the account\'s number becomes the main one, as at signup');
   assert.equal(lead.altPhone, '9811100000');
-  assert.equal(lead.status, 'Positive');
+  assert.equal(lead.status, 'NotNow');
   assert.equal((await Inbox.findOne().lean()).outcome, 'updated-and-reply');
   await userModel.deleteOne({ email: 'known@example.test' });
 });
@@ -423,7 +423,7 @@ test('a member whose lead has their email but an older number: that lead is link
 test('a row first read as unknown: a lead added before the retry gets the remark, no second lead', async () => {
   await setSwitches();
   await freshStart();
-  const lead = await Lead.create({ name: 'Ravi', phone: '9876543210', status: 'Positive' });
+  const lead = await Lead.create({ name: 'Ravi', phone: '9876543210', status: 'NotNow' });
   await Inbox.create(row({ personKnown: false }));
   await processInbox();
   assert.equal(await Lead.countDocuments(), 1);
@@ -466,7 +466,7 @@ test('several leads on one number: only one gets the remark, and an active lead 
   await freshStart();
   const dead = await Lead.create({ name: 'Dead', phone: '9876543210', status: 'Dead' });
   const trashed = await Lead.create({ name: 'Trash', phone: '9876543210', status: 'Contacted', deletedAt: new Date() });
-  const active = await Lead.create({ name: 'Active', phone: '9876543210', status: 'Positive' });
+  const active = await Lead.create({ name: 'Active', phone: '9876543210', status: 'NotNow' });
   await Inbox.create(row());
   await processInbox();
   assert.equal((await Lead.findById(active._id).lean()).followUps.length, 1);
@@ -851,12 +851,12 @@ test('Broadcast: a person who leaves the Inquiry group gets nothing more', async
   delete process.env.CAMPAIGN_SYSTEM;
 });
 
-test('an alt-number ad message reuses the client lead and clears Dead without changing Won', async () => {
+test('an alt-number ad message reuses the client lead and clears Dead to Neutral', async () => {
   await setSwitches();
   const user=await userModel.create({name:'Alt Client',email:'alt-client@example.test',phone:'9876543210',roles:['customer']});
-  const lead=await Lead.create({name:'Alt Client',phone:'9876543210',altPhone:'9811111111',status:'Won',clientBehaviour:'Dead',convertedToUserId:user._id});
+  const lead=await Lead.create({name:'Alt Client',phone:'9876543210',altPhone:'9811111111',status:'Dead',convertedToUserId:user._id});
   await Inbox.create(row({phone:'919811111111'}));await processInbox();
-  const saved=await Lead.findById(lead._id);assert.equal(saved.status,'Won');assert.equal(saved.clientBehaviour,undefined);assert.equal(saved.followUps.length,2);
+  const saved=await Lead.findById(lead._id);assert.equal(saved.status,'Contacted');assert.equal(saved.followUps.length,2);
   assert.equal(await Lead.countDocuments(),1);assert.equal(String((await Inbox.findOne()).matchedLeadId),String(lead._id));
   await userModel.deleteOne({_id:user._id});
 });

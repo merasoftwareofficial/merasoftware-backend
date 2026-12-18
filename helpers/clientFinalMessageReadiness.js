@@ -20,7 +20,7 @@ const issue = code => ({ ready: false, code, message: messages[code] });
 async function clientReadiness(lead, row) {
   if (!lead || lead.deletedAt) return issue('lead-unavailable');
   if (!lead.convertedToUserId) return issue('client-link-missing');
-  if (lead.status !== 'Won' || lead.clientBehaviour !== 'Negative') return issue('client-state');
+  if (lead.status !== 'Negative') return issue('client-state');
   if (process.env.CLIENT_FINAL_MESSAGE_ENABLED !== 'true') return issue('automation-disabled');
   if (row && (String(row.clientId) !== String(lead.convertedToUserId) || (row.behaviourRevision || 0) !== (lead.clientBehaviourRevision || 0) || (row.phone && normalizePhone(lead.phone) !== row.phone))) return issue('cycle-changed');
   const [account, links] = await Promise.all([

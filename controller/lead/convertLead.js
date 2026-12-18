@@ -9,7 +9,7 @@ const {
   upgradeMemberToClient,
 } = require("../../helpers/clientAccount");
 const { sendClientAccountCreatedEmail } = require("../../helpers/emailService");
-const { NO_MARKETING_STATUSES, behaviourFromStatus } = require("../../helpers/leadStatuses");
+const { CONTACTED, NO_MARKETING_STATUSES } = require("../../helpers/leadStatuses");
 const { hasConfirmedName } = require("../../helpers/leadName");
 const { findAccountsByPhone } = require("../../helpers/leadPhone");
 const { inspectLeadClient } = require("../../helpers/leadClientLink");
@@ -186,8 +186,8 @@ const convertLeadController = async (req, res) => {
           || !isUpgradeableMember(account) || account.isActive === false || current.email !== account.email
           || current.email !== cleanEmail || current.phone !== lead.phone) throw new Error('Lead or linked account changed. Refresh before converting.');
         const upgraded = await upgradeMemberToClient(account, { phone: cleanPhone, session });
-        current.clientBehaviour = behaviourFromStatus(current.status);
-        current.convertedToUserId = upgraded._id; current.status = 'Won';
+        current.convertedToUserId = upgraded._id;
+        current.status = CONTACTED;
         await current.save({ session });
         return upgraded;
       });
@@ -207,9 +207,9 @@ const convertLeadController = async (req, res) => {
         const own = await leadModel.findOne({ reservationUserId: account._id, _id: { $ne: current._id } }).session(session);
         if (own) throw new Error('This website account already has a lead. Open that lead instead.');
         const upgraded = await upgradeMemberToClient(account, { phone: cleanPhone, session });
-        current.clientBehaviour = behaviourFromStatus(current.status);
-        current.convertedToUserId = upgraded._id; current.status = 'Won';
-        if (current.email !== upgraded.email) current.followUps.push({ note: `Converted into the website account ${upgraded.email} (same phone). Earlier email: ${current.email}`, badge: 'Won', date: new Date(), createdAt: new Date(), createdBy: req.userId });
+        current.convertedToUserId = upgraded._id;
+        current.status = CONTACTED;
+        if (current.email !== upgraded.email) current.followUps.push({ note: `Converted into the website account ${upgraded.email} (same phone). Earlier email: ${current.email}`, badge: CONTACTED, date: new Date(), createdAt: new Date(), createdBy: req.userId });
         current.email = upgraded.email;
         await current.save({ session });
         return upgraded;
@@ -218,12 +218,11 @@ const convertLeadController = async (req, res) => {
       clientUser = memberToUpgrade
         ? await upgradeMemberToClient(memberToUpgrade, { phone: cleanPhone })
         : await createClientAccount({ name: lead.name, email: cleanEmail, phone: cleanPhone });
-      lead.clientBehaviour = behaviourFromStatus(lead.status);
       lead.convertedToUserId = clientUser._id;
-      lead.status = "Won";
+      lead.status = CONTACTED;
       // Found by phone: the account's email is the client's login, so the lead takes it and keeps the old one in a note.
       if (matchedByPhone && clientUser.email !== cleanEmail) {
-        lead.followUps.push({ note: `Converted into the website account ${clientUser.email} (same phone). Earlier email: ${lead.email}`, badge: "Won", date: new Date(), createdAt: new Date(), createdBy: req.userId });
+        lead.followUps.push({ note: `Converted into the website account ${clientUser.email} (same phone). Earlier email: ${lead.email}`, badge: CONTACTED, date: new Date(), createdAt: new Date(), createdBy: req.userId });
         lead.email = clientUser.email;
       }
       await lead.save();

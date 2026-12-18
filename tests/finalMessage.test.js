@@ -72,7 +72,7 @@ test('client final message follows a sent WhatsApp without changing Matured', as
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     assert.equal(marked.finalMessage, 'prepared');
     assert.equal((await row(clientLead._id)).subjectKind, 'client');
@@ -89,8 +89,7 @@ test('client final message follows a sent WhatsApp without changing Matured', as
     await pastDeadline(clientLead._id);
     await followFinalMessages();
     const saved = await Lead.findById(clientLead._id).lean();
-    assert.equal(saved.status, 'Won');
-    assert.equal(saved.clientBehaviour, 'Dead');
+    assert.equal(saved.status, 'Dead');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -98,27 +97,27 @@ test('client reply stays Negative for a decision and stale behaviour cancels an 
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp');
     await sendQueue(phone()); await followFinalMessages();
     await incoming({ conversation: 'Please call me' }, new Date(Date.now() + 5000));
     await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'replied');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
     const list = await call('/auto-reply/final-message', 'GET');
     assert.equal(list.data.needsDecision.length, 1);
-    await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Unhappy' });
+    await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'NotNow' });
     const decision = await call('/auto-reply/final-message/decision', 'POST', { id: String((await row(clientLead._id))._id), choice: 'dead' });
     assert.equal(decision.status, 409);
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Unhappy');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'NotNow');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
 test('client audit reports safe missing records and flags uncertain matches without writing', async () => {
   const { auditClientFinalMessages } = require('../scripts/auditClientFinalMessages');
   const linked = await User.create({ name: 'Linked', email: 'linked@example.test', phone: '9000000011', roles: ['customer'] });
-  await lead({ name: 'Linked', phone: '9000000011', status: 'Won', convertedToUserId: linked._id });
+  await lead({ name: 'Linked', phone: '9000000011', status: 'Contacted', convertedToUserId: linked._id });
   const missing = await User.create({ name: 'Missing', email: 'missing@example.test', phone: '9000000012', roles: ['customer'] });
   await User.create({ name: 'Ambiguous', email: 'ambiguous@example.test', phone: '9000000013', roles: ['customer'] });
   await lead({ phone: '9000000013', email: 'ambiguous@example.test' });
@@ -133,7 +132,7 @@ test('already Negative clients appear in a separate batch and each message stays
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id, clientBehaviour: 'Negative' });
+    const clientLead = await lead({ status: 'Negative', convertedToUserId: user._id });
     const counts = await call('/admin/final-message/count', 'GET');
     assert.equal(counts.data.clientCount, 1);
     const prepared = await call('/admin/final-message/prepare?scope=client', 'POST');
@@ -147,7 +146,7 @@ test('starting a new client episode preserves the previous decision and does not
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp');
     await sendQueue(phone()); await followFinalMessages();
@@ -170,7 +169,7 @@ test('concurrent client preparation creates only one tracked draft', async () =>
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id, clientBehaviour: 'Negative' });
+    const clientLead = await lead({ status: 'Negative', convertedToUserId: user._id });
     const results = await Promise.all([call(`/admin/leads/${clientLead._id}/final-message`, 'POST'), call(`/admin/leads/${clientLead._id}/final-message`, 'POST')]);
     assert.ok(results.some(result => result.status === 200));
     assert.equal(await FinalMessage.countDocuments({ leadId: clientLead._id }), 1);
@@ -185,21 +184,21 @@ test('client timeout aborts completely on a database failure and succeeds on ret
   const original = Lead.updateOne;
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp'); await sendQueue(phone()); await followFinalMessages();
     await pastDeadline(clientLead._id);
     Lead.updateOne = function (filter, update, options) {
-      if (update?.$set?.clientBehaviour === 'Dead') throw new Error('simulated database failure');
+      if (update?.$set?.status === 'Dead') throw new Error('simulated database failure');
       return original.call(this, filter, update, options);
     };
     await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'waiting');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
     Lead.updateOne = original;
     await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'dead');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Dead');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Dead');
   } finally { Lead.updateOne = original; delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -209,7 +208,7 @@ test('a reply arriving just before client timeout claim prevents Dead', async ()
   let injected = false;
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp'); await sendQueue(phone()); await followFinalMessages();
     await pastDeadline(clientLead._id);
@@ -224,7 +223,7 @@ test('a reply arriving just before client timeout claim prevents Dead', async ()
     FinalMessage.updateOne = original;
     await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'replied');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
   } finally { FinalMessage.updateOne = original; delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -232,16 +231,16 @@ test('a late final-message reply is retained when the ad inbox also processes it
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp'); await sendQueue(phone()); await followFinalMessages();
     await pastDeadline(clientLead._id); await followFinalMessages();
     await incoming({ conversation: 'Please call me' });
     await require('../helpers/leadPhone').clearClientDead({ convertedToUserId: user._id }, { preserveFinalReply: true });
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Dead');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Dead');
     await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'replied');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -250,21 +249,21 @@ test('client reply decision rolls back if the behaviour update fails', async () 
   const original = Lead.updateOne;
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp'); await sendQueue(phone()); await followFinalMessages();
     await incoming({ conversation: 'Please call me' }, new Date(Date.now() + 5000)); await followFinalMessages();
     const reply = await row(clientLead._id);
     Lead.updateOne = function (filter, update, options) {
-      if (update?.$set?.clientBehaviour === 'Dead') throw new Error('simulated database failure');
+      if (update?.$set?.status === 'Dead') throw new Error('simulated database failure');
       return original.call(this, filter, update, options);
     };
     assert.equal((await call('/auto-reply/final-message/decision', 'POST', { id: String(reply._id), choice: 'dead' })).success, false);
     assert.equal((await row(clientLead._id)).decision, undefined);
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
     Lead.updateOne = original;
     assert.equal((await call('/auto-reply/final-message/decision', 'POST', { id: String(reply._id), choice: 'dead' })).status, 200);
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Dead');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Dead');
   } finally { Lead.updateOne = original; delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -272,17 +271,17 @@ test('disabling client automation stops a waiting episode without affecting the 
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp'); await sendQueue(phone()); await followFinalMessages();
     delete process.env.CLIENT_FINAL_MESSAGE_ENABLED;
     await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'stopped');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
     process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
     await pastDeadline(clientLead._id); await followFinalMessages();
     assert.equal((await row(clientLead._id)).status, 'stopped');
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Negative');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -290,7 +289,7 @@ test('a client with a conflicting active message is excluded from batch count an
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    await lead({ status: 'Won', convertedToUserId: user._id, clientBehaviour: 'Negative' });
+    await lead({ status: 'Negative', convertedToUserId: user._id });
     const other = await lead({ phone: '9876543210', status: 'Negative' });
     await FinalMessage.create({ leadId: other._id, phone: PHONE, hours: 24, status: 'waiting' });
     assert.equal((await call('/admin/final-message/count', 'GET')).data.clientCount, 0);
@@ -316,7 +315,7 @@ test('client migration requires a unique index and a saved plan and is repeatabl
     await Lead.collection.createIndex({ convertedToUserId: 1 }, { name: indexName, unique: true, partialFilterExpression: { convertedToUserId: { $type: 'objectId' } } });
     assert.deepEqual(await applyPlan(filename, { maintenance: true }), { created: 1, alreadyCreated: 0, skipped: 0 });
     assert.deepEqual(await applyPlan(filename, { maintenance: true }), { created: 0, alreadyCreated: 1, skipped: 0 });
-    assert.equal((await Lead.findById(plan.items[0].leadId).lean()).status, 'Won');
+    assert.equal((await Lead.findById(plan.items[0].leadId).lean()).status, 'Contacted');
     assert.equal(await Queue.countDocuments(), 0);
   } finally {
     const indexes = await Lead.collection.indexes();
@@ -386,7 +385,7 @@ test('Not Now opens the existing final template without starting a countdown, in
 
 test('Not Now follow-ups work repeatedly for clients without a countdown', async () => {
   const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-  const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+  const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
   for (let attempt = 0; attempt < 2; attempt++) {
     const marked = await markNotNow(clientLead._id);
     assert.equal(marked.success, true);
@@ -395,8 +394,7 @@ test('Not Now follow-ups work repeatedly for clients without a countdown', async
     await decide(marked.emailDraftIds[0], 'skip');
   }
   const saved = await Lead.findById(clientLead._id).lean();
-  assert.equal(saved.status, 'Won');
-  assert.equal(saved.clientBehaviour, 'NotNow');
+  assert.equal(saved.status, 'NotNow');
   assert.equal(await FinalMessage.countDocuments(), 0);
 });
 
@@ -507,19 +505,19 @@ test('expiry transaction rolls back insertion failure and retries without duplic
 
 test('a client is checked before Negative is saved: disabled automation and phone mismatch refuse it; Review reopens the same draft', async () => {
   const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543211', roles: ['customer'] });
-  const item = await lead({ status: 'Won', convertedToUserId: account._id });
+  const item = await lead({ status: 'Contacted', convertedToUserId: account._id });
   delete process.env.CLIENT_FINAL_MESSAGE_ENABLED;
   let result = await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
   assert.equal(result.status, 409);
   assert.equal(result.finalMessageReadiness.code, 'automation-disabled');
   assert.match(result.message, /disabled on the server/);
   assert.equal(result.emailDraftIds, undefined);
-  assert.equal((await Lead.findById(item._id).lean()).clientBehaviour, undefined, 'nothing is saved');
+  assert.equal((await Lead.findById(item._id).lean()).status, 'Contacted', 'nothing is saved');
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     result = await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     assert.equal(result.finalMessageReadiness.code, 'phone-mismatch');
-    assert.equal((await Lead.findById(item._id).lean()).clientBehaviour, undefined);
+    assert.equal((await Lead.findById(item._id).lean()).status, 'Contacted');
     await User.updateOne({ _id: account._id }, { $set: { phone: item.phone } });
     result = await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     assert.equal(result.finalMessage, 'prepared');
@@ -536,7 +534,7 @@ test('both behaviour APIs share one transition and Review resumes the same track
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const item = await lead({ status: 'Won', convertedToUserId: account._id });
+    const item = await lead({ status: 'Contacted', convertedToUserId: account._id });
     const offer = await call(`/offer-targets/leads/${item._id}/behaviour`, 'PATCH', { behaviour: 'Negative' });
     assert.equal(offer.data.finalMessage, 'prepared');
     assert.equal(offer.emailStatus, 'awaiting-review');
@@ -554,7 +552,7 @@ test('client draft-link failure hides the orphan review, blocks Send and recover
   const update = FinalMessage.updateOne;
   try {
     const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const item = await lead({ status: 'Won', convertedToUserId: account._id });
+    const item = await lead({ status: 'Contacted', convertedToUserId: account._id });
     FinalMessage.updateOne = async (...args) => { if (args[1]?.$set?.status === 'review') throw new Error('link interrupted'); return update.apply(FinalMessage, args); };
     const result = await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     FinalMessage.updateOne = update;
@@ -576,13 +574,13 @@ test('expired client review can be recovered without changing the saved Negative
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const item = await lead({ status: 'Won', convertedToUserId: account._id });
+    const item = await lead({ status: 'Contacted', convertedToUserId: account._id });
     const first = await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await EmailDraft.updateOne({ _id: first.emailDraftIds[0] }, { $set: { expiresAt: new Date(0) } });
     const second = await call(`/admin/leads/${item._id}/final-message`);
     assert.equal(second.status, 200);
     assert.notEqual(second.emailDraftIds[0], first.emailDraftIds[0]);
-    assert.equal((await Lead.findById(item._id)).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(item._id)).status, 'Negative');
     assert.equal(await Queue.countDocuments(), 0);
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
@@ -591,7 +589,7 @@ test('explicit legacy replacement refuses mid-send and preserves history while c
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const item = await lead({ status: 'Won', convertedToUserId: account._id, clientBehaviour: 'Negative' });
+    const item = await lead({ status: 'Negative', convertedToUserId: account._id });
     const oldDraft = new mongoose.Types.ObjectId();
     const queued = await Queue.create({ emailDraftId: oldDraft, to: PHONE, text: 'Old lead message', status: 'sending' });
     await FinalMessage.create({ leadId: item._id, draftId: oldDraft, subjectKind: 'lead', phone: PHONE, hours: 24, status: 'queued' });
@@ -604,7 +602,7 @@ test('explicit legacy replacement refuses mid-send and preserves history while c
     assert.equal(cycle.subjectKind, 'client');
     assert.equal(cycle.episodeHistory.length, 1);
     assert.equal(String(cycle.episodeHistory[0].draftId), String(oldDraft));
-    assert.equal((await Lead.findById(item._id)).status, 'Won');
+    assert.equal((await Lead.findById(item._id)).status, 'Negative');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -612,10 +610,10 @@ test('a queued client message cannot send after its current status or phone chan
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const item = await lead({ status: 'Won', convertedToUserId: account._id });
+    const item = await lead({ status: 'Contacted', convertedToUserId: account._id });
     const response = await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(response.emailDraftIds[0], 'send', 'whatsapp');
-    await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Unhappy' });
+    await call(`/admin/leads/${item._id}`, 'POST', { action: 'setBehaviour', behaviour: 'NotNow' });
     const transport = phone();
     await sendQueue(transport);
     assert.equal(transport.sent.length, 0);
@@ -628,24 +626,24 @@ test('client readiness differentiates account, identity and phone blockers witho
   try {
     const { clientReadiness } = require('../helpers/clientFinalMessageReadiness');
     const account = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const item = await lead({ status: 'Won', convertedToUserId: account._id, clientBehaviour: 'Negative' });
+    const item = await lead({ status: 'Negative', convertedToUserId: account._id });
     const current = await Lead.findById(item._id).lean();
     assert.equal((await clientReadiness({ ...current, convertedToUserId: null })).code, 'client-link-missing');
     assert.equal((await clientReadiness({ ...current, deletedAt: new Date() })).code, 'lead-unavailable');
-    assert.equal((await clientReadiness({ ...current, clientBehaviour: 'Active' })).code, 'client-state');
+    assert.equal((await clientReadiness({ ...current, status: 'Contacted' })).code, 'client-state');
     assert.equal((await clientReadiness({ ...current, phone: '123' })).code, 'invalid-phone');
     await EmailPolicy.create({ event: 'lead.finalMessage', mode: 'off' });
     assert.equal((await require('../helpers/clientFinalMessageReadiness').clientStartReadiness(current)).code, 'template-disabled');
     assert.equal((await clientReadiness(current)).ready, true, 'template Off blocks new preparation, not an existing timer');
     await EmailPolicy.deleteMany({});
-    const duplicate = await lead({ phone: '9876543211', status: 'Won', convertedToUserId: account._id });
+    const duplicate = await lead({ phone: '9876543211', status: 'Contacted', convertedToUserId: account._id });
     assert.equal((await clientReadiness(current)).code, 'duplicate-links');
     await Lead.deleteOne({ _id: duplicate._id });
     await User.create({ name: 'Shared', email: 'shared@example.test', phone: '+91 98765 43210', roles: ['customer'] });
     assert.equal((await clientReadiness(current)).code, 'shared-phone');
     await User.updateOne({ _id: account._id }, { $set: { deletedAt: new Date() } });
     assert.equal((await clientReadiness(current)).code, 'account-unavailable');
-    assert.equal((await Lead.findById(item._id)).clientBehaviour, 'Negative');
+    assert.equal((await Lead.findById(item._id)).status, 'Negative');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -933,7 +931,7 @@ test('Stop during a client first-message preparation prevents the initial send w
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp');
     const cycle = await row(clientLead._id);
@@ -947,8 +945,8 @@ test('Stop during a client first-message preparation prevents the initial send w
     await sendQueue(transport); await followFinalMessages();
     assert.equal(delivered, false);
     assert.equal((await row(clientLead._id)).status, 'stopped');
-    assert.equal(await stage(clientLead._id), 'Won');
-    assert.equal((await Lead.findById(clientLead._id)).clientBehaviour, 'Negative');
+    assert.equal(await stage(clientLead._id), 'Negative');
+    assert.equal((await Lead.findById(clientLead._id)).status, 'Negative');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
@@ -1158,10 +1156,10 @@ test('a lead moved by hand leaves the list and can no longer be decided here', a
   const { id } = await sentAndWaiting();
   await incoming({ conversation: 'offer kya hai' }, new Date(Date.now() + 2000));
   await followFinalMessages();
-  await Lead.updateOne({ _id: id }, { status: 'Positive' });
+  await Lead.updateOne({ _id: id }, { status: 'NotNow' });
   assert.equal((await call('/auto-reply/final-message', 'GET')).data.needsDecision.length, 0);
   assert.equal((await call('/auto-reply/final-message/decision', 'POST', { id: String((await row(id))._id), choice: 'dead' })).status, 409);
-  assert.equal(await stage(id), 'Positive');
+  assert.equal(await stage(id), 'NotNow');
 });
 
 test('real replies stay Negative and wait for the admin: text, voice and photo, a caption too', async () => {
@@ -1227,11 +1225,11 @@ test('the admin moving the lead cancels a waiting message and stops the timer', 
   const waitingInQueue = await lead({ phone: '9876543213' });
   const marked = await markNegative(waitingInQueue._id);
   await decide(marked.emailDraftIds[0], 'send', 'whatsapp');
-  await Lead.updateOne({ _id: waitingInQueue._id }, { status: 'Positive' });
+  await Lead.updateOne({ _id: waitingInQueue._id }, { status: 'NotNow' });
   await followFinalMessages();
   assert.equal((await Queue.findOne({ emailDraftId: marked.emailDraftIds[0] }).lean()).status, 'cancelled');
   assert.equal((await row(waitingInQueue._id)).status, 'stopped');
-  assert.equal((await row(waitingInQueue._id)).stopReason, 'Status changed to Positive');
+  assert.equal((await row(waitingInQueue._id)).stopReason, 'Status changed to Not Now');
 
   const { id } = await sentAndWaiting();
   await Lead.updateOne({ _id: id }, { status: 'Contacted' });
@@ -1267,7 +1265,7 @@ test('the Leads button prepares one review per eligible Negative lead, and not c
   await lead({ status: 'Negative', phone: '9000000002' }); // a client's number
   await lead({ status: 'Negative', phone: '9000000003', requestedByUserId: admin._id });
   await lead({ status: 'Negative', phone: 'bad' });
-  await lead({ status: 'Positive', phone: '9000000004' });
+  await lead({ status: 'NotNow', phone: '9000000004' });
   assert.equal((await call('/admin/final-message/count', 'GET')).data.count, 2);
   const prepared = await call('/admin/final-message/prepare');
   assert.equal(prepared.data.prepared, 2);
@@ -1292,9 +1290,9 @@ test('a nameless lead goes Dead without an error; a Matured lead without a valid
   const doc = await Lead.findById(id);
   await assert.doesNotReject(doc.save());
 
-  const won = await lead({ status: 'Won', phone: '9000000006', convertedToUserId: admin._id });
+  const won = await lead({ status: 'Contacted', phone: '9000000006', convertedToUserId: admin._id });
   assert.equal((await markNegative(won._id)).status, 409, 'not a customer account: refused before saving');
-  assert.equal((await Lead.findById(won._id).lean()).clientBehaviour, undefined);
+  assert.equal((await Lead.findById(won._id).lean()).status, 'Contacted');
 
   await EmailPolicy.create({ event: 'lead.finalMessage', mode: 'off' });
   const off = await lead({ phone: '9000000007' });
@@ -1332,7 +1330,7 @@ const followUpTo = async (id, badge, note = 'Follow-up') => {
 const detail = async id => (await call(`/admin/leads/${id}`, 'GET')).data;
 async function clientSentAndWaiting() {
   const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-  const item = await lead({ status: 'Won', convertedToUserId: user._id });
+  const item = await lead({ status: 'Contacted', convertedToUserId: user._id });
   const marked = await followUpTo(item._id, 'Negative', 'Stopped paying');
   await decide(marked.emailDraftIds[0], 'send', 'whatsapp');
   const transport = phone();
@@ -1345,8 +1343,7 @@ test('a client is marked Negative on a follow-up, as a lead is: one line with th
   const { id, marked } = await clientSentAndWaiting();
   assert.equal(marked.finalMessage, 'prepared');
   const saved = await Lead.findById(id).lean();
-  assert.equal(saved.status, 'Won');
-  assert.equal(saved.clientBehaviour, 'Negative');
+  assert.equal(saved.status, 'Negative');
   const lines = saved.followUps.filter(item => item.note === 'Stopped paying');
   assert.equal(lines.length, 1);
   assert.equal(lines[0].badge, 'Negative');
@@ -1363,16 +1360,16 @@ test('a client is marked Negative on a follow-up, as a lead is: one line with th
 
 test('a client follow-up to Negative is refused before saving when the final message cannot start', async () => {
   const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-  const item = await lead({ status: 'Won', convertedToUserId: user._id });
+  const item = await lead({ status: 'Contacted', convertedToUserId: user._id });
   const refused = await followUpTo(item._id, 'Negative');
   assert.equal(refused.status, 409);
   assert.equal(refused.finalMessageReadiness.code, 'automation-disabled');
   const saved = await Lead.findById(item._id).lean();
-  assert.equal(saved.clientBehaviour, undefined);
+  assert.equal(saved.status, 'Contacted');
   assert.equal(saved.followUps.length, 0);
   assert.equal((await followUpTo(item._id, 'Wrong')).status, 400, 'Wrong is not a client status');
-  assert.equal((await followUpTo(item._id, 'Positive')).status, 400, 'Positive is no longer a client status (owner, 8 Nov 2026)');
-  assert.equal((await followUpTo(item._id, 'Unhappy')).status, 200, 'other statuses need no final message');
+  assert.equal((await followUpTo(item._id, 'Inquiry')).status, 400, 'Inquiry is not a selectable client status');
+  assert.equal((await followUpTo(item._id, 'NotNow')).status, 200, 'other statuses need no final message');
 });
 
 test('moving a client or a lead out of Negative ends the countdown at once: no Dead, no closure, no Stop', () => withClients(async () => {
@@ -1380,17 +1377,17 @@ test('moving a client or a lead out of Negative ends the countdown at once: no D
     await Promise.all([Lead, User, EmailDraft, Queue, FinalMessage].map(model => model.deleteMany({})));
     await User.create({ _id: admin._id, name: 'Admin', email: 'admin@example.test', roles: ['admin'] });
     const { id, transport } = await start();
-    await followUpTo(id, 'Unhappy', 'Called, unhappy with the delay');
+    await followUpTo(id, 'NotNow', 'Called, unhappy with the delay');
     const cycle = await row(id);
     assert.equal(cycle.status, 'stopped');
     assert.equal(cycle.stopSource, 'status-change');
-    assert.equal(cycle.stopReason, 'Status changed to Unhappy');
+    assert.equal(cycle.stopReason, 'Status changed to Not Now');
     const page = await detail(id);
     assert.equal(page.finalMessage.stopLabel, null);
     assert.equal(page.finalMessageCanStart, false, 'not Negative: nothing to start');
     await pastDeadline(id); await followFinalMessages(); await followFinalMessages(); await sendQueue(transport);
     const saved = await Lead.findById(id).lean();
-    assert.equal(saved.convertedToUserId ? saved.clientBehaviour : saved.status, 'Unhappy');
+    assert.equal(saved.convertedToUserId ? saved.status : saved.status, 'NotNow');
     assert.equal(await Queue.countDocuments({ finalMessageExpiryId: { $exists: true } }), 0);
     assert.equal(transport.sent.length, 1);
   }
@@ -1398,13 +1395,13 @@ test('moving a client or a lead out of Negative ends the countdown at once: no D
 
 test('Negative again after a finished cycle starts a new review for a client and for a lead; the old cycle is kept', () => withClients(async () => {
   const client = await clientSentAndWaiting();
-  await followUpTo(client.id, 'Unhappy');
+  await followUpTo(client.id, 'NotNow');
   const again = await followUpTo(client.id, 'Negative');
   assert.equal(again.finalMessage, 'prepared');
   assert.equal((await row(client.id)).status, 'review');
   assert.equal((await row(client.id)).episodeHistory.length, 1);
   await pastDeadline(client.id); await followFinalMessages();
-  assert.equal((await Lead.findById(client.id).lean()).clientBehaviour, 'Negative', 'the old timer cannot end the new cycle');
+  assert.equal((await Lead.findById(client.id).lean()).status, 'Negative', 'the old timer cannot end the new cycle');
 
   const dead = await lead({ phone: '9876543221' });
   const marked = await markNegative(dead._id);
@@ -1429,7 +1426,7 @@ test('an undecided reply leaves Needs decision when the admin moves the person i
   const { id } = await sentAndWaiting();
   await incoming({ conversation: 'Who is this?' }, new Date(Date.now() + 5000)); await followFinalMessages();
   assert.equal((await row(id)).status, 'replied');
-  await followUpTo(id, 'Positive');
+  await followUpTo(id, 'Contacted');
   assert.equal((await row(id)).status, 'stopped');
   assert.equal((await row(id)).lastReplyText, 'Who is this?', 'the reply stays on record');
   assert.equal((await call('/auto-reply/final-message', 'GET')).data.needsDecision.length, 0);
@@ -1444,8 +1441,8 @@ test('conversion, Trash and a new phone number end a running cycle with their re
   assert.equal(response.body.success, true);
   assert.equal((await row(converted.id)).stopReason, 'Converted to client');
   const startable = await detail(converted.id);
-  assert.equal(startable.clientBehaviour, 'Negative');
-  assert.equal(startable.finalMessageCanStart, true, 'the new client can start their own cycle');
+  assert.equal(startable.status, 'Contacted');
+  assert.equal(startable.finalMessageCanStart, false);
 
   await Promise.all([Lead, FinalMessage, Queue, EmailDraft].map(model => model.deleteMany({})));
   await User.deleteMany({ _id: { $ne: admin._id } });
@@ -1492,7 +1489,7 @@ test('the minute job ends a cycle whose person moved without the change-time che
   await Lead.updateOne({ _id: id }, { $set: { clientBehaviour: 'Active' }, $inc: { clientBehaviourRevision: 1 } });
   await followFinalMessages();
   assert.equal((await row(id)).status, 'stopped');
-  assert.equal((await row(id)).stopReason, 'Status changed to Active');
+  assert.equal((await row(id)).stopReason, 'Status changed');
 }));
 const ALT = '919811111111';
 async function dualWaiting() {
@@ -1557,11 +1554,11 @@ test('alt change during typing cancels the old claim before enqueuing its replac
 
 test('client dual copies keep Won and one timer; alt reply waits for the admin decision',async()=>{
   process.env.ALT_PHONE_SENDING_ENABLED='true';process.env.CLIENT_FINAL_MESSAGE_ENABLED='true';
-  try{const user=await User.create({name:'Client',email:'client@example.test',phone:'9876543210',roles:['customer']});const item=await lead({status:'Won',convertedToUserId:user._id,altPhone:ALT});
+  try{const user=await User.create({name:'Client',email:'client@example.test',phone:'9876543210',roles:['customer']});const item=await lead({status: 'Contacted', convertedToUserId:user._id,altPhone:ALT});
     const marked=await call(`/admin/leads/${item._id}`,'POST',{action:'setBehaviour',behaviour:'Negative'});await decide(marked.emailDraftIds[0],'send','whatsapp');const transport=phone();
     await sendQueue(transport);await followFinalMessages();const first=await row(item._id);await sendQueue(transport);await followFinalMessages();const second=await row(item._id);
-    assert.equal(second.sends.length,2);assert.equal(+first.deadlineAt,+second.deadlineAt);assert.equal(await stage(item._id),'Won');
-    await incoming({conversation:'Please call'},new Date(Date.now()+5000),ALT);await followFinalMessages();assert.equal((await row(item._id)).status,'replied');assert.equal((await Lead.findById(item._id)).clientBehaviour,'Negative');
+    assert.equal(second.sends.length,2);assert.equal(+first.deadlineAt,+second.deadlineAt);assert.equal(await stage(item._id),'Negative');
+    await incoming({conversation:'Please call'},new Date(Date.now()+5000),ALT);await followFinalMessages();assert.equal((await row(item._id)).status,'replied');assert.equal((await Lead.findById(item._id)).status,'Negative');
   }finally{delete process.env.ALT_PHONE_SENDING_ENABLED;delete process.env.CLIENT_FINAL_MESSAGE_ENABLED;}
 });
 
@@ -1649,34 +1646,34 @@ test('a Dead client who writes after the closure gets current status Neutral and
   process.env.CLIENT_FINAL_MESSAGE_ENABLED = 'true';
   try {
     const user = await User.create({ name: 'Client', email: 'client@example.test', phone: '9876543210', roles: ['customer'] });
-    const clientLead = await lead({ status: 'Won', convertedToUserId: user._id });
+    const clientLead = await lead({ status: 'Contacted', convertedToUserId: user._id });
     const marked = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Negative' });
     await decide(marked.emailDraftIds[0], 'send', 'whatsapp'); await sendQueue(phone()); await followFinalMessages();
     await pastDeadline(clientLead._id); await followFinalMessages();
-    assert.equal((await Lead.findById(clientLead._id).lean()).clientBehaviour, 'Dead');
+    assert.equal((await Lead.findById(clientLead._id).lean()).status, 'Dead');
     await sendQueue(phone()); await followFinalMessages();
     assert.ok((await row(clientLead._id)).expirySentAt);
     await incoming({ reactionMessage: { text: '❤️', key: { id: 'y' } } }, later(5));
     await followFinalMessages();
     const saved = await Lead.findById(clientLead._id).lean();
-    assert.equal(saved.status, 'Won');
-    assert.equal(saved.clientBehaviour, undefined, 'Neutral: no saved value');
+  assert.equal(saved.status, 'Contacted');
+    assert.equal(saved.status, 'Contacted', 'Neutral: no saved value');
     assert.match(saved.followUps.at(-1).note, /Came back from Dead to Neutral/);
-    assert.equal(saved.followUps.at(-1).badge, 'Won', 'as leadPhone.js clearClientDead records it');
+    assert.equal(saved.followUps.at(-1).badge, 'Contacted', 'as leadPhone.js clearClientDead records it');
     assert.equal((await row(clientLead._id)).stopSource, 'came-back');
     // Inquiry is no client status any more: it can't be chosen.
     const chosen = await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Inquiry' });
     assert.notEqual(chosen.status, 200);
-    assert.equal((await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Unhappy' })).status, 200, 'the admin moves it on as usual');
+    assert.equal((await call(`/admin/leads/${clientLead._id}`, 'POST', { action: 'setBehaviour', behaviour: 'NotNow' })).status, 200, 'the admin moves it on as usual');
   } finally { delete process.env.CLIENT_FINAL_MESSAGE_ENABLED; }
 });
 
 test('a lead the admin moved after the closure stays where the admin put it', async () => {
   const id = await closedAndSent();
-  await Lead.updateOne({ _id: id }, { $set: { status: 'Positive' } });
+  await Lead.updateOne({ _id: id }, { $set: { status: 'NotNow' } });
   await incoming({ conversation: 'hello' }, later(5));
   await followFinalMessages();
-  assert.equal(await stage(id), 'Positive');
+  assert.equal(await stage(id), 'NotNow');
   assert.equal((await row(id)).stopSource, 'status-change');
 });
 

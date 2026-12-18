@@ -112,7 +112,7 @@ async function dispatch({ now = new Date() } = {}) {
         const stopSet = new Set(preparing.repeat.stopOn);
         const leadIds = [...new Set(rawRecipients.map(r => r.leadId).filter(Boolean))];
         const leadDocs = leadIds.length
-          ? await Lead.find({ _id: { $in: leadIds } }).select('status clientBehaviour convertedToUserId').lean()
+          ? await Lead.find({ _id: { $in: leadIds } }).select('status convertedToUserId').lean()
           : [];
         const leadById = new Map(leadDocs.map(l => [String(l._id), l]));
         const userIds = leadDocs.map(l => l.convertedToUserId).filter(Boolean);
@@ -136,7 +136,7 @@ async function dispatch({ now = new Date() } = {}) {
         recipients = rawRecipients.filter(r => {
           const l = leadById.get(String(r.leadId));
           if (!l) return true;
-          if (stopSet.has('whatsapp.reply') && (l.status === 'unsubscribed' || l.clientBehaviour === 'unsubscribed')) return false;
+          if (stopSet.has('whatsapp.reply') && ['unsubscribed', 'Unsubscribed'].includes(l.status)) return false;
           const uid = l.convertedToUserId ? String(l.convertedToUserId) : '';
           if (uid && (paidOrPendingUserIds.has(uid) || completedUserIds.has(uid))) return false;
           return true;

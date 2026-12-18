@@ -1,7 +1,7 @@
 const leadModel = require("../models/leadModel");
 const userModel = require("../models/userModel");
 const { FinalMessage } = require("../whatsapp/src/models.js");
-const { CONTACTED, DEAD, INQUIRY, NEGATIVE, WON, WRONG } = require("./leadStatuses");
+const { CONTACTED, DEAD, INQUIRY, NEGATIVE, WRONG } = require("./leadStatuses");
 const { normalizePhone } = require("./whatsappQueue");
 const { hasConfirmedName } = require("./leadName");
 
@@ -144,15 +144,15 @@ async function takeRequest(lead, { name, email, phone }, matchedBy) {
 /** The client wrote to us: a Dead behaviour ends. Nothing else about them changes. */
 async function clearClientDead(filter, { preserveFinalReply = false } = {}) {
   const now = new Date();
-  const clients = await leadModel.find({ ...filter, clientBehaviour: DEAD }).select('_id').lean();
+  const clients = await leadModel.find({ ...filter, status: DEAD }).select('_id').lean();
   const pending = preserveFinalReply ? await FinalMessage.find({ leadId: { $in: clients.map(client => client._id) }, subjectKind: 'client', $or: [{ status: 'replied', decision: null }, { status: 'dead', lastReplyAt: { $ne: null }, $expr: { $gte: ['$lastReplyAt', '$sentAt'] } }] }).select('leadId').lean() : [];
   const protectedIds = new Set(pending.map(row => String(row.leadId)));
   const eligibleIds = clients.filter(client => !protectedIds.has(String(client._id))).map(client => client._id);
   if (!eligibleIds.length) return;
-  await leadModel.updateMany({ ...filter, _id: { $in: eligibleIds }, clientBehaviour: DEAD }, {
-    $unset: { clientBehaviour: 1 },
+  await leadModel.updateMany({ ...filter, _id: { $in: eligibleIds }, status: DEAD }, {
+    $set: { status: CONTACTED },
     $inc: { clientBehaviourRevision: 1 },
-    $push: { followUps: { note: "Client wrote to us. Behaviour: Dead to Neutral.", badge: WON, date: now, createdAt: now } },
+    $push: { followUps: { note: "Client wrote to us. Category: Dead to Neutral.", badge: CONTACTED, date: now, createdAt: now } },
   });
   await FinalMessage.updateMany({ leadId: { $in: eligibleIds }, subjectKind: 'client', status: { $in: ['waiting', 'dead'] } }, { $set: { status: 'stopped' } });
 }

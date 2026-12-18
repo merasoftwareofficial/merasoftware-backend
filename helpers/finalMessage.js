@@ -68,7 +68,7 @@ async function pendingLeads(fields = null) {
 async function pendingClients() {
   if (!clientAutomationEnabled()) return [];
   // One row per client: their lead as clientLeadFor picks it (readiness still refuses a client with two live leads).
-  const sorted = await Lead.find({ status: 'Won', clientBehaviour: NEGATIVE, convertedToUserId: { $ne: null }, deletedAt: null }).sort(require('./wonLead').CLIENT_LEAD_ORDER).lean();
+  const sorted = await Lead.find({ status: NEGATIVE, convertedToUserId: { $ne: null }, deletedAt: null }).sort(require('./wonLead').CLIENT_LEAD_ORDER).lean();
   const seenClients = new Set();
   const leads = sorted.filter(lead => !seenClients.has(String(lead.convertedToUserId)) && seenClients.add(String(lead.convertedToUserId)));
   const phones = leads.map(lead => normalizePhone(lead.phone)).filter(Boolean);
@@ -89,7 +89,7 @@ async function startBlocker(lead) {
   const phone = normalizePhone(lead.phone);
   const rows = await FinalMessage.find({ $or: [{ leadId: lead._id }, ...(phone ? onNumber(phone).$or : [])] }).lean();
   if (!lead.convertedToUserId) return blockedReason(lead, rows, await clientPhones(), { allowFinished: true });
-  if (lead.deletedAt || lead.clientBehaviour !== NEGATIVE) return 'not-negative';
+  if (lead.deletedAt || lead.status !== NEGATIVE) return 'not-negative';
   if (!(await require('./clientFinalMessageReadiness').clientStartReadiness(lead)).ready) return 'client-ineligible';
   const own = rows.find(row => String(row.leadId) === String(lead._id));
   if (own?.status === 'review') return 'in-review';
@@ -233,7 +233,7 @@ async function decideReply(id, choice, userId) {
     await mongoose.connection.transaction(async session => {
       const claimed = await FinalMessage.updateOne({ _id: row._id, status: 'replied', episodeId: row.episodeId, decision: null }, { $set: { decision: choice, decidedAt: new Date(), decidedBy: userId } }, { session });
       if (!claimed.modifiedCount) fail('This reply has already been decided.', 409);
-      const changed = await Lead.updateOne({ _id: lead._id, deletedAt: null, convertedToUserId: row.clientId, status: 'Won', clientBehaviour: NEGATIVE, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { clientBehaviour: chosen.status }, $inc: { clientBehaviourRevision: 1 }, $push: { followUps: lineWith(chosen.note, lead.status, userId) } }, { session });
+      const changed = await Lead.updateOne({ _id: lead._id, deletedAt: null, convertedToUserId: row.clientId, status: NEGATIVE, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { status: chosen.status }, $inc: { clientBehaviourRevision: 1 }, $push: { followUps: lineWith(chosen.note, chosen.status, userId) } }, { session });
       if (!changed.modifiedCount) fail('This client changed. Refresh and try again.', 409);
     });
     return { status: chosen.status };

@@ -82,11 +82,11 @@ async function settleReply(row, time) {
   if (isClientRow(row)) {
     const lead = await Lead.findById(row.leadId).lean();
     if (row.status === 'dead') {
-      if (!clientAutomationEnabled() || !lead || lead.deletedAt || lead.clientBehaviour !== DEAD || String(lead.convertedToUserId) !== String(row.clientId) || (lead.clientBehaviourRevision || 0) !== (row.behaviourRevision || 0)) return endRow(row, 'stopped');
+      if (!clientAutomationEnabled() || !lead || lead.deletedAt || lead.status !== DEAD || String(lead.convertedToUserId) !== String(row.clientId) || (lead.clientBehaviourRevision || 0) !== (row.behaviourRevision || 0)) return endRow(row, 'stopped');
       await mongoose.connection.transaction(async session => {
         const claimed = await FinalMessage.updateOne(rowGuard(row), { $set: { status: 'replied', replySeenAt: time } }, { session });
         if (!claimed.modifiedCount) return;
-        const changed = await Lead.updateOne({ _id: lead._id, deletedAt: null, convertedToUserId: row.clientId, clientBehaviour: DEAD, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { clientBehaviour: NEGATIVE }, $push: { followUps: timelineEntry(`Replied to the final message: ${row.lastReplyText || 'Message'}`, 'Won') } }, { session });
+        const changed = await Lead.updateOne({ _id: lead._id, deletedAt: null, convertedToUserId: row.clientId, status: DEAD, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { status: NEGATIVE }, $push: { followUps: timelineEntry(`Replied to the final message: ${row.lastReplyText || 'Message'}`, NEGATIVE) } }, { session });
         if (!changed.modifiedCount) throw new Error('Client changed while a late reply was being recorded.');
       });
       return;
@@ -116,7 +116,7 @@ async function closeRow(row) {
       // Mongo retry the transaction, which then sees the reply and cannot close.
       const claimed = await FinalMessage.updateOne({ ...rowGuard(row), 'outboundChecks.0': { $exists: false }, $or: [{ lastReplyAt: null }, { lastReplyAt: { $lt: row.sentAt } }] }, { $set: { status: 'dead' } }, { session });
       if (!claimed.modifiedCount) return;
-      const changed = await Lead.updateOne({ _id: row.leadId, deletedAt: null, convertedToUserId: row.clientId, status: 'Won', clientBehaviour: NEGATIVE, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { clientBehaviour: DEAD }, $push: { followUps: timelineEntry(`No reply to the final message in ${row.hours} hours. Client behaviour moved to Dead.`, 'Won') } }, { session });
+      const changed = await Lead.updateOne({ _id: row.leadId, deletedAt: null, convertedToUserId: row.clientId, status: NEGATIVE, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { status: DEAD }, $push: { followUps: timelineEntry(`No reply to the final message in ${row.hours} hours. Client category moved to Dead.`, DEAD) } }, { session });
       if (!changed.modifiedCount) throw new Error('Client changed while the final message was closing.');
     });
     return;

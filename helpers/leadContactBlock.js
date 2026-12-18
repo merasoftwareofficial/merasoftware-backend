@@ -48,16 +48,16 @@ async function contactBlocks() {
   const blocks = new Map();
   const [clients, deadClients, closed, rows] = await Promise.all([
     userModel.find({ roles: 'customer', deletedAt: null, isGuest: { $ne: true }, phone: { $nin: ['', null] } }).select('phone').lean(),
-    Lead.find({ clientBehaviour: { $in: [DEAD, UNSUBSCRIBED] }, convertedToUserId: { $ne: null }, deletedAt: null }).select('phone altPhone convertedToUserId clientBehaviour').lean(),
+    Lead.find({ status: { $in: [DEAD, UNSUBSCRIBED] }, convertedToUserId: { $ne: null }, deletedAt: null }).select('phone altPhone convertedToUserId status').lean(),
     // Trashed ones count too. A client's own project request lead doesn't speak for the client.
-    Lead.find({ status: { $in: NO_MARKETING_STATUSES }, requestedByUserId: null, $or: [{ phone: { $nin: ['', null] } }, { altPhone: { $nin: ['', null] } }] }).select('phone altPhone status').lean(),
+    Lead.find({ status: { $in: NO_MARKETING_STATUSES }, convertedToUserId: null, requestedByUserId: null, $or: [{ phone: { $nin: ['', null] } }, { altPhone: { $nin: ['', null] } }] }).select('phone altPhone status').lean(),
     FinalMessage.find({ $or: [{ status: { $in: ['review', 'queued', 'waiting'] } }, { status: 'replied', decision: null }] }).lean(),
   ]);
   const clientKeys = new Set(clients.map(user => phoneKey(user.phone)).filter(Boolean));
 
   const blockedClientReason = new Map();
   for (const lead of deadClients) {
-    const reason = lead.clientBehaviour === UNSUBSCRIBED ? 'client-unsubscribed' : 'client-dead';
+    const reason = lead.status === UNSUBSCRIBED ? 'client-unsubscribed' : 'client-dead';
     blockedClientReason.set(String(lead.convertedToUserId), reason);
     for (const key of leadPhoneKeys(lead)) blocks.set(key, reason);
   }
@@ -73,7 +73,7 @@ async function contactBlocks() {
 
   if (!rows.length) return blocks;
   const [leads, sent] = await Promise.all([
-    Lead.find({ _id: { $in: rows.map(row => row.leadId) }, $or: [{ status: NEGATIVE }, { status: 'Won', clientBehaviour: NEGATIVE, convertedToUserId: { $ne: null } }], deletedAt: null }).select('phone altPhone status clientBehaviour clientBehaviourRevision convertedToUserId').lean(),
+    Lead.find({ _id: { $in: rows.map(row => row.leadId) }, status: NEGATIVE, deletedAt: null }).select('phone altPhone status clientBehaviourRevision convertedToUserId').lean(),
     reviewsSent(rows),
   ]);
   const phoneOf = new Map(leads.map(lead => [String(lead._id), lead]));
@@ -81,7 +81,7 @@ async function contactBlocks() {
     const lead = phoneOf.get(String(row.leadId));
     if (!lead) continue;
     const client = row.subjectKind === 'client';
-    if (client && (process.env.CLIENT_FINAL_MESSAGE_ENABLED !== 'true' || lead.status !== 'Won' || String(lead.convertedToUserId) !== String(row.clientId) || (lead.clientBehaviourRevision || 0) !== (row.behaviourRevision || 0))) continue;
+    if (client && (process.env.CLIENT_FINAL_MESSAGE_ENABLED !== 'true' || lead.status !== NEGATIVE || String(lead.convertedToUserId) !== String(row.clientId) || (lead.clientBehaviourRevision || 0) !== (row.behaviourRevision || 0))) continue;
     if (!client && lead.status !== NEGATIVE) continue;
     if (row.status === 'review' && !(row.draftId ? sent.pressed.has(String(row.draftId)) : sent.unlinked)) continue;
     // Every number of the cycle (its main, its alternate, any a copy went to) and the lead's own alternate.

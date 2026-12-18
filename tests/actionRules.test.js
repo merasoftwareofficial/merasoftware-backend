@@ -299,7 +299,7 @@ test('doAlso validation rejects Won stage, unknown type, or empty note', () => {
   const valid = cleanRule({
     kind: 'template',
     action: 'whatsapp.ad_received',
-    doAlso: [{ type: 'change_lead_stage', stage: 'Positive' }, { type: 'add_lead_note', note: 'Auto replied' }, { type: 'stop_reminders' }],
+    doAlso: [{ type: 'change_lead_stage', stage: 'NotNow' }, { type: 'add_lead_note', note: 'Auto replied' }, { type: 'stop_reminders' }],
     steps: [{ timingRef: 'after_action', days: 0, channel: 'whatsapp', text: 'Hi' }],
   });
   assert.equal(valid.doAlso.length, 3);
@@ -313,7 +313,7 @@ test('whatsapp.ad_received plans lead-only run and executeDoAlso updates non-Won
     control: 'auto',
     audience: 'customer',
     action: 'whatsapp.ad_received',
-    doAlso: [{ type: 'change_lead_stage', stage: 'Positive' }, { type: 'add_lead_note', note: 'Replied to {name}' }],
+    doAlso: [{ type: 'change_lead_stage', stage: 'NotNow' }, { type: 'add_lead_note', note: 'Replied to {name}' }],
     steps: [{ timingRef: 'after_action', days: 0, channel: 'whatsapp', text: 'Welcome {name}' }],
   });
   const { whatsappAdReceived } = require('../helpers/actionEvents');
@@ -327,15 +327,15 @@ test('whatsapp.ad_received plans lead-only run and executeDoAlso updates non-Won
 
   await worker.executeDoAlso(run, { lead }, { name: 'Asha' }, text => text.replace('{name}', 'Asha'));
   const updated = await Lead.findById(lead._id).lean();
-  assert.equal(updated.status, 'Positive');
+  assert.equal(updated.status, 'NotNow');
   assert.equal(updated.followUps.length, 2);
   assert.equal(updated.followUps[1].note, 'Replied to Asha');
 
-  // Won leads never change status via change_lead_stage.
-  const wonLead = await Lead.create({ phone: '+919811122244', status: 'Won', source: 'WhatsApp ad', name: 'Matured', convertedToUserId: customer._id });
+  // Converted client leads never change status via change_lead_stage.
+  const wonLead = await Lead.create({ phone: '+919811122244', status: 'Contacted', source: 'WhatsApp ad', name: 'Matured', convertedToUserId: customer._id });
   await worker.executeDoAlso({ ...run, leadId: wonLead._id, clientId: customer._id }, { lead: wonLead }, { name: 'Matured' }, text => text);
   const wonAfter = await Lead.findById(wonLead._id).lean();
-  assert.equal(wonAfter.status, 'Won');
+  assert.equal(wonAfter.status, 'Contacted');
 });
 
 test('placeholders and formatting: normalizes single braces, renders new links, bold/italic in email & WhatsApp', () => {

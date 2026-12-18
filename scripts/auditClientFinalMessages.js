@@ -24,7 +24,7 @@ async function auditClientFinalMessages() {
     if (live.length > 1) { result.duplicateLinks++; continue; }
     if (live.length === 1) {
       const link = live[0];
-      if (link.status !== 'Won' || link.requestedByUserId || (phone && normalizePhone(link.phone) !== phone)) result.invalidLinkedRecord++;
+      if (link.requestedByUserId || (phone && normalizePhone(link.phone) !== phone)) result.invalidLinkedRecord++;
       else result.linked++;
       continue;
     }

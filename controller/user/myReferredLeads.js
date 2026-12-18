@@ -11,7 +11,7 @@ const myReferredLeadsController = async (req, res) => {
   try {
     const leads = await leadModel
       .find({ referredByUserId: req.userId, deletedAt: null })
-      .select("name status createdAt")
+      .select("name status convertedToUserId createdAt")
       .sort({ createdAt: -1 })
       .lean();
 
@@ -37,7 +37,7 @@ const myReferredLeadsController = async (req, res) => {
     const data = leads.map((lead) => ({
       _id: lead._id,
       name: lead.name,
-      status: referredLeadStatus(lead.status),
+      status: referredLeadStatus(lead),
       createdAt: lead.createdAt,
       rewardAmount: rewardByTransactionId.get(`LEADREF-${lead._id}`) || 0,
     }));

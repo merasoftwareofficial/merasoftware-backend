@@ -413,10 +413,10 @@ test('a member who reserves is in the Reservation stage, and so is that offer; a
   assert.equal(lead.status, 'Reservation');
   assert.match(lead.followUps.at(-1).note, /Reserved Reserved website\. The reservation ends on/);
   assert.equal((await targetOf(member)).stage, 'Reservation');
-  const won = await Lead.create({ name: 'Client', phone: '+919876500002', email: 'client@example.test', status: 'Won', convertedToUserId: customer._id, clientBehaviour: 'Unhappy' });
+  const won = await Lead.create({ name: 'Client', phone: '+919876500002', email: 'client@example.test', status: 'NotNow', convertedToUserId: customer._id });
   await reserve(customer);
   const saved = await Lead.findById(won._id).lean();
-  assert.equal(saved.status, 'Won'); assert.equal(saved.clientBehaviour, 'Unhappy', 'behaviour untouched');
+  assert.equal(saved.status, 'NotNow', 'category untouched');
   assert.equal(saved.followUps.at(-1).offerSlug, 'test-offer');
   assert.equal((await targetOf(customer)).stage, 'Reservation');
 });
@@ -435,9 +435,9 @@ test('no project by the deadline: the lead and the offer go Not Now, unless the 
 
   await Promise.all([Reservation, Lead, Target, Queue].map(model => model.deleteMany({})));
   await reserve();
-  await Lead.updateOne({ reservationUserId: member._id }, { $set: { status: 'Positive' } });
+  await Lead.updateOne({ reservationUserId: member._id }, { $set: { status: 'Contacted' } });
   await age(48 * HOUR + 60000); await closeDueReservations();
-  assert.equal((await Lead.findOne({ reservationUserId: member._id })).status, 'Positive', 'the admin choice stays');
+  assert.equal((await Lead.findOne({ reservationUserId: member._id })).status, 'Contacted', 'the admin choice stays');
   assert.equal((await targetOf(member)).stage, 'NotNow');
 
   await Promise.all([Reservation, Lead, Target, Queue].map(model => model.deleteMany({})));
@@ -449,7 +449,7 @@ test('no project by the deadline: the lead and the offer go Not Now, unless the 
   assert.equal((await Target.findOne({ offerSlug: 'second-offer' })).stage, 'Reservation');
 });
 test('a project made on the reservation logs Bought on timeline, removes from offer target audience, and no closing message follows', async () => {
-  await Lead.create({ name: 'Client', phone: '+919876500002', email: 'client@example.test', status: 'Won', convertedToUserId: customer._id });
+  await Lead.create({ name: 'Client', phone: '+919876500002', email: 'client@example.test', status: 'Contacted', convertedToUserId: customer._id });
   await reserve(customer);
   const res = await projectOn((await Reservation.findOne())._id);
   assert.equal(res.statusCode, 201, JSON.stringify(res.body));

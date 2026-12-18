@@ -39,7 +39,7 @@ async function applyPlan(filename, { maintenance = false } = {}) {
     try {
       await mongoose.connection.transaction(async session => {
         if (await Lead.exists({ convertedToUserId: item.clientId }).session(session)) throw Object.assign(new Error('Client already linked.'), { skip: true });
-        await Lead.create([{ _id: item.leadId, name: current.name || current.email, email: String(current.email || '').trim().toLowerCase(), phone: current.phone || '', source: 'Client account', status: 'Won', convertedToUserId: current._id }], { session });
+        await Lead.create([{ _id: item.leadId, name: current.name || current.email, email: String(current.email || '').trim().toLowerCase(), phone: current.phone || '', source: 'Client account', status: 'Contacted', convertedToUserId: current._id }], { session });
       });
       result.created++;
     } catch (error) {

@@ -46,11 +46,11 @@ async function api(path, method = 'GET', body, user = admin) {
   const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(user ? { Cookie: `token=${jwt.sign({ _id: String(user._id), role: user.roles[0] }, process.env.TOKEN_SECRET_KEY)}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
   return { status: response.status, ...await response.json() };
 }
-test('stage groups ignore badges; proposal audience includes only badged Contacted/Positive; phone count is deduped', async () => {
-  for (const status of ['Contacted', 'Positive', 'Negative', 'Won']) for (const badge of [false, true]) {
+test('stage groups ignore badges; proposal audience includes only badged open categories; phone count is deduped', async () => {
+  for (const status of ['Contacted', 'OfferSubscription', 'NotNow', 'Negative']) for (const badge of [false, true]) {
     await Lead.create({ name: `${status}-${badge}`, phone: `98765432${String(await Lead.countDocuments()).padStart(2, '0')}`, status, proposalSentAt: badge ? new Date() : null });
   }
-  for (const status of ['Contacted', 'Positive', 'Negative', 'Won']) assert.equal((await audience(status)).count, 2);
+  for (const status of ['Contacted', 'OfferSubscription', 'NotNow', 'Negative']) assert.equal((await audience(status)).count, 2);
   assert.equal((await audience('Proposal Sent')).count, 2);
   await Lead.create([{ name: 'Duplicate', phone: '+91 9876543200' }, { name: 'Bad', phone: '123' }, { name: 'Trash', phone: '9876543299', deletedAt: new Date() }]);
   const result = await audience('Contacted');
@@ -207,9 +207,9 @@ test('SSOT catalog includes Reservation and blocked behaviours; lead-only exclud
   assert.ok(CATALOG.find(row => row.id === 'clients:Dead').blocked);
   await Lead.create([{ name: 'Lead', phone: '9876543210' }, { name: 'Request', phone: '9876543211', requestedByUserId: customer._id }]);
   assert.equal((await audience('leads:Contacted')).count, 1);
-  const client = await Lead.create({ name: 'Client', phone: '9876543212', status: 'Won', convertedToUserId: customer._id });
+  const client = await Lead.create({ name: 'Client', phone: '9876543212', status: 'Contacted', convertedToUserId: customer._id });
   assert.equal((await audience('clients:Contacted')).count, 1);
-  await Lead.updateOne({ _id: client._id }, { clientBehaviour: 'NotNow' });
+  await Lead.updateOne({ _id: client._id }, { status: 'NotNow' });
   assert.equal((await audience('clients:Contacted')).count, 0);
   assert.equal((await audience('clients:NotNow')).count, 0);
   await User.updateOne({ _id: customer._id }, { deletedAt: new Date() });
@@ -238,7 +238,7 @@ test('media parts release through the original queue in order, preserve payload,
   assert.equal(await Queue.countDocuments(), 2);
   const queuedMedia = await Queue.findOne({ 'media.kind': 'video' });
   assert.equal(queuedMedia.text, 'Caption');
-  await Lead.updateOne({ _id: lead._id }, { status: 'Positive' });
+  await Lead.updateOne({ _id: lead._id }, { status: 'NotNow' });
   await State.updateOne({ _id: 'main' }, { nextSendAt: new Date(0) });
   await sender.step();
   assert.equal((await Queue.findById(queuedMedia._id)).status, 'cancelled');
@@ -503,9 +503,9 @@ test('multi-group audience combines groups, deduplicates overlapping contacts, a
   const [l1, l2, l3] = await Lead.create([
     { name: 'Inquiry Lead', phone: '9876543210', status: 'Inquiry' },
     { name: 'Contacted Lead', phone: '9876543211', status: 'Contacted' },
-    { name: 'Overlap Lead', phone: '9876543210', status: 'Positive' },
+    { name: 'Overlap Lead', phone: '9876543210', status: 'NotNow' },
   ]);
-  const combined = await audience('leads:Inquiry,leads:Contacted,leads:Positive');
+  const combined = await audience('leads:Inquiry,leads:Contacted,leads:NotNow');
   assert.equal(combined.total, 3);
   assert.equal(combined.count, 2);
   assert.equal(combined.excluded.duplicatePhone, 1);

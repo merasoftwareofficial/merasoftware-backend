@@ -1,6 +1,6 @@
 const Lead = require('../models/leadModel');
 const Target = require('../models/offerTargetModel');
-const { CONTACTED, WON, PROPOSAL_SENT, OFFER_SUBSCRIPTION, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_BEHAVIOURS, LEAD_CATEGORIES, CLIENT_BEHAVIOURS, NO_MARKETING_STATUSES, leadStatusLabel } = require('./leadStatuses');
+const { CONTACTED, WON, PROPOSAL_SENT, OFFER_SUBSCRIPTION, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_CATEGORIES, LEAD_CATEGORIES, CLIENT_CATEGORIES, NO_MARKETING_STATUSES, leadStatusLabel } = require('./leadStatuses');
 const { normalizePhone } = require('./whatsappQueue');
 const { fail } = require('./broadcastContent');
 const { contactBlocks } = require('./leadContactBlock');
@@ -8,7 +8,7 @@ const { hasConfirmedName } = require('./leadName');
 const { altSendingEnabled, usableAlt } = require('./contactNumbers');
 // Legacy audience IDs remain readable for accepted runs and older clients. New UI uses CATALOG.
 const GROUPS = [...LEAD_CATEGORIES.filter(value => !NO_MARKETING_STATUSES.includes(value)), WON, PROPOSAL_SENT].map(id => ({ id, label: leadStatusLabel(id) }));
-const CATALOG = [...LEAD_CATEGORIES.map(value => ({ id: `leads:${value}`, label: leadStatusLabel(value), kind: 'leads', blocked: NO_MARKETING_STATUSES.includes(value) })), { id: `leads:${PROPOSAL_SENT}`, label: PROPOSAL_SENT, kind: 'leads', blocked: false }, ...CLIENT_BEHAVIOURS.map(value => ({ id: `clients:${value}`, label: leadStatusLabel(value), kind: 'clients', blocked: !MARKETABLE_CLIENT_BEHAVIOURS.includes(value) }))];
+const CATALOG = [...LEAD_CATEGORIES.map(value => ({ id: `leads:${value}`, label: leadStatusLabel(value), kind: 'leads', blocked: NO_MARKETING_STATUSES.includes(value) })), { id: `leads:${PROPOSAL_SENT}`, label: PROPOSAL_SENT, kind: 'leads', blocked: false }, ...CLIENT_CATEGORIES.map(value => ({ id: `clients:${value}`, label: leadStatusLabel(value), kind: 'clients', blocked: !MARKETABLE_CLIENT_CATEGORIES.includes(value) }))];
 function parseGroups(input) {
   const raw = Array.isArray(input) ? input : typeof input === 'string' ? input.split(',') : [];
   const groups = [...new Set(raw.map(item => String(item || '').trim()).filter(Boolean))];
@@ -30,20 +30,20 @@ function singleGroupQuery(group) {
         $or: [
           { convertedToUserId: null, status: OFFER_SUBSCRIPTION },
           { convertedToUserId: null, offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } },
-          { convertedToUserId: { $ne: null }, status: WON, offerSubscribedAt: { $ne: null }, clientBehaviour: { $in: MARKETABLE_CLIENT_BEHAVIOURS } },
+          { convertedToUserId: { $ne: null }, offerSubscribedAt: { $ne: null }, status: { $in: MARKETABLE_CLIENT_CATEGORIES } },
         ],
       };
     }
-    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { status: WON, convertedToUserId: { $ne: null }, clientBehaviour: value === CONTACTED ? { $in: MARKETABLE_CLIENT_BEHAVIOURS } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : { status: value }) }) };
+    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { convertedToUserId: { $ne: null }, status: value === CONTACTED ? { $in: MARKETABLE_CLIENT_CATEGORIES } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : { status: value }) }) };
   }
   if (!GROUPS.some(row => row.id === group)) fail('Choose a lead group.');
   return { deletedAt: null, ...(group === PROPOSAL_SENT
     ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } }
     : group === OFFER_SUBSCRIPTION
     ? { $or: [{ status: OFFER_SUBSCRIPTION }, { offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } }] }
-    // Matured: only Neutral clients. Not Now, Unhappy, Negative and Dead clients are not marketed to (owner, 8 Nov 2026).
-    : group === WON ? { status: WON, clientBehaviour: { $in: MARKETABLE_CLIENT_BEHAVIOURS } }
-    : { status: group }) };
+    // Matured: only marketable clients (Neutral / OfferSubscription). Not Now, Negative and Dead clients are not marketed to.
+    : group === WON ? { convertedToUserId: { $ne: null }, status: { $in: MARKETABLE_CLIENT_CATEGORIES } }
+    : { convertedToUserId: null, status: group }) };
 }
 const OFFER_TARGETS_PREFIX = 'offer_targets:';
 const validOfferSlug = slug => /^[a-z0-9][a-z0-9-]{0,119}$/i.test(String(slug || ''));
@@ -82,7 +82,7 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
   const descriptors = groups.map(g => CATALOG.find(row => row.id === g)).filter(Boolean);
   const activeGroups = groups.length > 1 ? groups.filter(g => !CATALOG.find(row => row.id === g)?.blocked) : groups;
   const query = await resolveGroupQuery(activeGroups.length ? activeGroups : groups);
-  const [leads, blocks] = await Promise.all([Lead.find(query).select('_id name nameFromWhatsapp phone altPhone email status proposalSentAt convertedToUserId clientBehaviour').sort({ _id: 1 }).lean(), knownBlocks ? Promise.resolve(knownBlocks) : contactBlocks()]);
+  const [leads, blocks] = await Promise.all([Lead.find(query).select('_id name nameFromWhatsapp phone altPhone email status proposalSentAt convertedToUserId').sort({ _id: 1 }).lean(), knownBlocks ? Promise.resolve(knownBlocks) : contactBlocks()]);
   const phones = new Set(), emails = new Set(), recipients = [];
   const allBlocked = descriptors.length === groups.length && descriptors.every(d => d.blocked);
   const hasClients = descriptors.some(d => d.kind === 'clients') || leads.some(row => Boolean(row.convertedToUserId));
@@ -160,7 +160,7 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
   const search = String(q || '').trim().toLowerCase();
   const [leads, blocks] = await Promise.all([
     Lead.find(query)
-      .select('_id name nameFromWhatsapp phone altPhone email status clientBehaviour convertedToUserId offerSubscribedAt createdAt')
+      .select('_id name nameFromWhatsapp phone altPhone email status convertedToUserId offerSubscribedAt createdAt')
       .sort({ offerSubscribedAt: -1, createdAt: -1, _id: -1 })
       .lean(),
     contactBlocks(),
@@ -199,7 +199,7 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
       name: displayName,
       nameConfirmed: Boolean(confirmedName),
       kind: isClientLead ? 'Client' : 'Lead',
-      status: isClientLead ? leadStatusLabel(lead.clientBehaviour || 'Contacted') : leadStatusLabel(lead.status),
+      status: leadStatusLabel(lead.status),
       phone: lead.phone || '',
       altPhone: lead.altPhone || '',
       email: validEmail ? email : (lead.email || ''),

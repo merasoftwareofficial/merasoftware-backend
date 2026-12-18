@@ -54,11 +54,11 @@ const getAdminUserWorkspace = async (req, res) => {
       });
     }
 
-    const linkedLead = await clientLeadFor(customerObjectId, { select: "_id clientBehaviour businessName altPhone" }).lean();
+    const linkedLead = await clientLeadFor(customerObjectId, { select: "_id status businessName altPhone" }).lean();
     customer.leadId = linkedLead?._id || null;
     customer.businessName = linkedLead?.businessName || "";
     customer.altPhone = linkedLead?.altPhone || "";
-    customer.clientBehaviour = linkedLead ? linkedLead.clientBehaviour || 'Contacted' : null;
+    customer.category = linkedLead ? linkedLead.status || 'Contacted' : null;
 
     const [orders, rawOrderRefs, transactions, monthlyInvoices, projectInvoices, updateRequestCounts] = await Promise.all([
       // The payment-history subpage reads these off the order rows to show "Paid" and the

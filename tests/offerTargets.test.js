@@ -22,7 +22,6 @@ const { audience, eligible } = require('../helpers/broadcastAudience');
 const { contactBlocks, blockForLead } = require('../helpers/leadContactBlock');
 const { leadForNewRequest, clearClientDead } = require('../helpers/leadPhone');
 const { ensureWonLead } = require('../helpers/wonLead');
-const { behaviourFromStatus } = require('../helpers/leadStatuses');
 const leadFileUpload = require('../middleware/leadFileUpload');
 
 const nativeFetch = global.fetch;
@@ -80,13 +79,15 @@ after(async () => {
 });
 
 // Categories
-test('a lead can take every new category, and Contacted stays the stored value', async () => {
+test('a lead can take every unified category, and Contacted stays the stored value', async () => {
   const { _id } = await lead();
-  for (const badge of ['Positive', 'NotNow', 'Unhappy', 'Wrong', 'Contacted']) {
+  for (const badge of ['NotNow', 'Unsubscribed', 'Wrong', 'Contacted']) {
     assert.equal((await follow(_id, { badge })).status, 200, badge);
     assert.equal((await stored(_id)).status, badge);
   }
-  assert.equal((await follow(_id, { badge: 'Active' })).status, 400, 'Active is Positive now (owner, 8 Nov 2026)');
+  for (const retired of ['Active', 'Positive', 'Lazy', 'Tough', 'Unhappy', 'Won']) {
+    assert.equal((await follow(_id, { badge: retired })).status, 400, retired);
+  }
 });
 test('Wrong is refused for a client: their own request lead and a number a client holds', async () => {
   const user = await client();
@@ -97,7 +98,7 @@ test('Wrong is refused for a client: their own request lead and a number a clien
   const other = await lead({ phone: '9000000002' });
   assert.equal((await follow(other._id, { badge: 'Wrong' })).status, 200);
 });
-test('behaviour is for a client only, leaves Won alone, and shows on the timeline', async () => {
+test('client category updates the unified status on the linked lead and shows on the timeline', async () => {
   const user = await client();
   const won = await ensureWonLead(user, admin._id);
   const open = await lead({ phone: '9000000003' });
@@ -105,41 +106,34 @@ test('behaviour is for a client only, leaves Won alone, and shows on the timelin
   assert.equal((await call(`/api/offer-targets/leads/${won._id}/behaviour`, 'PATCH', { behaviour: 'Wrong' })).status, 400);
   assert.equal((await call(`/api/offer-targets/leads/${won._id}/behaviour`, 'PATCH', { behaviour: 'NotNow' })).status, 200);
   const saved = await stored(won._id);
-  assert.equal(saved.status, 'Won');
-  assert.equal(saved.clientBehaviour, 'NotNow');
+  assert.equal(saved.status, 'NotNow');
   assert.match(saved.followUps.at(-1).note, /Neutral to Not Now/);
-  assert.equal((await call(`/admin/leads/${won._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Unhappy' })).status, 200, 'the portal lead page path');
-  assert.equal((await stored(won._id)).clientBehaviour, 'Unhappy');
-  // A client's behaviour only says whether they may be marketed to (owner, 8 Nov 2026).
-  for (const behaviour of ['Positive', 'Active', 'Inquiry']) assert.equal((await call(`/api/offer-targets/leads/${won._id}/behaviour`, 'PATCH', { behaviour })).status, 400, behaviour);
+  assert.equal((await call(`/admin/leads/${won._id}`, 'POST', { action: 'setBehaviour', behaviour: 'Dead' })).status, 200, 'the portal lead page path');
+  assert.equal((await stored(won._id)).status, 'Dead');
+  for (const behaviour of ['Positive', 'Active', 'Inquiry', 'Unhappy']) assert.equal((await call(`/api/offer-targets/leads/${won._id}/behaviour`, 'PATCH', { behaviour })).status, 400, behaviour);
 });
-test('a lead becomes a client as Neutral, unless it was Not Now, Unhappy or Negative', () => {
-  for (const [status, behaviour] of [['Positive', 'Contacted'], ['Active', 'Contacted'], ['Inquiry', 'Contacted'], ['Contacted', 'Contacted'], ['Dead', 'Contacted'],
-    ['Lazy', 'NotNow'], ['Tough', 'NotNow'], ['NotNow', 'NotNow'], ['Unhappy', 'Unhappy'], ['Negative', 'Negative']]) assert.equal(behaviourFromStatus(status), behaviour, status);
-});
-test('the website panel gets its stages, client statuses and names from the one list', async () => {
+test('the website panel gets its stages, client categories and names from the one list', async () => {
   const { options } = (await call(`/api/offer-targets/offers/${SLUG}`, 'GET')).data;
-  assert.deepEqual(options.stages.map(row => row.value), ['Contacted', 'Positive', 'Negative']);
-  assert.deepEqual(options.behaviours.map(row => row.value), ['Contacted', 'NotNow', 'Negative', 'Unhappy', 'Dead']);
-  assert.deepEqual(options.allStages.map(row => row.value), ['Contacted', 'Positive', 'Reservation', 'NotNow', 'Negative', 'Won']);
-  assert.deepEqual(options.leadCategories.map(row => row.value), ['Inquiry', 'Contacted', 'Positive', 'Reservation', 'NotNow', 'Negative', 'Unhappy', 'Dead', 'Wrong']);
+  assert.deepEqual(options.stages.map(row => row.value), ['Contacted', 'Negative']);
+  assert.deepEqual(options.behaviours.map(row => row.value), ['Contacted', 'NotNow', 'Negative', 'Unsubscribed', 'Dead']);
+  assert.deepEqual(options.allStages.map(row => row.value), ['Contacted', 'Reservation', 'NotNow', 'Negative', 'Won']);
+  assert.deepEqual(options.leadCategories.map(row => row.value), ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NotNow', 'Negative', 'Unsubscribed', 'Dead', 'Wrong']);
   assert.equal(options.labels.Contacted, 'Neutral');
   assert.equal(options.labels.Won, 'Matured');
   assert.equal(options.labels.Lazy, 'Lazy', 'older values still have a name');
 });
-test('existing clients are left as they are: no behaviour stored, and they count as Neutral', async () => {
+test('existing clients count as Neutral by default', async () => {
   const user = await client();
-  const won = await lead({ phone: user.phone, status: 'Won', convertedToUserId: user._id });
+  await lead({ phone: user.phone, status: 'Contacted', convertedToUserId: user._id });
   const [row] = (await call(`/api/offer-targets/offers/${SLUG}/candidates`, 'GET')).data;
   assert.equal(row.category, 'Contacted');
-  assert.equal((await stored(won._id)).clientBehaviour, undefined);
 });
-test('becoming a client: the category carries over, Dead and Wrong must change first through Convert', async () => {
-  const tough = await lead({ status: 'Tough', phone: '9000000004', email: 'tough@example.test' });
-  assert.equal((await call(`/admin/leads/${tough._id}/convert`, 'POST', {})).status, 200);
-  const converted = await stored(tough._id);
-  assert.equal(converted.status, 'Won');
-  assert.equal(converted.clientBehaviour, 'NotNow');
+test('becoming a client: converts to Neutral, Dead and Wrong must change first through Convert', async () => {
+  const notNow = await lead({ status: 'NotNow', phone: '9000000004', email: 'notnow@example.test' });
+  assert.equal((await call(`/admin/leads/${notNow._id}/convert`, 'POST', {})).status, 200);
+  const converted = await stored(notNow._id);
+  assert.equal(converted.status, 'Contacted');
+  assert.ok(converted.convertedToUserId);
   for (const status of ['Dead', 'Wrong']) {
     const blocked = await lead({ status, phone: `900000001${status.length}`, email: `${status}@example.test` });
     const result = await call(`/admin/leads/${blocked._id}/convert`, 'POST', {});
@@ -150,14 +144,17 @@ test('becoming a client: the category carries over, Dead and Wrong must change f
   const user = await client({ email: 'late@example.test', phone: '9000000005' });
   const won = await ensureWonLead(user, admin._id);
   assert.equal(String(won._id), String(dead._id));
-  assert.equal(won.clientBehaviour, 'Contacted');
+  assert.equal(won.status, 'Contacted');
 });
 test('a client who referred someone never sees our categories', async () => {
   const user = await client();
-  for (const [status, phone] of [['Tough', '9000000021'], ['Wrong', '9000000022'], ['Won', '9000000023'], ['Dead', '9000000024']]) await lead({ status, phone, referredByUserId: user._id, name: status });
+  await lead({ status: 'NotNow', phone: '9000000021', referredByUserId: user._id, name: 'NotNow' });
+  await lead({ status: 'Wrong', phone: '9000000022', referredByUserId: user._id, name: 'Wrong' });
+  await lead({ status: 'Contacted', convertedToUserId: new mongoose.Types.ObjectId(), phone: '9000000023', referredByUserId: user._id, name: 'Client' });
+  await lead({ status: 'Dead', phone: '9000000024', referredByUserId: user._id, name: 'Dead' });
   const response = await nativeFetch(`${base}/my-referred-leads`, { headers: { Cookie: `token=${jwt.sign({ _id: String(user._id), role: 'customer' }, process.env.TOKEN_SECRET_KEY)}` } });
   const { data } = await response.json();
-  assert.deepEqual(Object.fromEntries(data.map(row => [row.name, row.status])), { Tough: 'In progress', Wrong: 'Closed', Won: 'Matured', Dead: 'Closed' });
+  assert.deepEqual(Object.fromEntries(data.map(row => [row.name, row.status])), { NotNow: 'In progress', Wrong: 'Closed', Client: 'Matured', Dead: 'Closed' });
 });
 
 // Do not disturb
@@ -179,12 +176,12 @@ test('countdown: before Send nothing is blocked, and pressing Send blocks at onc
 });
 test('the countdown reaches another lead with the same number, and a queued Broadcast recipient', async () => {
   const negative = await lead({ status: 'Negative' });
-  const other = await lead({ phone: '+91 98765 43210', status: 'Positive', name: 'Ravi 2' });
-  const recipient = (await audience('Positive')).recipients[0];
+  const other = await lead({ phone: '+91 98765 43210', status: 'OfferSubscription', name: 'Ravi 2' });
+  const recipient = (await audience('OfferSubscription')).recipients[0];
   assert.equal(String(recipient.leadId), String(other._id));
   await finalRow(negative._id);
-  assert.equal((await audience('Positive')).count, 0);
-  assert.equal(await eligible('Positive', recipient), null);
+  assert.equal((await audience('OfferSubscription')).count, 0);
+  assert.equal(await eligible('OfferSubscription', recipient), null);
 });
 for (const [status, fields, why] of [
   ['email-only', {}, 'an email-only send starts no countdown'],
@@ -214,18 +211,17 @@ test('Dead and Wrong block by number and from every group; a trashed one still c
   await assert.rejects(audience('Dead'), /Choose a lead group/);
   await assert.rejects(audience('Wrong'), /Choose a lead group/);
 });
-test("a client's number goes by their behaviour alone, not by their own request lead", async () => {
+test("a client's number goes by their category alone, not by their own request lead", async () => {
   const user = await client();
   await lead({ phone: user.phone, status: 'Dead', requestedByUserId: user._id });
   const won = await ensureWonLead(user, admin._id);
   assert.equal((await contactBlocks()).size, 0);
-  await Lead.updateOne({ _id: won._id }, { clientBehaviour: 'Dead' });
+  await Lead.updateOne({ _id: won._id }, { status: 'Dead' });
   assert.equal([...(await contactBlocks()).values()][0], 'client-dead');
   await clearClientDead({ convertedToUserId: user._id });
   const saved = await stored(won._id);
-  assert.equal(saved.clientBehaviour, undefined);
+  assert.equal(saved.status, 'Contacted');
   assert.equal((await contactBlocks()).size, 0);
-  assert.equal(saved.status, 'Won');
 });
 test('a popup left open is checked again on Send', async () => {
   const { _id } = await lead();
@@ -261,22 +257,24 @@ test('a new request brings a Dead lead back to Neutral and ends a countdown; Wro
   assert.equal(await leadForNewRequest('9000000033', { name: 'X' }), null);
   assert.equal((await stored(plain._id)).status, 'Negative');
 });
-test('the Proposal Sent group takes the open categories, not Unhappy, Negative or Wrong', async () => {
+test('the Proposal Sent group takes the open categories, not NotNow, Negative or Wrong', async () => {
   let n = 0;
-  for (const status of ['Contacted', 'Positive', 'Active', 'Lazy', 'Tough', 'Negative', 'Unhappy', 'Wrong']) await lead({ status, phone: `90000001${String(n++).padStart(2, '0')}`, proposalSentAt: new Date() });
-  assert.equal((await audience('Proposal Sent')).count, 5);
+  for (const status of ['Contacted', 'OfferSubscription', 'NotNow', 'Negative', 'Wrong']) await lead({ status, phone: `90000001${String(n++).padStart(2, '0')}`, proposalSentAt: new Date() });
+  assert.equal((await audience('Proposal Sent')).count, 2);
   await assert.rejects(audience('Active'), /Choose a lead group/, 'Active is no Broadcast group now');
-  assert.equal((await audience('Unhappy')).count, 1);
+  assert.equal((await audience('NotNow')).count, 1);
 });
-test('the Matured group reaches Neutral clients only: Not Now, Unhappy, Negative and older statuses are left out', async () => {
+test('the Matured group reaches marketable clients only: Not Now, Negative and Dead are left out', async () => {
   let n = 0;
-  for (const clientBehaviour of [undefined, 'Contacted', 'Positive', 'Active', 'Inquiry', 'NotNow', 'Unhappy', 'Negative']) {
-    await lead({ name: `Client ${n}`, status: 'Won', convertedToUserId: new mongoose.Types.ObjectId(), phone: `90000002${String(n++).padStart(2, '0')}`, ...(clientBehaviour ? { clientBehaviour } : {}) });
+  for (const status of ['Contacted', 'OfferSubscription', 'NotNow', 'Negative', 'Dead']) {
+    const u = await client({ email: `c${n}@example.test`, phone: `90000002${String(n).padStart(2, '0')}` });
+    await lead({ name: `Client ${n}`, status, convertedToUserId: u._id, phone: u.phone });
+    n++;
   }
   const group = await audience('Won');
   assert.equal(group.count, 2);
   const reached = await Lead.find({ _id: { $in: group.recipients.map(row => row.leadId) } }).lean();
-  assert.deepEqual(reached.map(row => row.clientBehaviour || 'none').sort(), ['Contacted', 'none']);
+  assert.deepEqual(reached.map(row => row.status).sort(), ['Contacted', 'OfferSubscription']);
 });
 
 // Offer targets
@@ -284,20 +282,19 @@ test('candidates: each person once, clients by account, with categories and reas
   const user = await client();
   await ensureWonLead(user, admin._id);
   await lead({ phone: user.phone, requestedByUserId: user._id, name: 'Request' });
-  await lead({ phone: '9000000041', status: 'Lazy', name: 'Lazy one' });
+  await lead({ phone: '9000000041', status: 'NotNow', name: 'NotNow one' });
   await lead({ phone: '+91 9000000041', status: 'Contacted', name: 'Same number' });
   await lead({ phone: '9000000042', status: 'Dead', name: 'Dead one' });
-  await lead({ phone: '9000000043', status: 'Won', name: 'Ghost' }); // Won with no live client: not offered
   const rows = (await call(`/api/offer-targets/offers/${SLUG}/candidates`, 'GET')).data;
   assert.equal(rows.length, 3);
   assert.equal(rows.filter(row => row.phone.endsWith('9000000041')).length, 1);
   assert.equal(rows.find(row => row.type === 'client').name, 'Rajan');
   assert.equal(rows.find(row => row.name === 'Dead one').blockLabel, 'Dead');
-  assert.ok(!rows.some(row => row.name === 'Ghost' || row.name === 'Request'));
+  assert.ok(!rows.some(row => row.name === 'Request'));
 });
 test('adding people: one row per offer, lead status untouched, blocked skipped, and a timeline line', async () => {
   const user = await client();
-  const open = await lead({ phone: '9000000051', status: 'Lazy' });
+  const open = await lead({ phone: '9000000051', status: 'NotNow' });
   const dead = await lead({ phone: '9000000052', status: 'Dead' });
   const result = await addPeople([{ type: 'client', id: String(user._id) }, { type: 'lead', id: String(open._id) }, { type: 'lead', id: String(dead._id) }]);
   assert.equal(result.data.added, 2);
@@ -306,15 +303,15 @@ test('adding people: one row per offer, lead status untouched, blocked skipped, 
   assert.equal((await addPeople([{ type: 'lead', id: String(open._id) }])).data.already, 1);
   assert.equal(await Target.countDocuments(), 2);
   const saved = await stored(open._id);
-  assert.equal(saved.status, 'Lazy');
+  assert.equal(saved.status, 'NotNow');
   assert.equal(saved.followUps.at(-1).offerSlug, SLUG);
   const won = await Lead.findOne({ convertedToUserId: user._id }).lean();
-  assert.equal(won.status, 'Won');
+  assert.equal(won.status, 'Contacted');
   const { data } = await call(`/api/offer-targets/offers/${SLUG}`, 'GET');
   assert.equal(data.counts.total, 2);
   assert.equal(data.counts.clients, 1);
   assert.equal(data.counts.stages.Contacted, 2);
-  assert.equal(data.counts.categories.Lazy, 1);
+  assert.equal(data.counts.categories.NotNow, 1);
 });
 test('only a running offer takes new people', async () => {
   const open = await lead();
@@ -328,8 +325,8 @@ test('a note on a reserved offer may keep its Reservation stage; the admin can s
   assert.equal((await follow(open._id, { badge: 'Reservation', offerSlug: SLUG })).status, 200, 'a note keeps the stage');
   assert.equal((await Target.findById(target._id)).stage, 'Reservation');
   assert.equal((await follow(open._id, { badge: 'NotNow', offerSlug: SLUG })).status, 400, 'Not Now on an offer is set only by the reservation');
-  assert.equal((await follow(open._id, { badge: 'Positive', offerSlug: SLUG })).status, 200);
-  assert.equal((await Target.findById(target._id)).stage, 'Positive');
+  assert.equal((await follow(open._id, { badge: 'Negative', offerSlug: SLUG })).status, 200);
+  assert.equal((await Target.findById(target._id)).stage, 'Negative');
   assert.equal((await follow(open._id, { badge: 'Reservation', offerSlug: SLUG })).status, 400, 'and once moved, the admin cannot set it back');
 });
 test("a follow-up for an offer moves only that offer: never the lead, another offer, or the final message", async () => {
@@ -343,24 +340,24 @@ test("a follow-up for an offer moves only that offer: never the lead, another of
   assert.equal((await Target.findById(first._id)).stage, 'Negative');
   assert.equal((await Target.findById(second._id)).stage, 'Contacted');
   assert.equal((await follow(open._id, { badge: 'Active', offerSlug: SLUG })).status, 400);
-  assert.equal((await follow(open._id, { badge: 'Positive', offerSlug: 'not-in-this-offer' })).status, 404);
-  assert.equal((await follow(open._id, { badge: 'Positive' })).status, 200);
-  assert.equal((await stored(open._id)).status, 'Positive');
+  assert.equal((await follow(open._id, { badge: 'Negative', offerSlug: 'not-in-this-offer' })).status, 404);
+  assert.equal((await follow(open._id, { badge: 'NotNow' })).status, 200);
+  assert.equal((await stored(open._id)).status, 'NotNow');
   assert.equal((await Target.findById(first._id)).stage, 'Negative');
 });
-test('a client can move in an offer while Matured stays; editing an offer line follows the latest-line rule', async () => {
+test('a client can move in an offer while their category stays; editing an offer line follows the latest-line rule', async () => {
   const user = await client();
   const won = await ensureWonLead(user, admin._id);
   const target = await Target.create({ leadId: won._id, offerSlug: SLUG, offerTitle: 'One' });
-  assert.equal((await follow(won._id, { badge: 'Positive', offerSlug: SLUG })).status, 200);
-  assert.equal((await Target.findById(target._id)).stage, 'Positive');
-  assert.equal((await stored(won._id)).status, 'Won');
+  assert.equal((await follow(won._id, { badge: 'Negative', offerSlug: SLUG })).status, 200);
+  assert.equal((await Target.findById(target._id)).stage, 'Negative');
+  assert.equal((await stored(won._id)).status, 'Contacted');
   const saved = await stored(won._id);
   const line = saved.followUps.find(item => item.offerSlug === SLUG);
-  assert.equal((await call(`/admin/leads/${won._id}`, 'POST', { action: 'editFollowUp', followUpId: String(line._id), badge: 'Negative', note: 'Changed' })).status, 200);
-  assert.equal((await Target.findById(target._id)).stage, 'Negative');
-  assert.equal((await stored(won._id)).status, 'Won');
-  assert.equal((await follow(won._id, { badge: 'Won' })).status, 200, 'a general line on a Matured lead still works');
+  assert.equal((await call(`/admin/leads/${won._id}`, 'POST', { action: 'editFollowUp', followUpId: String(line._id), badge: 'Contacted', note: 'Changed' })).status, 200);
+  assert.equal((await Target.findById(target._id)).stage, 'Contacted');
+  assert.equal((await stored(won._id)).status, 'Contacted');
+  assert.equal((await follow(won._id, { badge: 'Contacted' })).status, 200, 'a general line on a client lead works');
 });
 test('Bought this offer: a client only; logs purchase on timeline and removes them from target audience', async () => {
   const user = await client();
@@ -373,18 +370,18 @@ test('Bought this offer: a client only; logs purchase on timeline and removes th
   assert.match(refused.message, /Convert/);
   assert.equal((await call(`/api/offer-targets/people/${target._id}/bought`)).status, 200);
   assert.equal(await Target.findById(target._id), null, 'bought person is removed from target audience');
-  assert.equal((await stored(won._id)).status, 'Won');
+  assert.equal((await stored(won._id)).status, 'Contacted');
   assert.ok((await stored(won._id)).followUps.some(line => /Bought One\./.test(line.note)));
   assert.equal((await call(`/api/offer-targets/people/${target._id}/stage`, 'PATCH', { stage: 'Negative' })).status, 404);
   assert.equal((await call(`/api/offer-targets/people/${other._id}/stage`, 'PATCH', { stage: 'Won' })).status, 400);
-  assert.equal((await call(`/api/offer-targets/people/${other._id}/stage`, 'PATCH', { stage: 'Positive' })).status, 200);
+  assert.equal((await call(`/api/offer-targets/people/${other._id}/stage`, 'PATCH', { stage: 'Negative' })).status, 200);
   assert.equal((await call(`/api/offer-targets/people/${other._id}`, 'DELETE')).status, 200);
   assert.equal(await Target.findById(other._id), null, 'DELETE removes person from target audience');
 });
 test('a converted lead keeps its offer until bought, and a purge removes remaining targets', async () => {
   const open = await lead({ phone: '9000000071', email: 'keep@example.test' });
-  const target = await Target.create({ leadId: open._id, offerSlug: SLUG, offerTitle: 'One', stage: 'Positive' });
-  await Target.create({ leadId: open._id, offerSlug: 'other-offer', offerTitle: 'Two', stage: 'Positive' });
+  const target = await Target.create({ leadId: open._id, offerSlug: SLUG, offerTitle: 'One', stage: 'Negative' });
+  await Target.create({ leadId: open._id, offerSlug: 'other-offer', offerTitle: 'Two', stage: 'Negative' });
   assert.equal((await call(`/admin/leads/${open._id}/convert`, 'POST', {})).status, 200);
   assert.equal((await call(`/api/offer-targets/people/${target._id}/bought`)).status, 200);
   const detail = (await call(`/admin/leads/${open._id}`, 'GET')).data;

@@ -1,81 +1,113 @@
-// The one list of lead statuses. The portal's copy for display is frontend/src/helpers/leadStatuses.js.
-// A lead has one status, chosen by the admin; only Won is set by the system. Whether a proposal has
-// gone out is not a status: it is the lead's permanent proposalSentAt, which no status change touches.
-const CONTACTED = "Contacted"; // shown as Neutral; the stored value stays, as Won is shown as Matured
-const POSITIVE = "Positive";
-const ACTIVE = "Active";
-const LAZY = "Lazy";
-const TOUGH = "Tough";
-const NOT_NOW = "NotNow";
-const NEGATIVE = "Negative";
-const UNHAPPY = "Unhappy";
-const WON = "Won"; // set only by a lead becoming a client (controller/lead/convertLead.js, helpers/wonLead.js)
-// Set only by the system: WhatsApp Auto Reply (helpers/autoReplyJobs.js), a number not yet a real lead; or a Dead
-// lead with no name who wrote after the closure message (helpers/finalMessageComeback.js; a named one is Neutral)
-const INQUIRY = "Inquiry";
-// Set only by the system while the person's offer reservation runs (helpers/reservationStage.js); on expiry the lead is Not Now.
-const RESERVATION = "Reservation";
-// Set only by the system when a new visitor subscribes for upcoming offers on the website.
-const OFFER_SUBSCRIPTION = "OfferSubscription";
-// Set when a lead or client opts out of offer/marketing messages (e.g. standalone WhatsApp reply or opt-out).
-const UNSUBSCRIBED = "Unsubscribed";
-const DEAD = "Dead"; // below Negative, kept for later: no reply to the final message (helpers/finalMessageJobs.js), or the admin's choice. Not a Broadcast group
-const WRONG = "Wrong"; // someone who can't be sold to at all. Leads only: a client has already been filtered in
-const PROPOSAL_SENT = "Proposal Sent"; // history only: old follow-ups keep this badge
+// Single Source of Truth (SSOT) for Lead & Client categories.
+// Identity (Lead vs Client) is determined solely by `lead.convertedToUserId != null`.
+// Both Leads and Clients share the same `lead.status` category field.
+const INQUIRY = "Inquiry"; // system-only: WhatsApp Auto Reply or unnamed Dead comeback
+const CONTACTED = "Contacted"; // displayed as "Neutral" (default for both Leads and Clients)
+const RESERVATION = "Reservation"; // system-only: active website offer reservation; expires to NotNow
+const OFFER_SUBSCRIPTION = "OfferSubscription"; // set on offer opt-in / subscribe
+const NOT_NOW = "NotNow"; // displayed as "Not Now"; non-marketable for Clients
+const NEGATIVE = "Negative"; // triggers Final Message countdown -> Dead on no reply
+const UNSUBSCRIBED = "Unsubscribed"; // opt-out (STOP / unsubscribe link); marketing blocked
+const DEAD = "Dead"; // Final Message end-state or admin choice; number hard-blocked
+const WRONG = "Wrong"; // Leads-only: spam / wrong number; number hard-blocked
 
-// Active, Lazy and Tough stay valid for stored data and old follow-up badges, but can't be chosen (Active is now Positive).
-const LEAD_STATUSES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD, WRONG, WON];
-const SELECTABLE_LEAD_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD, WRONG];
-const LEAD_CATEGORIES = [INQUIRY, CONTACTED, POSITIVE, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD, WRONG];
-const FOLLOW_UP_BADGES = [...LEAD_STATUSES, PROPOSAL_SENT];
+// Per-offer purchase stage only (offerTargetModel.stage) and historical timeline badges.
+const WON = "Won"; // displayed as "Matured" on offer targets & historical notes
+const PROPOSAL_SENT = "Proposal Sent"; // permanent flag (proposalSentAt) + historical follow-up badge
+const HISTORICAL_BADGES = [WON, PROPOSAL_SENT, "Positive", "Active", "Lazy", "Tough", "Unhappy"];
+
+// Active unified categories stored on `lead.status`.
+const LEAD_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const LEAD_CATEGORIES = LEAD_STATUSES;
+const SELECTABLE_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const CLIENT_CATEGORIES = [CONTACTED, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD];
+const SELECTABLE_CLIENT_CATEGORIES = CLIENT_CATEGORIES;
+const FOLLOW_UP_BADGES = [...LEAD_STATUSES, ...HISTORICAL_BADGES];
+
 const DEFAULT_LEAD_STATUS = CONTACTED;
-// A new request is added to a lead in one of these instead of creating another lead.
-const OPEN_LEAD_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH, NOT_NOW, UNHAPPY];
-// A lead may have no name only here: an Inquiry has just a number, the admin can drop one as Negative or Wrong without finding its name, and such a lead can then go Dead.
-// A Reservation lead is a website account's, whose name may be empty (models/userModel.js).
+const DEFAULT_CLIENT_CATEGORY = CONTACTED;
+
+// A new request merges into an existing open lead in one of these categories.
+const OPEN_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW];
+// Categories where a confirmed name is optional.
 const NAME_OPTIONAL_STATUSES = [INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
-// Broadcast's Proposal Sent group: the badge plus one of these.
-const PROPOSAL_GROUP_STATUSES = [CONTACTED, POSITIVE, OFFER_SUBSCRIPTION, ACTIVE, LAZY, TOUGH];
+// Broadcast's Proposal Sent group: proposalSentAt + one of these open categories.
+const PROPOSAL_GROUP_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION];
 // Never marketed to (helpers/leadContactBlock.js).
 const NO_MARKETING_STATUSES = [UNSUBSCRIBED, DEAD, WRONG];
+// Client categories eligible for Broadcast marketing.
+const MARKETABLE_CLIENT_CATEGORIES = [null, CONTACTED, OFFER_SUBSCRIPTION];
 
-// How a client generally behaves, kept apart from the client's Won status (lead.clientBehaviour). No value means Neutral.
-// It only says whether the client may be marketed to (owner, 8 Nov 2026): Neutral = yes; Not Now and Unhappy = no
-// Broadcast; Negative = the final message; Unsubscribed and Dead = never. Selling one offer to a client is that offer's stage.
-const CLIENT_BEHAVIOURS = [CONTACTED, NOT_NOW, NEGATIVE, UNHAPPY, UNSUBSCRIBED, DEAD];
-// Older values stay valid on stored clients until the admin changes them; none of them can be chosen.
-const STORED_CLIENT_BEHAVIOURS = [INQUIRY, POSITIVE, ACTIVE, LAZY, TOUGH, ...CLIENT_BEHAVIOURS];
-const DEFAULT_CLIENT_BEHAVIOUR = CONTACTED;
-/** The behaviour a lead starts with on becoming a client: Not Now, Unhappy and Negative carry over, everything else is Neutral. */
-const behaviourFromStatus = (status) => ([LAZY, TOUGH].includes(status) ? NOT_NOW : [NOT_NOW, UNHAPPY, NEGATIVE].includes(status) ? status : DEFAULT_CLIENT_BEHAVIOUR);
-/** A Broadcast may reach this client: Neutral only (no saved value counts as Neutral). */
-const MARKETABLE_CLIENT_BEHAVIOURS = [null, DEFAULT_CLIENT_BEHAVIOUR];
+// Per-offer stages (models/offerTargetModel.js).
+const OFFER_STAGES = [CONTACTED, RESERVATION, NOT_NOW, NEGATIVE, WON];
+const SELECTABLE_OFFER_STAGES = [CONTACTED, NEGATIVE];
 
-// A person's stage in one offer (models/offerTargetModel.js). Won is set only by Bought this offer, or a project made on
-// the person's reservation. Reservation and Not Now are set only by the reservation (helpers/reservationStage.js).
-const OFFER_STAGES = [CONTACTED, POSITIVE, RESERVATION, NOT_NOW, NEGATIVE, WON];
-const SELECTABLE_OFFER_STAGES = [CONTACTED, POSITIVE, NEGATIVE];
+const CATEGORY_META = {
+  [INQUIRY]: { label: "Inquiry", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
+  [CONTACTED]: { label: "Neutral", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
+  [RESERVATION]: { label: "Reservation", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
+  [OFFER_SUBSCRIPTION]: { label: "Offer Subscription", tone: "pending", systemOnly: false, leadOnly: false, marketable: true, attributeManaged: true },
+  [NOT_NOW]: { label: "Not Now", tone: "pending", systemOnly: false, leadOnly: false, marketable: false },
+  [NEGATIVE]: { label: "Negative", tone: "error", systemOnly: false, leadOnly: false, marketable: false },
+  [UNSUBSCRIBED]: { label: "Unsubscribed", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
+  [DEAD]: { label: "Dead", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
+  [WRONG]: { label: "Wrong", tone: "neutral", systemOnly: false, leadOnly: true, marketable: false },
+  [WON]: { label: "Matured", tone: "success", systemOnly: true, leadOnly: false, marketable: false },
+  [PROPOSAL_SENT]: { label: "Proposal Sent", tone: "pending", systemOnly: true, leadOnly: false, marketable: false },
+};
 
-const leadStatusLabel = (status) => (status === CONTACTED ? "Neutral" : status === WON ? "Matured" : status === NOT_NOW ? "Not Now" : status === OFFER_SUBSCRIPTION ? "Offer Subscription" : status);
-const toOption = (value) => ({ value, label: leadStatusLabel(value) });
-/** The choices the website's offer people panel shows, from these lists (merasoftware offer-targets-panel.tsx).
- *  stages can be chosen, allStages are every stage a person can be in (filter and counts);
- *  behaviours are both what a client can be set to and the client filter; leadCategories filter leads; labels name
- *  every stored value, older ones included. */
+const leadStatusLabel = (status) => CATEGORY_META[status]?.label || status || "Neutral";
+const toOption = (value) => ({
+  value,
+  label: leadStatusLabel(value),
+  ...(CATEGORY_META[value] ? {
+    tone: CATEGORY_META[value].tone,
+    systemOnly: Boolean(CATEGORY_META[value].systemOnly),
+    leadOnly: Boolean(CATEGORY_META[value].leadOnly),
+    attributeManaged: Boolean(CATEGORY_META[value].attributeManaged),
+  } : {}),
+});
+
+/** Full SSOT category configuration for Portal & Website UIs. */
+const leadCategoryConfig = () => ({
+  defaultCategory: DEFAULT_LEAD_STATUS,
+  categories: LEAD_STATUSES.map(toOption),
+  selectableLeadCategories: SELECTABLE_LEAD_STATUSES.map(toOption),
+  selectableClientCategories: SELECTABLE_CLIENT_CATEGORIES.map(toOption),
+  labels: Object.fromEntries(FOLLOW_UP_BADGES.map((value) => [value, leadStatusLabel(value)])),
+});
+
+/** Choices for the website's offer people panel (merasoftware offer-targets-panel.tsx). */
 const offerPanelOptions = () => ({
-  labels: Object.fromEntries(FOLLOW_UP_BADGES.map(value => [value, leadStatusLabel(value)])),
+  labels: Object.fromEntries(FOLLOW_UP_BADGES.map((value) => [value, leadStatusLabel(value)])),
   stages: SELECTABLE_OFFER_STAGES.map(toOption),
   allStages: OFFER_STAGES.map(toOption),
-  behaviours: CLIENT_BEHAVIOURS.map(toOption),
+  categories: CLIENT_CATEGORIES.map(toOption),
+  behaviours: CLIENT_CATEGORIES.map(toOption),
   leadCategories: LEAD_CATEGORIES.map(toOption),
 });
 
-/** What a client who referred this lead may see. Our categories for a person stay inside the team. */
-const referredLeadStatus = (status) => (status === WON ? "Matured" : [NEGATIVE, DEAD, WRONG].includes(status) ? "Closed" : "In progress");
+/** What a client who referred this lead may see. Internal categories stay private. */
+const referredLeadStatus = (leadOrStatus, isClient = false) => {
+  const converted = typeof leadOrStatus === "object" && leadOrStatus !== null
+    ? Boolean(leadOrStatus.convertedToUserId)
+    : Boolean(isClient);
+  const status = typeof leadOrStatus === "object" && leadOrStatus !== null
+    ? leadOrStatus.status
+    : leadOrStatus;
+  if (converted || status === WON) return "Matured";
+  if ([NEGATIVE, DEAD, WRONG].includes(status)) return "Closed";
+  return "In progress";
+};
 
 module.exports = {
-  INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, UNSUBSCRIBED, CONTACTED, POSITIVE, ACTIVE, LAZY, TOUGH, NOT_NOW, NEGATIVE, UNHAPPY, DEAD, WRONG, WON, PROPOSAL_SENT,
-  LEAD_CATEGORIES, LEAD_STATUSES, SELECTABLE_LEAD_STATUSES, FOLLOW_UP_BADGES, DEFAULT_LEAD_STATUS, OPEN_LEAD_STATUSES, NAME_OPTIONAL_STATUSES,
-  PROPOSAL_GROUP_STATUSES, NO_MARKETING_STATUSES, CLIENT_BEHAVIOURS, STORED_CLIENT_BEHAVIOURS, DEFAULT_CLIENT_BEHAVIOUR, behaviourFromStatus,
-  MARKETABLE_CLIENT_BEHAVIOURS, OFFER_STAGES, SELECTABLE_OFFER_STAGES, leadStatusLabel, offerPanelOptions, referredLeadStatus,
+  INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, UNSUBSCRIBED, CONTACTED, NOT_NOW, NEGATIVE, DEAD, WRONG, WON, PROPOSAL_SENT,
+  LEAD_CATEGORIES, LEAD_STATUSES, SELECTABLE_LEAD_STATUSES, CLIENT_CATEGORIES, SELECTABLE_CLIENT_CATEGORIES,
+  FOLLOW_UP_BADGES, DEFAULT_LEAD_STATUS, DEFAULT_CLIENT_CATEGORY, OPEN_LEAD_STATUSES, NAME_OPTIONAL_STATUSES,
+  PROPOSAL_GROUP_STATUSES, NO_MARKETING_STATUSES, MARKETABLE_CLIENT_CATEGORIES,
+  OFFER_STAGES, SELECTABLE_OFFER_STAGES, leadStatusLabel, leadCategoryConfig, offerPanelOptions, referredLeadStatus,
+  // Backward-compatible aliases during transition
+  CLIENT_BEHAVIOURS: CLIENT_CATEGORIES,
+  DEFAULT_CLIENT_BEHAVIOUR: DEFAULT_CLIENT_CATEGORY,
+  MARKETABLE_CLIENT_BEHAVIOURS: MARKETABLE_CLIENT_CATEGORIES,
 };

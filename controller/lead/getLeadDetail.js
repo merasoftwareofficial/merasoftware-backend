@@ -89,7 +89,7 @@ const getLeadDetailController = async (req, res) => {
     // The client account holds the real name, phone and email (Edit Details starts from these, not the lead's copy).
     lead.client = clientAccount ? { name: clientAccount.name || "", email: clientAccount.email || "", phone: clientAccount.phone || "" } : null;
     lead.serverNow = new Date();
-    if (lead.convertedToUserId && lead.clientBehaviour === 'Negative') lead.finalMessageReadiness = await require('../../helpers/clientFinalMessageReadiness').clientStartReadiness(lead);
+    if (lead.convertedToUserId && lead.status === 'Negative') lead.finalMessageReadiness = await require('../../helpers/clientFinalMessageReadiness').clientStartReadiness(lead);
 
     return res.json({
       message: "Lead fetched successfully",

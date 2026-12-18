@@ -1,5 +1,5 @@
 const leadModel = require("../models/leadModel");
-const { WON, behaviourFromStatus } = require("./leadStatuses");
+const { CONTACTED } = require("./leadStatuses");
 const { findLeadsByContactNumber, findLeadsByPhone, liveFirst, phoneKey } = require("./leadPhone");
 const { hasConfirmedName } = require("./leadName");
 
@@ -45,7 +45,7 @@ const createWonLead = (user, createdBy) => leadModel.create({
   email: String(user.email || "").trim().toLowerCase(),
   phone: user.phone || "",
   source: SOURCE,
-  status: WON,
+  status: CONTACTED,
   convertedToUserId: user._id,
   createdBy: createdBy || undefined,
 });
@@ -69,8 +69,7 @@ async function ensureWonLead(user, createdBy) {
     open.phone = phone;
   }
   open.convertedToUserId = user._id;
-  open.clientBehaviour = behaviourFromStatus(open.status);
-  open.status = WON;
+  open.status = CONTACTED;
   // An Inquiry or Negative lead may have none (or only a WhatsApp guess), and Won needs one.
   if (!hasConfirmedName(open)) { open.name = user.name || user.email || open.name; open.nameFromWhatsapp = false; }
   return open.save();
@@ -91,17 +90,24 @@ async function syncClientLeads(user, { session } = {}) {
   await leadModel.updateMany({ convertedToUserId: user._id }, { $set: changes }, { session });
 }
 
-/** Business name and alternate number for these clients, from each one's lead (picked as clientLeadFor picks it). */
+/** Business name, alternate number, and unified category for these clients, from each one's lead (picked as clientLeadFor picks it). */
 async function clientLeadExtras(userIds) {
   const leads = await leadModel
     .find({ convertedToUserId: { $in: userIds }, deletedAt: null })
     .sort(CLIENT_LEAD_ORDER)
-    .select("convertedToUserId businessName altPhone")
+    .select("convertedToUserId businessName altPhone status")
     .lean();
   const extras = new Map();
   for (const lead of leads) {
     const key = String(lead.convertedToUserId);
-    if (!extras.has(key)) extras.set(key, { businessName: lead.businessName || "", altPhone: lead.altPhone || "" });
+    if (!extras.has(key)) {
+      extras.set(key, {
+        businessName: lead.businessName || "",
+        altPhone: lead.altPhone || "",
+        category: lead.status || CONTACTED,
+        leadId: String(lead._id),
+      });
+    }
   }
   return extras;
 }

@@ -75,7 +75,7 @@ after(async () => {
   await db?.stop();
 });
 
-for (const status of ['Inquiry', 'Contacted', 'Positive', 'Active', 'Lazy', 'Tough', 'Negative', 'Unhappy', 'Won']) {
+for (const status of ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NotNow', 'Negative']) {
   test(`a ${status} lead gets a message on WhatsApp, and its stage stays`, async () => {
     const { _id } = await lead({ status });
     const draft = await open(_id);
@@ -174,7 +174,7 @@ test('the same lead can get a message again', async () => {
 });
 
 test('Both sends one mail and one WhatsApp, and a nameless lead loses only the greeting', async () => {
-  const both = await open((await lead({ email: 'ravi@example.test', status: 'Won' }))._id);
+  const both = await open((await lead({ email: 'ravi@example.test', status: 'Contacted' }))._id);
   assert.equal(both.defaultChannel, 'whatsapp', 'the popup opens on the action\'s Send via');
   assert.equal((await send(both, 'both')).data.status, 'sent');
   assert.equal(mails.length, 1); assert.equal(await Queue.countDocuments(), 1);
@@ -216,9 +216,9 @@ test('the timeline line is added once, under the current stage, and neither edit
     const form = new FormData(); form.append('action', 'editFollowUp'); form.append('followUpId', String(followUpId)); form.append('badge', badge); form.append('note', note);
     return nativeFetch(`${base}/admin/leads/${_id}`, { method: 'POST', headers: { Cookie: cookie() }, body: form }).then(async response => ({ status: response.status, ...await response.json() }));
   };
-  assert.equal((await edit(line._id, 'Positive', 'changed')).status, 400);
-  assert.equal((await edit(saved.followUps[0]._id, 'Positive', 'First call')).status, 200);
-  assert.equal((await stored(_id)).status, 'Positive', 'the last real follow-up still decides the stage');
+  assert.equal((await edit(line._id, 'NotNow', 'changed')).status, 400);
+  assert.equal((await edit(saved.followUps[0]._id, 'NotNow', 'First call')).status, 200);
+  assert.equal((await stored(_id)).status, 'NotNow', 'the last real follow-up still decides the stage');
 });
 
 test("Don't Send leaves no timeline line and nothing in the queue", async () => {

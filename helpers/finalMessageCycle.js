@@ -1,6 +1,6 @@
 const Lead = require('../models/leadModel');
 const { FinalMessage, Queue } = require('../whatsapp/src/models.js');
-const { DEAD, NEGATIVE, DEFAULT_CLIENT_BEHAVIOUR, leadStatusLabel } = require('./leadStatuses');
+const { DEAD, NEGATIVE, DEFAULT_CLIENT_CATEGORY, leadStatusLabel } = require('./leadStatuses');
 const { normalizePhone } = require('./whatsappQueue');
 
 // One rule for leads and clients. A cycle runs from its review until Dead, a reply decision or a stop.
@@ -8,8 +8,7 @@ const { normalizePhone } = require('./whatsappQueue');
 const RUNNING = ['review', 'queued', 'waiting'];
 const isRunning = row => Boolean(row) && (RUNNING.includes(row.status) || (row.status === 'replied' && !row.decision));
 
-// A lead's stage, or a client's current status.
-const currentStatus = lead => (lead.convertedToUserId ? lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR : lead.status);
+const currentStatus = lead => lead.status || DEFAULT_CLIENT_CATEGORY;
 
 /** Why this cycle no longer belongs to its person, or null while it still does. */
 function mismatch(lead, row) {

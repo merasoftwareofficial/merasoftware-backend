@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Lead = require('../models/leadModel');
 const { FinalMessage, Queue } = require('../whatsapp/src/models.js');
-const { CONTACTED, DEAD, INQUIRY, WON, leadStatusLabel } = require('./leadStatuses');
+const { CONTACTED, DEAD, INQUIRY, leadStatusLabel } = require('./leadStatuses');
 const { findLeadsByPhone } = require('./leadPhone');
 const { normalizePhone } = require('./whatsappQueue');
 const { onNumber } = require('./finalMessageCopies');
@@ -45,8 +45,8 @@ function blocked(lead, row) {
   if (!lead || lead.deletedAt) return 'Moved to Trash';
   if (normalizePhone(lead.phone) !== row.phone) return 'Phone number changed';
   if (row.subjectKind === 'client') {
-    if (lead.status !== WON || String(lead.convertedToUserId) !== String(row.clientId)) return 'Client link changed';
-    if (lead.clientBehaviour !== DEAD || (lead.clientBehaviourRevision || 0) !== (row.behaviourRevision || 0)) return `Status changed to ${leadStatusLabel(lead.clientBehaviour || 'Contacted')}`;
+    if (!lead.convertedToUserId || String(lead.convertedToUserId) !== String(row.clientId)) return 'Client link changed';
+    if (lead.status !== DEAD || (lead.clientBehaviourRevision || 0) !== (row.behaviourRevision || 0)) return `Status changed to ${leadStatusLabel(lead.status || 'Contacted')}`;
     return null;
   }
   if (lead.convertedToUserId) return 'Converted to client';
@@ -73,9 +73,8 @@ async function comeBackIfWrote(row) {
       { $set: { status: 'stopped', stoppedAt: now, stopReason: CAME_BACK, stopSource: 'came-back', cameBackAt: message.at, cameBackText: message.text } }, { session });
     if (!claimed.modifiedCount) return false;
     if (row.subjectKind === 'client') {
-      // Neutral is no saved value, as leadPhone.js clearClientDead leaves it; the line keeps the client's Won badge, as there.
-      const changed = await Lead.updateOne({ _id: lead._id, deletedAt: null, status: WON, convertedToUserId: row.clientId, clientBehaviour: DEAD, clientBehaviourRevision: lead.clientBehaviourRevision ? lead.clientBehaviourRevision : { $in: [null, 0] } },
-        { $unset: { clientBehaviour: 1 }, $inc: { clientBehaviourRevision: 1 }, $push: { followUps: timelineEntry(note(CONTACTED), WON, now) } }, { session });
+      const changed = await Lead.updateOne({ _id: lead._id, deletedAt: null, convertedToUserId: row.clientId, status: DEAD, clientBehaviourRevision: lead.clientBehaviourRevision ? lead.clientBehaviourRevision : { $in: [null, 0] } },
+        { $set: { status: CONTACTED }, $inc: { clientBehaviourRevision: 1 }, $push: { followUps: timelineEntry(note(CONTACTED), CONTACTED, now) } }, { session });
       if (!changed.modifiedCount) throw new Error('Client changed while coming back.');
       return true;
     }

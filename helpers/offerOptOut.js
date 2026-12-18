@@ -116,27 +116,15 @@ function formatEmailFooter(settings, url) {
 }
 
 async function unsubscribeLeadDocs(leads) {
-  const clientIds = [];
-  const leadIds = [];
+  const targetIds = [];
   let alreadyUnsubscribed = 0;
   for (const row of leads) {
-    if (row.convertedToUserId) {
-      if (row.clientBehaviour === UNSUBSCRIBED && !row.offerSubscribedAt) alreadyUnsubscribed += 1;
-      else clientIds.push(row._id);
-    } else {
-      if (row.status === UNSUBSCRIBED && !row.offerSubscribedAt) alreadyUnsubscribed += 1;
-      else leadIds.push(row._id);
-    }
+    if (row.status === UNSUBSCRIBED && !row.offerSubscribedAt) alreadyUnsubscribed += 1;
+    else targetIds.push(row._id);
   }
-  if (clientIds.length) {
+  if (targetIds.length) {
     await Lead.updateMany(
-      { _id: { $in: clientIds } },
-      { $set: { clientBehaviour: UNSUBSCRIBED, offerSubscribedAt: null } }
-    );
-  }
-  if (leadIds.length) {
-    await Lead.updateMany(
-      { _id: { $in: leadIds } },
+      { _id: { $in: targetIds } },
       { $set: { status: UNSUBSCRIBED, offerSubscribedAt: null } }
     );
   }
@@ -144,7 +132,7 @@ async function unsubscribeLeadDocs(leads) {
   if (allLeadIds.length) {
     await Target.deleteMany({ leadId: { $in: allLeadIds } });
   }
-  return { unsubscribedCount: clientIds.length + leadIds.length, alreadyUnsubscribed };
+  return { unsubscribedCount: targetIds.length, alreadyUnsubscribed };
 }
 
 async function unsubscribeByPhone(phone) {
@@ -153,7 +141,7 @@ async function unsubscribeByPhone(phone) {
   const candidates = await Lead.find({
     deletedAt: null,
     $or: [{ phone: { $nin: ['', null] } }, { altPhone: { $nin: ['', null] } }],
-  }).select('_id phone altPhone status clientBehaviour convertedToUserId offerSubscribedAt').lean();
+  }).select('_id phone altPhone status convertedToUserId offerSubscribedAt').lean();
   const matched = candidates.filter(lead => leadPhoneKeys(lead).includes(targetKey));
   return unsubscribeLeadDocs(matched);
 }
@@ -161,12 +149,12 @@ async function unsubscribeByPhone(phone) {
 async function unsubscribeByToken(token) {
   const claims = verifyUnsubscribeToken(token);
   const lead = await Lead.findOne({ _id: claims.leadId, deletedAt: null })
-    .select('_id email phone altPhone status clientBehaviour convertedToUserId offerSubscribedAt')
+    .select('_id email phone altPhone status convertedToUserId offerSubscribedAt')
     .lean();
   if (!lead) return { unsubscribedCount: 0, alreadyUnsubscribed: 0, found: false };
   const email = String(claims.email || lead.email || '').trim().toLowerCase();
   const extra = email
-    ? await Lead.find({ deletedAt: null, email }).select('_id status clientBehaviour convertedToUserId offerSubscribedAt').lean()
+    ? await Lead.find({ deletedAt: null, email }).select('_id status convertedToUserId offerSubscribedAt').lean()
     : [];
   const byId = new Map();
   for (const row of [lead, ...extra]) byId.set(String(row._id), row);

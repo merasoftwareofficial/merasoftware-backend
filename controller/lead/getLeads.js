@@ -1,5 +1,7 @@
 const leadModel = require("../../models/leadModel");
 const { LABELS, contactBlocks, reasonFor } = require("../../helpers/leadContactBlock");
+const { leadCategoryConfig } = require("../../helpers/leadStatuses");
+
 const { healOrphanedLeads } = require("../../helpers/leadClientLink");
 
 const getLeadsController = async (req, res) => {
@@ -14,7 +16,7 @@ const getLeadsController = async (req, res) => {
 
     const leads = await leadModel
       .find({ deletedAt: null })
-      .select("name nameFromWhatsapp businessName phone altPhone email source status proposalSentAt offerSubscribedAt convertedToUserId requestedByUserId clientBehaviour createdAt updatedAt")
+      .select("name nameFromWhatsapp businessName phone altPhone email source status proposalSentAt offerSubscribedAt convertedToUserId requestedByUserId createdAt updatedAt")
       .sort({ updatedAt: -1 })
       .lean();
 
@@ -29,6 +31,7 @@ const getLeadsController = async (req, res) => {
         const reason = reasonFor(lead, blocks);
         return reason ? { ...lead, contactBlock: { reason, label: LABELS[reason] } } : lead;
       }),
+      categoryConfig: leadCategoryConfig(),
       success: true,
       error: false,
     });

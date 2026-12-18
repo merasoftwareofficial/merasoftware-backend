@@ -5,7 +5,7 @@ const userModel = require("../../models/userModel");
 const GoogleDriveService = require("../../helpers/googleDriveService");
 const { isAccountEmail } = require("../../helpers/emailValidator");
 const offerTargetModel = require("../../models/offerTargetModel");
-const { CONTACTED, INQUIRY, NEGATIVE, NOT_NOW, OFFER_SUBSCRIPTION, UNSUBSCRIBED, WON, WRONG, DEAD, NAME_OPTIONAL_STATUSES, SELECTABLE_LEAD_STATUSES: ALLOWED_STATUSES, SELECTABLE_OFFER_STAGES, CLIENT_BEHAVIOURS, DEFAULT_CLIENT_BEHAVIOUR, MARKETABLE_CLIENT_BEHAVIOURS, leadStatusLabel } = require("../../helpers/leadStatuses");
+const { CONTACTED, INQUIRY, NEGATIVE, NOT_NOW, OFFER_SUBSCRIPTION, UNSUBSCRIBED, WON, WRONG, DEAD, NAME_OPTIONAL_STATUSES, SELECTABLE_LEAD_STATUSES: ALLOWED_STATUSES, SELECTABLE_OFFER_STAGES, CLIENT_CATEGORIES, DEFAULT_CLIENT_CATEGORY, MARKETABLE_CLIENT_CATEGORIES, leadStatusLabel } = require("../../helpers/leadStatuses");
 const { changeClientStatus } = require("../../helpers/clientStatus");
 const { reconcileCycle } = require("../../helpers/finalMessageCycle");
 const { clientStartReadiness } = require("../../helpers/clientFinalMessageReadiness");
@@ -64,7 +64,7 @@ const updateLeadController = async (req, res) => {
     }
 
     // Conversion locks account details, but follow-up notes remain available.
-    const isMatured = Boolean(lead.convertedToUserId) || lead.status === WON;
+    const isClientLead = Boolean(lead.convertedToUserId);
     const previousStatus = lead.status;
     if (action === "setBehaviour") {
       try {
@@ -75,15 +75,14 @@ const updateLeadController = async (req, res) => {
 
     if (action === "setOfferSubscription") {
       const subscribed = req.body.subscribed === true || req.body.subscribed === "true";
-      const isClientLead = Boolean(lead.convertedToUserId);
       if (subscribed) {
         if (isClientLead) {
-          const currentBehaviour = lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR;
-          if (currentBehaviour === UNSUBSCRIBED) {
-            lead.clientBehaviour = DEFAULT_CLIENT_BEHAVIOUR;
-          } else if (!MARKETABLE_CLIENT_BEHAVIOURS.includes(currentBehaviour)) {
+          const currentCategory = lead.status || DEFAULT_CLIENT_CATEGORY;
+          if (currentCategory === UNSUBSCRIBED) {
+            lead.status = DEFAULT_CLIENT_CATEGORY;
+          } else if (!MARKETABLE_CLIENT_CATEGORIES.includes(currentCategory)) {
             return res.status(409).json({
-              message: `This client is currently ${leadStatusLabel(currentBehaviour)}. Change their status to Neutral first before adding to Offer Subscription.`,
+              message: `This client is currently ${leadStatusLabel(currentCategory)}. Change their category to Neutral first before adding to Offer Subscription.`,
               error: true,
               success: false,
             });
@@ -91,7 +90,7 @@ const updateLeadController = async (req, res) => {
         } else {
           if ([NEGATIVE, DEAD, WRONG].includes(lead.status)) {
             return res.status(409).json({
-              message: `This lead is currently ${leadStatusLabel(lead.status)}. Change their status to Neutral first before adding to Offer Subscription.`,
+              message: `This lead is currently ${leadStatusLabel(lead.status)}. Change their category to Neutral first before adding to Offer Subscription.`,
               error: true,
               success: false,
             });
@@ -103,19 +102,19 @@ const updateLeadController = async (req, res) => {
         lead.offerSubscribedAt = lead.offerSubscribedAt || new Date();
         lead.followUps.push({
           note: "Added to Offer Subscription by admin",
-          badge: isClientLead ? (lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR) : lead.status,
+          badge: lead.status || DEFAULT_CLIENT_CATEGORY,
           date: new Date(),
           createdBy: req.userId,
           createdAt: new Date(),
         });
       } else {
         lead.offerSubscribedAt = null;
-        if (!isClientLead && lead.status === OFFER_SUBSCRIPTION) {
-          lead.status = String(lead.name || "").trim() ? CONTACTED : INQUIRY;
+        if (lead.status === OFFER_SUBSCRIPTION) {
+          lead.status = isClientLead ? DEFAULT_CLIENT_CATEGORY : (String(lead.name || "").trim() ? CONTACTED : INQUIRY);
         }
         lead.followUps.push({
           note: "Removed from Offer Subscription by admin",
-          badge: isClientLead ? (lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR) : lead.status,
+          badge: lead.status || DEFAULT_CLIENT_CATEGORY,
           date: new Date(),
           createdBy: req.userId,
           createdAt: new Date(),
@@ -152,22 +151,17 @@ const updateLeadController = async (req, res) => {
       if (offerSlug && !target) {
         return res.status(404).json({ message: "This person is not in that offer", error: true, success: false });
       }
-      // A client's line carries their current status, chosen the way a lead's stage is (helpers/clientStatus.js).
-      const clientFollowUp = Boolean(lead.convertedToUserId) && !target;
-      const clientBefore = lead.clientBehaviour || DEFAULT_CLIENT_BEHAVIOUR;
+      // A client's line carries their unified category, chosen the way a lead's stage is (helpers/clientStatus.js).
+      const clientFollowUp = isClientLead && !target;
+      const clientBefore = lead.status || DEFAULT_CLIENT_CATEGORY;
       if (target) {
         // A note may keep the offer's current stage, also one only the system sets (Reservation, Not Now: reservationStage.js).
         const allowed = target.stage === WON ? badge === WON : badge === target.stage || SELECTABLE_OFFER_STAGES.includes(badge);
         if (!allowed) return res.status(400).json({ message: "Please select a valid stage for this offer", error: true, success: false });
       } else if (clientFollowUp) {
-        // Won comes from a page opened before this form showed the status: a note that keeps the status.
-        // So does the current one, which may be Inquiry: only the system sets that, but a note may keep it.
-        if (badge !== WON && badge !== clientBefore && !CLIENT_BEHAVIOURS.includes(badge)) return res.status(400).json({ message: "Please select a valid status", error: true, success: false });
+        if (badge !== clientBefore && !CLIENT_CATEGORIES.includes(badge)) return res.status(400).json({ message: "Please select a valid category", error: true, success: false });
       } else {
-        if (isMatured && badge !== WON) {
-          return res.status(400).json({ message: "Matured stage cannot be changed", error: true, success: false });
-        }
-        if (!isMatured && badge !== lead.status && !ALLOWED_STATUSES.includes(badge)) {
+        if (badge !== lead.status && !ALLOWED_STATUSES.includes(badge)) {
           return res.status(400).json({
             message: "Please select a valid stage badge",
             error: true,
@@ -189,7 +183,7 @@ const updateLeadController = async (req, res) => {
 
       // Checked before the file uploads: a client entering Negative must be able to get the final message.
       if (clientFollowUp && badge === NEGATIVE && clientBefore !== NEGATIVE) {
-        const readiness = await clientStartReadiness({ ...lead.toObject(), clientBehaviour: NEGATIVE });
+        const readiness = await clientStartReadiness({ ...lead.toObject(), status: NEGATIVE });
         if (!readiness.ready) return res.status(409).json({ message: readiness.message, finalMessageReadiness: readiness, error: true, success: false });
       }
 
@@ -219,7 +213,7 @@ const updateLeadController = async (req, res) => {
         };
       }
 
-      if (clientFollowUp && badge !== WON && badge !== clientBefore) {
+      if (clientFollowUp && badge !== clientBefore) {
         try {
           const result = await changeClientStatus(lead._id, badge, req.userId, { note, attachment });
           const updated = await leadModel.findById(lead._id);
@@ -295,8 +289,8 @@ const updateLeadController = async (req, res) => {
           return res.status(400).json({ message: "Please select a valid stage for this offer", error: true, success: false });
         }
       } else {
-        if (isMatured && badgeChanged) {
-          return res.status(400).json({ message: "Historical stage cannot be changed for a matured lead", error: true, success: false });
+        if (isClientLead && badgeChanged) {
+          return res.status(400).json({ message: "Historical stage cannot be changed for a client", error: true, success: false });
         }
         if (badgeChanged && !ALLOWED_STATUSES.includes(badge)) {
           return res.status(400).json({
@@ -327,7 +321,7 @@ const updateLeadController = async (req, res) => {
       )[0];
       const isLatest = badgeChanged && latestFollowUp && String(latestFollowUp._id) === String(followUp._id);
       if (target && isLatest) target.stage = badge;
-      else if (!followUp.offerSlug && !isMatured && isLatest) lead.status = badge;
+      else if (!followUp.offerSlug && !isClientLead && isLatest) lead.status = badge;
 
       const savedLead = await lead.save();
       if (target && isLatest) await target.save();
