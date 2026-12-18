@@ -3,7 +3,6 @@ const orderModel = require("../../models/orderProductModel");
 const invoiceModel = require("../../models/invoiceModel");
 const transactionModel = require("../../models/transactionModel");
 const readClientActivity = require('../../helpers/clientActivity');
-const purgeExpiredGuests = require("../../helpers/purgeExpiredGuests");
 const { clientLeadExtras } = require("../../helpers/wonLead");
 const { ORDER_SUMMARY_FIELDS, PRODUCT_SUMMARY_FIELDS } = require("../../helpers/orderSummary");
 const { getOrderState, isPlanOrder, isServiceOrder, STATUS } = require("../../helpers/orderStatusEngine");
@@ -97,10 +96,6 @@ async function getAdminClients(req, res, dashboard = false) {
         success: false,
       });
     }
-
-    // Lazy purge, same pattern as controller/trash/getTrash.js: opening this
-    // list is what opportunistically cleans up expired guest accounts.
-    if (!dashboard) await purgeExpiredGuests();
 
     const clients = await userModel
       .find({ roles: "customer", deletedAt: null, isGuest: { $ne: true } })

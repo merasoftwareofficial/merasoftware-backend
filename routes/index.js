@@ -76,14 +76,10 @@ const getOrderDetails = require('../controller/order/getOrderDetails')
 const projectNodeController = require('../controller/order/projectNodeController')
 const stopServiceRenewal = require('../controller/order/stopServiceRenewal')
 const getCompatibleFeaturesController = require('../controller/product/getCompatibleFeatures')
-const getGuestSlidesController = require('../controller/welcomeBanner/getGuestSlidesController')
-const uploadGuestSlidesController = require('../controller/welcomeBanner/uploadGuestSlidesController')
 const getUserWelcomeController = require('../controller/welcomeBanner/getUserWelcomeController')
 const uploadUserWelcomeController = require('../controller/welcomeBanner/uploadUserWelcomeController')
-const updateGuestSlidesController = require('../controller/welcomeBanner/updateGuestSlidesController')
 const updateUserWelcomeController = require('../controller/welcomeBanner/updateUserWelcomeController')
 const deleteUserWelcomeController = require('../controller/welcomeBanner/deleteUserWelcomeController')
-const deleteGuestSlidesController = require('../controller/welcomeBanner/deleteGuestSlidesController')
 const submitUpdateRequest = require('../controller/user/submitUpdateRequest');
 const getUserUpdateRequests = require('../controller/user/getUserUpdateRequests');
 const getOrderUploads = require('../controller/order/getOrderUploads');
@@ -120,8 +116,6 @@ const createMessageTemplateController = require('../controller/admin/createMessa
 const updateMessageTemplateController = require('../controller/admin/updateMessageTemplate');
 const deleteMessageTemplateController = require('../controller/admin/deleteMessageTemplate');
 const createLeadController = require('../controller/lead/createLead');
-const guestLoginController = require('../controller/user/guestLogin');
-const guestDummyWalletCreditController = require('../controller/user/guestDummyWalletCredit');
 const getLeadsController = require('../controller/lead/getLeads');
 const getLeadDetailController = require('../controller/lead/getLeadDetail');
 const updateLeadController = require('../controller/lead/updateLead');
@@ -170,8 +164,6 @@ const {
 //user
 router.post("/signup", userSignUpController);
 router.get("/phone-countries", (req, res) => res.json({ success: true, error: false, data: require('../helpers/phoneNumber').PHONE_COUNTRIES }));
-router.post("/guest-login", guestLoginController);
-router.post("/guest/demo-wallet-credit", authToken, guestDummyWalletCreditController);
 
 router.get("/partner-customers", authToken, getPartnerCustomers);
 router.post("/signin", userSignInController);
@@ -433,12 +425,6 @@ router.post("/upload-banner", authToken, UploadBannerController)
 router.get("/get-banner", getBannersController)
 router.post("/update-banner/:id", authToken, updateBannerController)
 router.delete("/delete-banner", authToken, DeleteBannerController)
-
-// welcome banner
-router.get("/get-guest-slides", getGuestSlidesController)
-router.post("/upload-guest-slides", authToken, uploadGuestSlidesController)
-router.post("/update-guest-slides/:id", authToken, updateGuestSlidesController)
-router.delete("/delete-guest-slides/:id", authToken, deleteGuestSlidesController)
 
 // User Welcome Routes
 router.get("/get-user-welcome", getUserWelcomeController)

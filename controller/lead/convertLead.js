@@ -8,7 +8,6 @@ const {
   createClientAccount,
   upgradeMemberToClient,
 } = require("../../helpers/clientAccount");
-const { executeGuestCascadeDelete } = require("../../helpers/guestCascadeDelete");
 const { sendClientAccountCreatedEmail } = require("../../helpers/emailService");
 const { NO_MARKETING_STATUSES, behaviourFromStatus } = require("../../helpers/leadStatuses");
 const { hasConfirmedName } = require("../../helpers/leadName");
@@ -122,11 +121,10 @@ const convertLeadController = async (req, res) => {
     if (lead.reservationUserId && (!existingUser || String(existingUser._id) !== String(lead.reservationUserId))) {
       return res.status(409).json({ message: "This lead is linked to a reserving account. Restore that account's email before converting.", error: true, success: false });
     }
-    if (lead.reservationUserId && lead.guestUserId) return res.status(409).json({ message: "Review this linked account's guest access before converting.", error: true, success: false });
+    if (lead.reservationUserId && (!existingUser || String(existingUser._id) !== String(lead.reservationUserId))) {
+      return res.status(409).json({ message: "This lead is linked to a reserving account. Restore that account's email before converting.", error: true, success: false });
+    }
     if (existingUser) {
-      const isOwnGuest =
-        lead.guestUserId && String(existingUser._id) === String(lead.guestUserId);
-
       if (isUpgradeableMember(existingUser)) {
         if (!upgradeExisting) {
           return res.status(409).json({
@@ -137,7 +135,7 @@ const convertLeadController = async (req, res) => {
           });
         }
         memberToUpgrade = existingUser;
-      } else if (!isOwnGuest) {
+      } else {
         return res.status(409).json({
           message: "A user with this email already exists. Cannot convert.",
           error: true,
@@ -148,10 +146,10 @@ const convertLeadController = async (req, res) => {
 
     // One main phone = one person (merasoftware/src/docs/signup.md §3): an account already on this lead's number
     // is this person's account. A website member found by phone is upgraded, like one found by email; any other
-    // account on the number is a conflict, never a reason to make a second account. The lead's own guest doesn't count.
+    // account on the number is a conflict, never a reason to make a second account.
     let matchedByPhone = false;
     const phoneOwners = (await findAccountsByPhone(cleanPhone)).filter((user) => !user.isGuest
-      && String(user._id) !== String(lead.guestUserId || "") && String(user._id) !== String(existingUser?._id || "")
+      && String(user._id) !== String(existingUser?._id || "")
       && String(user._id) !== String(lead.reservationUserId || ""));
     if (phoneOwners.length) {
       const [owner] = phoneOwners;
@@ -176,21 +174,6 @@ const convertLeadController = async (req, res) => {
       matchedByPhone = true;
     }
 
-    // The lead's guest account goes away on convert, whether or not its email
-    // still matches the lead's (the lead's email may have been edited since).
-    if (lead.guestUserId) {
-      const guestResult = await executeGuestCascadeDelete(lead.guestUserId);
-      if (!guestResult.deleted && guestResult.reason === "active_chess_game") {
-        return res.status(409).json({
-          message: "This lead's guest account is in a live chess game. Convert again after the game ends.",
-          error: true,
-          success: false,
-        });
-      }
-      // Deleted, already gone, or no longer a guest: the link is stale either way.
-      lead.guestUserId = null;
-    }
-
     let clientUser;
     if (lead.reservationUserId) {
       // Account upgrade and lead conversion share the same commit as reservation ownership.
@@ -199,7 +182,7 @@ const convertLeadController = async (req, res) => {
         const actor = await userModel.findById(req.userId).session(session);
         const account = current && await userModel.findById(current.reservationUserId).session(session);
         if (!actor?.roles?.includes('admin') || actor.isActive === false || actor.deletedAt) throw new Error('Current admin access required');
-        if (!current || current.deletedAt || current.convertedToUserId || current.guestUserId
+        if (!current || current.deletedAt || current.convertedToUserId
           || !isUpgradeableMember(account) || account.isActive === false || current.email !== account.email
           || current.email !== cleanEmail || current.phone !== lead.phone) throw new Error('Lead or linked account changed. Refresh before converting.');
         const upgraded = await upgradeMemberToClient(account, { phone: cleanPhone, session });

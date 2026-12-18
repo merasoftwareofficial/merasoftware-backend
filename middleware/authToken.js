@@ -55,13 +55,11 @@ async function authToken(req, res, next) {
             });
         }
 
-        // Guest inactivity clock: only guests carry lastActivityAt.
         if (user.isGuest) {
-            userModel.updateOne(
-                { _id: req.userId },
-                { $set: { lastActivityAt: new Date() } }
-            ).catch((updateErr) => {
-                console.error("Failed to refresh guest lastActivityAt:", updateErr.message);
+            return res.status(401).json({
+                message: "Guest access has been discontinued. Please sign in with a registered account.",
+                error: true,
+                success: false
             });
         }
 
