@@ -29,9 +29,11 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
   await mongoose.connection.transaction(async (session) => {
     const request = await UpdateRequest.findById(requestId).session(session);
     if (!request) fail('Upload not found', 404);
-    // Plan uploads only (owner, 28 Oct 2026); project uploads keep no status.
     const order = await Order.findById(request.updatePlanId).select('isServicePlan serviceCurrentCycleStart serviceAccessUsedInCycle').session(session);
-    if (!order?.isServicePlan) fail('Status is kept for plan uploads only', 422);
+    if (!order) fail('Order not found', 404);
+    if (!order.isServicePlan && status === 'completed' && !auto) {
+      fail('One-time project uploads complete automatically at 100% progress', 422);
+    }
     if (!FROM[status].includes(request.status || 'pending')) {
       fail(auto ? 'already-moved' : `This upload is already ${String(request.status).replace('_', ' ')}`, 409);
     }
@@ -46,7 +48,7 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
     // A rejected plan upload did not do its job, so it gives its update back — only for the
     // cycle it was counted in (a later cycle's counter was already reset), and only once.
     let allowanceReturned = false;
-    if (status === 'rejected' && !request.allowanceReturnedAt) {
+    if (order.isServicePlan && status === 'rejected' && !request.allowanceReturnedAt) {
       const sameCycle = !order.serviceCurrentCycleStart || request.createdAt >= order.serviceCurrentCycleStart;
       if (sameCycle && Number(order.serviceAccessUsedInCycle || 0) > 0) {
         await Order.updateOne(
@@ -65,8 +67,7 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
   return result;
 }
 
-// Our team downloaded the upload: data is now under review. Quiet when it already moved on or is not a
-// plan upload.
+// Our team downloaded the upload: data is now under review. Quiet when it already moved on.
 async function markUnderReviewOnDownload(requestId, actorId) {
   try {
     return await setUploadStatus({ requestId, status: 'under_review', actorId, auto: true });
@@ -76,4 +77,21 @@ async function markUnderReviewOnDownload(requestId, actorId) {
   }
 }
 
-module.exports = { setUploadStatus, markUnderReviewOnDownload };
+/** Marks all open uploads on a One-Time project as completed when project progress reaches 100% (without firing plan.upload_completed). */
+async function completeProjectUploadsOnFinish(orderId, actorId = null) {
+  if (!orderId) return 0;
+  const now = new Date();
+  const res = await UpdateRequest.updateMany(
+    {
+      updatePlanId: orderId,
+      $or: [{ status: { $in: ['pending', 'under_review', 'in_progress', 'paused'] } }, { status: { $exists: false } }, { status: null }],
+    },
+    {
+      $set: { status: 'completed', completedAt: now },
+      $push: { statusHistory: { status: 'completed', note: 'Project reached 100% completion', by: actorId || null, auto: true, at: now } },
+    },
+  );
+  return Number(res?.modifiedCount || 0);
+}
+
+module.exports = { setUploadStatus, markUnderReviewOnDownload, completeProjectUploadsOnFinish };

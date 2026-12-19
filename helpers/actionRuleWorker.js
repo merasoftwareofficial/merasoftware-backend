@@ -1741,8 +1741,11 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     link: primaryLink,
     clientCredentials: String(clientCredentials || ''),
   };
-  const developerComment = rawDeveloperComment
+  const resolvedComment = rawDeveloperComment
     ? render(normalizePlaceholders(rawDeveloperComment), { ...baseValues, developerComment: '' }).trim()
+    : '';
+  const developerComment = resolvedComment
+    ? `**Important message from your developer:**\n${resolvedComment}`
     : '';
   return { ...baseValues, developerComment };
 }

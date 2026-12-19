@@ -86,7 +86,7 @@ async function uploadStatus(requestId, status, note, step, { emitAction = true }
   const request = await require('../models/updateRequestModel').findById(requestId).populate('userId', 'name email').lean();
   if (!request) return 'missing';
   const order = await orderModel.findById(request.updatePlanId).lean();
-  if (!order?.isServicePlan) return 'not-a-plan';
+  if (!order) return 'missing';
 
   const actionEvents = require('./actionEvents');
   if (stageAction) {
@@ -103,6 +103,7 @@ async function uploadStatus(requestId, status, note, step, { emitAction = true }
     await actionEvents.planUploadUpdated(order, requestId, status).catch(err => console.error('[action plan.upload_updated]', err.message));
   }
 
+  if (!order.isServicePlan) return 'project-handled';
   if (!event) return 'ignored';
   const trailHandlesStage = (stageAction && await actionEvents.hasActiveTrail(stageAction).catch(() => false))
     || hasLegacyUpdatedTrail;

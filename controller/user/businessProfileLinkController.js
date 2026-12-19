@@ -598,10 +598,18 @@ async function submitPublicBusinessProfileForm(req, res) {
       linkSet.submittedAt = now;
     }
     if (Object.keys(linkSet).length > 0) {
-      await BusinessProfileLink.updateOne(
+      const linkUpdate = await BusinessProfileLink.updateOne(
         { _id: link._id, status: 'active' },
         { $set: linkSet }
       );
+      if (allCompleted && Number(linkUpdate?.modifiedCount || 0) > 0) {
+        await require('../../helpers/actionEvents')
+          .clientFormLinkSubmitted(client, link, {
+            originSurface: 'Client',
+            platforms: savedPlatformNames,
+          })
+          .catch((err) => console.error('[action client.form_link_submitted]', err.message));
+      }
     }
 
     const platformSummaryNote = savedPlatformNames.length > 0 ? ` + ${savedPlatformNames.join(', ')}` : '';

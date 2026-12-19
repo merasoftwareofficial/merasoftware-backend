@@ -709,6 +709,18 @@ const ACTIONS = {
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
   },
+  'client.form_link_submitted': {
+    label: 'Client Form Link Completed (Profile / Platforms)',
+    folder: 'Login, Profile, Accounts & Support',
+    when: 'Fires once when a client fills and submits ALL requested Business Profile and/or Platform Credentials fields on a generated Form Link. Does NOT fire on partial saves or when fields are still pending. Notifies Admin (and/or Client).',
+    entityType: 'none',
+    trigger: true,
+    canStop: true,
+    actors: ACTORS_USER,
+    supportsScope: false,
+    baseDates: ['trigger_date'],
+    conditions: ALWAYS_ONLY,
+  },
   'client.account_created': {
     label: 'Client Account Created / Lead Converted',
     folder: 'Login, Profile, Accounts & Support',
@@ -1583,6 +1595,21 @@ const userProfileCompleted = (user, { originSurface = 'Client' } = {}) => {
   });
 };
 
+const clientFormLinkSubmitted = (user, link, { originSurface = 'Client', platforms = [] } = {}) => {
+  if (!user?._id || !link?._id) return Promise.resolve(false);
+  return emitAction('client.form_link_submitted', {
+    key: `client.form_link_submitted:${id(link._id)}`,
+    entityId: link._id,
+    clientId: user._id,
+    matchKeys: [`user:${id(user._id)}`],
+    details: {
+      ...(originSurface ? { originSurface } : {}),
+      linkId: id(link._id),
+      ...(Array.isArray(platforms) && platforms.length ? { platforms } : {}),
+    },
+  });
+};
+
 const accountUpdated = (user, { changeType = 'updated', originSurface = 'Admin' } = {}) => {
   if (!user?._id) return Promise.resolve(false);
   return emitAction('account.updated', {
@@ -1699,6 +1726,7 @@ module.exports = {
   userSignedUp,
   userProfileUpdated,
   userProfileCompleted,
+  clientFormLinkSubmitted,
   accountUpdated,
   ticketUpdated,
   previewUpdated,

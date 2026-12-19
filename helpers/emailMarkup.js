@@ -61,6 +61,7 @@ function resolveConditionals(template, text, sections) {
 function render(template, values = {}, blocks = {}, { plain = false } = {}) {
   const text = asObject(values); const sections = asObject(blocks);
   const conditional = resolveConditionals(protect(template), text, sections);
+  let droppedLine = false;
   const lines = conditional.split(/\r?\n/).flatMap(line => {
     let found = 0; let filled = 0;
     const output = line.replace(PLACEHOLDER, (_, key) => {
@@ -74,9 +75,11 @@ function render(template, values = {}, blocks = {}, { plain = false } = {}) {
       if (value) filled += 1;
       return (plain || RAW_MARKUP_KEYS.has(key)) ? value : escapeMarkup(value);
     });
-    return found && !filled && !plain ? [] : [output];
+    if (found && !filled && !plain) { droppedLine = true; return []; }
+    return [output];
   });
-  return restore(lines.join('\n'), !plain);
+  const joined = droppedLine ? lines.join('\n').replace(/\n{3,}/g, '\n\n') : lines.join('\n');
+  return restore(joined, !plain);
 }
 
 // A link already in the text, typed or as a detail like {{link}} that `values` will fill, is not added again.

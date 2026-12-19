@@ -61,6 +61,7 @@ const saveResponse = async (res, order, message, actorId, messageText = '') => {
   const lastNode = order.projectNodes?.at(-1);
   await require('../../helpers/actionEvents').projectStepUpdated(order, lastNode, { messageText });
   if (order.projectProgress >= 100) {
+    await require('../../helpers/uploadStatus').completeProjectUploadsOnFinish(order._id, actorId).catch(err => console.error('[project-node] completeProjectUploadsOnFinish:', err.message));
     await activateAfterProjectServices({ projectOrderId: order._id, actorId });
     await require('../../helpers/actionEvents').projectCompleted(order, { messageText, nodeTitle: lastNode?.title || '' });
   }
@@ -71,6 +72,7 @@ async function respondWithSavedNode(req, res, order, node, messageText = '') {
   let serviceActivationPending = false;
   await require('../../helpers/actionEvents').projectStepUpdated(order, node, { messageText });
   if (order.projectProgress >= 100) {
+    await require('../../helpers/uploadStatus').completeProjectUploadsOnFinish(order._id, req.userId).catch(err => console.error('[project-node] completeProjectUploadsOnFinish:', err.message));
     try { await activateAfterProjectServices({ projectOrderId: order._id, actorId: req.userId }); }
     catch (error) { serviceActivationPending = true; console.error('[project-node] Service activation pending:', error.message); }
     // Action rules (Reminder.md §4): "Project completed", once per completion round.

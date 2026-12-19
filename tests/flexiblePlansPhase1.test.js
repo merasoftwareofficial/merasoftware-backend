@@ -295,14 +295,38 @@ test('admin quotes a hidden flexible plan and starts it for a client with that k
   assert.equal(started.data.finalPrice, quoted.data.quote.firstPayment);
 });
 
-test('upload status is for plan uploads only; downloading a project upload changes nothing', async () => {
-  const project = await Order.collection.insertOne({ userId: client._id, isWebsiteProject: true });
-  const upload = await Request.create({ userId: client._id, updatePlanId: project.insertedId, files: [], instructions: [{ text: 'Project data' }] });
-  const refused = await call(`/admin/uploads/${upload._id}/status`, { body: { status: 'completed', note: 'x' } });
+test('one-time project uploads allow under_review/in_progress/paused/rejected, refuse manual completed, and auto-complete at 100%', async () => {
+  const { completeProjectUploadsOnFinish } = require('../helpers/uploadStatus');
+  const project = await Order.collection.insertOne({ userId: client._id, isWebsiteProject: true, isServicePlan: false });
+  const upload1 = await Request.create({ userId: client._id, updatePlanId: project.insertedId, files: [], instructions: [{ text: 'Project data 1' }] });
+  const upload2 = await Request.create({ userId: client._id, updatePlanId: project.insertedId, files: [], instructions: [{ text: 'Project data 2' }] });
+  const upload3 = await Request.create({ userId: client._id, updatePlanId: project.insertedId, files: [], instructions: [{ text: 'Project data 3 (bad)' }] });
+
+  // Manual completed is refused on One-Time projects
+  const refused = await call(`/admin/uploads/${upload1._id}/status`, { body: { status: 'completed', note: 'x' } });
   assert.equal(refused.status, 422);
-  assert.equal(await markUnderReviewOnDownload(upload._id, admin._id), null);
-  const stored = await Request.findById(upload._id).lean();
-  assert.deepEqual([stored.status, stored.statusHistory.length], ['pending', 0]);
+
+  // Download marks under_review; in_progress & paused work; Stop (rejected) works
+  const dl = await markUnderReviewOnDownload(upload1._id, admin._id);
+  assert.equal(dl?.status, 'under_review');
+  const prog = await call(`/admin/uploads/${upload1._id}/status`, { body: { status: 'in_progress', note: 'Starting' } });
+  assert.equal(prog.status, 200);
+  const paused = await call(`/admin/uploads/${upload1._id}/status`, { body: { status: 'paused', note: 'Need OTP' } });
+  assert.equal(paused.status, 200);
+  const stopped = await call(`/admin/uploads/${upload3._id}/status`, { body: { status: 'rejected', note: 'Wrong files' } });
+  assert.equal(stopped.status, 200);
+
+  // Reaching 100% auto-completes upload1 (paused) and upload2 (pending), while upload3 stays rejected
+  const modified = await completeProjectUploadsOnFinish(project.insertedId, admin._id);
+  assert.equal(modified, 2);
+  const [s1, s2, s3] = await Promise.all([
+    Request.findById(upload1._id).lean(),
+    Request.findById(upload2._id).lean(),
+    Request.findById(upload3._id).lean(),
+  ]);
+  assert.equal(s1.status, 'completed');
+  assert.equal(s2.status, 'completed');
+  assert.equal(s3.status, 'rejected');
 });
 
 test('order payloads carry the plan allowance from serviceAllowance.js', async () => {
