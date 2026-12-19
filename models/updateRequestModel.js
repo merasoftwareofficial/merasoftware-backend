@@ -56,7 +56,7 @@ const updateRequestSchema = new mongoose.Schema({
   }],
   status: {
     type: String,
-    enum: ['pending', 'in_progress', 'completed', 'rejected'],
+    enum: ['pending', 'under_review', 'in_progress', 'paused', 'completed', 'rejected'],
     default: 'pending'
   },
   assignedDeveloper: {
@@ -82,7 +82,7 @@ const updateRequestSchema = new mongoose.Schema({
   // Every status change by our team, oldest first, with the note the client sees
   // (helpers/uploadStatus.js). The client's own instructions stay in `instructions`.
   statusHistory: [{
-    status: { type: String, enum: ['in_progress', 'completed', 'rejected'] },
+    status: { type: String, enum: ['under_review', 'in_progress', 'paused', 'completed', 'rejected'] },
     note: { type: String, default: '', maxlength: 2000 },
     by: { type: mongoose.Schema.Types.ObjectId, ref: 'user' },
     auto: { type: Boolean, default: false },

@@ -16,7 +16,7 @@ const Request = require('../models/updateRequestModel');
 const PlanCategory = require('../models/servicePlanCategoryModel');
 const { EmailDraft, EmailHistory, EmailPolicy } = require('../models/emailControlModel');
 const { getOrderUploadHistory } = require('../helpers/orderUploadHistory');
-const { markInProgressOnDownload } = require('../helpers/uploadStatus');
+const { markUnderReviewOnDownload } = require('../helpers/uploadStatus');
 const { uploadAllowanceNow } = require('../helpers/serviceAllowance');
 
 const nativeFetch = global.fetch;
@@ -209,7 +209,7 @@ test('admin starts a plan for a client from the wallet; recorded payment needs v
   assert.equal((await call(`/admin/clients/${client._id}/service-plans`, { body: { planId: String(plan._id), purchase: 'monthly', tenureMonths: 1 } })).status, 400);
 });
 
-test('upload status: in progress on download, done, rejected gives the update back once', async () => {
+test('upload status: under review on download, in progress, done, rejected gives the update back once', async () => {
   const plan = await starterPlan();
   const order = await Order.findById((await walletBuy({ planId: String(plan._id), selectedBillingCycle: 'monthly', tenureMonths: 1 })).data.orderId);
   await Order.updateOne({ _id: order._id }, { $set: { serviceAccessUsedInCycle: 1, serviceAccessUsedTotal: 1 } });
@@ -218,13 +218,16 @@ test('upload status: in progress on download, done, rejected gives the update ba
     { userId: client._id, updatePlanId: order._id, files: [], instructions: [{ text: 'Wrong file' }] },
   ]);
 
-  await markInProgressOnDownload(first._id, admin._id);
-  assert.equal((await Request.findById(first._id).lean()).status, 'in_progress');
-  assert.equal(await markInProgressOnDownload(first._id, admin._id), null); // already moved: quiet
+  await markUnderReviewOnDownload(first._id, admin._id);
+  assert.equal((await Request.findById(first._id).lean()).status, 'under_review');
+  assert.equal(await markUnderReviewOnDownload(first._id, admin._id), null); // already moved: quiet
+  const inProg = await call(`/admin/uploads/${first._id}/status`, { body: { status: 'in_progress', note: 'Working on banner.' } });
+  assert.equal(inProg.status, 200, inProg.message);
   const done = await call(`/admin/uploads/${first._id}/status`, { body: { status: 'completed', note: 'Banner changed.' } });
   assert.equal(done.status, 200, done.message);
   assert.equal((await call(`/admin/uploads/${first._id}/status`, { body: { status: 'rejected', note: 'x' } })).status, 409);
-  assert.equal((await mailFor(`plan-upload:${first._id}:2`))?.event, 'plan.upload.completed');
+  assert.equal((await mailFor(`plan-upload:${first._id}:2`))?.event, 'plan.upload.in_progress');
+  assert.equal((await mailFor(`plan-upload:${first._id}:3`))?.event, 'plan.upload.completed');
 
   assert.equal((await call(`/admin/uploads/${second._id}/status`, { body: { status: 'rejected' } })).status, 400); // reason required
   const rejected = await call(`/admin/uploads/${second._id}/status`, { body: { status: 'rejected', note: 'The file is empty, please send it again.' } });
@@ -235,7 +238,11 @@ test('upload status: in progress on download, done, rejected gives the update ba
   const history = await getOrderUploadHistory(order._id);
   const shown = history.find((row) => row.id === String(first._id));
   assert.equal(shown.isPlanUpload, true);
-  assert.deepEqual(shown.statusHistory.map((h) => [h.status, h.note, h.auto]), [['in_progress', '', true], ['completed', 'Banner changed.', false]]);
+  assert.deepEqual(shown.statusHistory.map((h) => [h.status, h.note, h.auto]), [
+    ['under_review', '', true],
+    ['in_progress', 'Working on banner.', false],
+    ['completed', 'Banner changed.', false],
+  ]);
   assert.equal(history.find((row) => row.id === String(second._id)).allowanceReturned, true);
 });
 
@@ -293,7 +300,7 @@ test('upload status is for plan uploads only; downloading a project upload chang
   const upload = await Request.create({ userId: client._id, updatePlanId: project.insertedId, files: [], instructions: [{ text: 'Project data' }] });
   const refused = await call(`/admin/uploads/${upload._id}/status`, { body: { status: 'completed', note: 'x' } });
   assert.equal(refused.status, 422);
-  assert.equal(await markInProgressOnDownload(upload._id, admin._id), null);
+  assert.equal(await markUnderReviewOnDownload(upload._id, admin._id), null);
   const stored = await Request.findById(upload._id).lean();
   assert.deepEqual([stored.status, stored.statusHistory.length], ['pending', 0]);
 });

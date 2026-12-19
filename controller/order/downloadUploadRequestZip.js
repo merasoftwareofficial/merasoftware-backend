@@ -110,11 +110,11 @@ const downloadUploadRequestZip = async (req, res) => {
     await archive.finalize();
     await drained;
 
-    // Only our team's finished download clears it, marks plan uploads In Progress, and fires
+    // Only our team's finished download clears it, marks plan uploads Under Review, and fires
     // the unified upload.downloaded trigger once. A failed zip, repeat download, or client copy does not.
     if (req.userRole === "admin") {
-      await require("../../helpers/uploadStatus").markInProgressOnDownload(requestId, req.userId)
-        .catch((error) => console.error("Could not mark upload in progress:", error.message));
+      await require("../../helpers/uploadStatus").markUnderReviewOnDownload(requestId, req.userId)
+        .catch((error) => console.error("Could not mark upload under review:", error.message));
       const claimed = await updateRequestModel.findOneAndUpdate(
         { _id: requestId, firstDownloadedAt: null },
         { $set: { awaitingFirstDownload: false, firstDownloadedAt: new Date() } },

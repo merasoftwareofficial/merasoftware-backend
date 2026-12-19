@@ -1,20 +1,26 @@
 // SSOT for the status of one client upload (merasoftware/src/docs/plan.md §4 "Plan communication"):
-//   pending -> in_progress -> completed
-//   pending | in_progress -> rejected  (the reason is required; a plan upload gives its update back)
-// Done and rejected are final. Every change is kept in statusHistory with the note the client sees,
+//   pending -> under_review -> in_progress <-> paused -> completed | rejected
+// Done and rejected (Stopped) are final. Every change is kept in statusHistory with the note the client sees,
 // and the client is told (helpers/servicePlanNotifications.js).
 //
-// In progress is also set automatically the first time our team downloads the upload
-// (downloadUploadRequestZip.js), because that is when work starts.
+// Under review is set automatically the first time our team downloads the upload
+// (downloadUploadRequestZip.js); In progress, Pause, Done, and Stop (rejected) are controlled manually by Admin.
 const mongoose = require('mongoose');
 const UpdateRequest = require('../models/updateRequestModel');
 const Order = require('../models/orderProductModel');
+const { getDownloadableFiles } = require('./orderUploadHistory');
 
-const FROM = { in_progress: ['pending'], completed: ['pending', 'in_progress'], rejected: ['pending', 'in_progress'] };
+const FROM = {
+  under_review: ['pending'],
+  in_progress: ['pending', 'under_review', 'paused'],
+  paused: ['in_progress'],
+  completed: ['pending', 'under_review', 'in_progress', 'paused'],
+  rejected: ['pending', 'under_review', 'in_progress', 'paused'],
+};
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 
 async function setUploadStatus({ requestId, status, note = '', actorId = null, auto = false }) {
-  if (!FROM[status]) fail('Choose In progress, Done or Rejected');
+  if (!FROM[status]) fail('Choose Under review, In progress, Pause, Done or Stop');
   if (typeof note !== 'string' || note.trim().length > 2000) fail('The note can be at most 2000 characters');
   const cleanNote = note.trim();
   if (status === 'rejected' && !cleanNote) fail('Write the reason, so the client knows what to send again');
@@ -28,6 +34,9 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
     if (!order?.isServicePlan) fail('Status is kept for plan uploads only', 422);
     if (!FROM[status].includes(request.status || 'pending')) {
       fail(auto ? 'already-moved' : `This upload is already ${String(request.status).replace('_', ' ')}`, 409);
+    }
+    if (!auto && (request.status || 'pending') === 'pending' && status === 'in_progress' && getDownloadableFiles(request.files).length > 0 && !request.firstDownloadedAt) {
+      fail('Download the uploaded files first', 400);
     }
     const now = new Date();
     request.status = status;
@@ -52,19 +61,19 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
     await request.save({ session });
     result = { requestId: String(request._id), status, note: cleanNote, step: request.statusHistory.length, allowanceReturned };
   });
-  require('./servicePlanNotifications').notifyUploadStatus(result.requestId, status, result.note, result.step, { emitAction: !auto });
+  require('./servicePlanNotifications').notifyUploadStatus(result.requestId, status, result.note, result.step, { emitAction: !auto, auto });
   return result;
 }
 
-// Our team downloaded the upload: work has started. Quiet when it already moved on or is not a
+// Our team downloaded the upload: data is now under review. Quiet when it already moved on or is not a
 // plan upload.
-async function markInProgressOnDownload(requestId, actorId) {
+async function markUnderReviewOnDownload(requestId, actorId) {
   try {
-    return await setUploadStatus({ requestId, status: 'in_progress', actorId, auto: true });
+    return await setUploadStatus({ requestId, status: 'under_review', actorId, auto: true });
   } catch (error) {
     if (error.statusCode === 409 || error.statusCode === 422) return null;
     throw error;
   }
 }
 
-module.exports = { setUploadStatus, markInProgressOnDownload };
+module.exports = { setUploadStatus, markUnderReviewOnDownload };

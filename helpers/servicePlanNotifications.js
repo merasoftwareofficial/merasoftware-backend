@@ -71,18 +71,43 @@ async function cyclePaid(orderId, invoice) {
 }
 
 const UPLOAD_EVENTS = { in_progress: 'plan.upload.in_progress', completed: 'plan.upload.completed', rejected: 'plan.upload.rejected' };
+const UPLOAD_STAGE_ACTION = {
+  in_progress: 'plan.upload_in_progress',
+  paused: 'plan.upload_paused',
+  completed: 'plan.upload_completed',
+  rejected: 'plan.upload_rejected',
+};
 
 // One message per status change; `step` is the change's position in the upload's statusHistory.
 async function uploadStatus(requestId, status, note, step, { emitAction = true } = {}) {
   const event = UPLOAD_EVENTS[status];
-  if (!event) return 'ignored';
+  const stageAction = UPLOAD_STAGE_ACTION[status];
+  if (!event && !stageAction) return 'ignored';
   const request = await require('../models/updateRequestModel').findById(requestId).populate('userId', 'name email').lean();
   if (!request) return 'missing';
   const order = await orderModel.findById(request.updatePlanId).lean();
   if (!order?.isServicePlan) return 'not-a-plan';
-  if (emitAction) {
-    await require('./actionEvents').planUploadUpdated(order, requestId, status).catch(err => console.error('[action plan.upload_updated]', err.message));
+
+  const actionEvents = require('./actionEvents');
+  if (stageAction) {
+    await actionEvents.planUploadStage(order, requestId, status, {
+      originSurface: 'Admin',
+      note,
+      step,
+    }).catch(err => console.error(`[action ${stageAction}]`, err.message));
   }
+  const hasLegacyUpdatedTrail = emitAction
+    ? await actionEvents.hasActiveTrail('plan.upload_updated').catch(() => false)
+    : false;
+  if (hasLegacyUpdatedTrail) {
+    await actionEvents.planUploadUpdated(order, requestId, status).catch(err => console.error('[action plan.upload_updated]', err.message));
+  }
+
+  if (!event) return 'ignored';
+  const trailHandlesStage = (stageAction && await actionEvents.hasActiveTrail(stageAction).catch(() => false))
+    || hasLegacyUpdatedTrail;
+  if (trailHandlesStage) return 'trail-active';
+
   return sendPlanMail(event, `plan-upload:${requestId}:${step}`, request, order, note);
 }
 

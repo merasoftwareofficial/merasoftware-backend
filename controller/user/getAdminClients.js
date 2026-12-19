@@ -134,10 +134,17 @@ async function getAdminClients(req, res, dashboard = false) {
         return res.status(400).json({ success: false, message: 'Valid month boundaries required' });
       }
       const active = enrichedClients.filter(client => (client.status || 'active').toLowerCase() === 'active').length;
+      const recentBase = [...enrichedClients]
+        .sort((a, b) => new Date(b.latestActivityAt || b.createdAt || 0) - new Date(a.latestActivityAt || a.createdAt || 0))
+        .slice(0, 6);
+      const recentExtras = await clientLeadExtras(recentBase.map((client) => client._id));
       data = {
         total: enrichedClients.length, active, inactive: enrichedClients.length - active,
         joinedThisMonth: enrichedClients.filter(client => client.createdAt && new Date(client.createdAt) >= start && new Date(client.createdAt) < end).length,
-        recentClients: [...enrichedClients].sort((a, b) => new Date(b.latestActivityAt || b.createdAt || 0) - new Date(a.latestActivityAt || a.createdAt || 0)).slice(0, 6),
+        recentClients: recentBase.map((client) => ({
+          ...client,
+          ...(recentExtras.get(client._id.toString()) || {}),
+        })),
       };
     }
     res.json({

@@ -2164,7 +2164,8 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
 
 const ORDER_SYNC_ACTIONS = new Set([
   'plan.started', 'package.purchased', 'project.created', 'project.step_updated',
-  'plan.work_updated', 'plan.upload_updated', 'plan.expired',
+  'plan.work_updated', 'plan.upload_in_progress', 'plan.upload_paused',
+  'plan.upload_completed', 'plan.upload_rejected', 'plan.upload_updated', 'plan.expired',
   'order.upi_pending', 'plan.payment_rejected', 'payment.received',
 ]);
 

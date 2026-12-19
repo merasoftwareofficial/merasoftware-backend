@@ -436,12 +436,21 @@ const ACTIONS = {
     baseDates: ['trigger_date', 'deadline_date', 'due_date'],
     conditions: PLAN_ACTIVE_CONDITIONS,
     systemActions: CRM_FLOW_ACTIONS,
-    defaultStopOn: ['upload.downloaded', 'plan.upload_updated', 'project.step_updated', 'project.completed'],
+    defaultStopOn: [
+      'upload.downloaded',
+      'plan.upload_in_progress',
+      'plan.upload_paused',
+      'plan.upload_completed',
+      'plan.upload_rejected',
+      'plan.upload_updated',
+      'project.step_updated',
+      'project.completed',
+    ],
   },
   'upload.downloaded': {
     label: 'Client Uploaded Data Downloaded (by Admin / Team)',
     folder: 'Data Uploads & Documents',
-    when: 'Fires once when an admin/team member first downloads a client\'s uploaded files ZIP (works for One-Time packages, custom projects, and Monthly plans). Does NOT fire on client self-downloads, failed downloads, or repeat downloads. Use it to notify the client that work has started, start team follow-up reminders, or stop pending-processing reminders.',
+    when: 'Fires once when an admin/team member first downloads a client\'s uploaded files ZIP (works for One-Time packages, custom projects, and Monthly plans). Does NOT fire on client self-downloads, failed downloads, or repeat downloads. For Monthly plans and packages, this also moves the upload to Under Review.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
@@ -452,12 +461,79 @@ const ACTIONS = {
     baseDates: ['trigger_date', 'deadline_date', 'due_date'],
     conditions: PLAN_ACTIVE_CONDITIONS,
     systemActions: CRM_FLOW_ACTIONS,
-    defaultStopOn: ['project.step_updated', 'project.completed', 'plan.work_updated', 'plan.upload_updated'],
+    defaultStopOn: [
+      'plan.upload_in_progress',
+      'plan.upload_paused',
+      'plan.upload_completed',
+      'plan.upload_rejected',
+      'project.step_updated',
+      'project.completed',
+      'plan.work_updated',
+      'plan.upload_updated',
+    ],
+  },
+  'plan.upload_in_progress': {
+    label: 'Plan / Monthly Package Work Started (In Progress)',
+    folder: 'Data Uploads & Documents',
+    when: 'Fires when an admin manually clicks Mark in progress (or resumes from Paused) on a Monthly Plan or Monthly Package upload. Stops Under Review / Download / Paused reminders and notifies the client with optional {{developerComment}}.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    canStop: true,
+    supportsScope: true,
+    supportsLimit: true,
+    baseDates: ['expiry_date', 'trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: PLAN_ACTIONS,
+    defaultStopOn: ['plan.upload_paused', 'plan.upload_completed', 'plan.upload_rejected', 'plan.upload_updated'],
+  },
+  'plan.upload_paused': {
+    label: 'Plan / Monthly Package Work Paused',
+    folder: 'Data Uploads & Documents',
+    when: 'Fires when an admin pauses work on an in-progress Monthly Plan or Monthly Package upload (e.g. waiting for OTP or client info). Stops In Progress reminders and sends the universal pause message with {{developerComment}}.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    canStop: true,
+    supportsScope: true,
+    supportsLimit: true,
+    baseDates: ['expiry_date', 'trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: PLAN_ACTIONS,
+    defaultStopOn: ['plan.upload_in_progress', 'plan.upload_completed', 'plan.upload_rejected', 'plan.upload_updated'],
+  },
+  'plan.upload_completed': {
+    label: 'Plan / Monthly Package Update Completed (Done)',
+    folder: 'Data Uploads & Documents',
+    when: 'Fires when an admin manually marks a Monthly Plan or Monthly Package upload as Completed (Done). Stops In Progress / Under Review reminders and notifies the client that their update is complete.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    canStop: true,
+    supportsScope: true,
+    supportsLimit: true,
+    baseDates: ['expiry_date', 'trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: PLAN_ACTIONS,
+  },
+  'plan.upload_rejected': {
+    label: 'Plan / Monthly Package Upload Rejected',
+    folder: 'Data Uploads & Documents',
+    when: 'Fires when an admin rejects a Monthly Plan or Monthly Package upload with a reason (returning that update slot to the client). Stops Under Review / In Progress reminders and notifies the client to re-upload.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    canStop: true,
+    supportsScope: true,
+    supportsLimit: true,
+    baseDates: ['expiry_date', 'trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: PLAN_ACTIONS,
   },
   'plan.upload_updated': {
-    label: 'Upload Status Changed (by Admin)',
+    label: 'Upload Status Changed (by Admin — All Stages)',
     folder: 'Data Uploads & Documents',
-    when: 'Fires when an admin manually changes a Monthly Plan upload\'s status (In Progress, Completed, or Rejected). Does NOT fire automatically on ZIP download.',
+    when: 'Legacy/combined trigger: fires whenever an admin manually changes a Monthly Plan upload\'s status (Under Review, In Progress, Completed, or Rejected). Prefer the stage-specific triggers above for per-stage start/stop control.',
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
@@ -1202,6 +1278,27 @@ const planWorkUpdated = (order, entryId) => {
   });
 };
 
+const UPLOAD_STAGE_EVENT = Object.freeze({
+  in_progress: 'plan.upload_in_progress',
+  paused: 'plan.upload_paused',
+  completed: 'plan.upload_completed',
+  rejected: 'plan.upload_rejected',
+});
+
+const planUploadStage = (order, requestId, status, { originSurface = 'Admin', note = '', step = null } = {}) => {
+  const action = UPLOAD_STAGE_EVENT[status];
+  if (!order?._id || !action) return Promise.resolve(false);
+  const stepSuffix = step != null ? `:${step}` : '';
+  return emitAction(action, {
+    key: `${action}:${id(requestId)}${stepSuffix}`,
+    entityId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    orderId: order._id,
+    matchKeys: [`order:${id(order._id)}`],
+    details: { status, originSurface, ...(note ? { developerComment: note } : {}) },
+  });
+};
+
 const planUploadUpdated = (order, requestId, status) => {
   if (!order?._id) return Promise.resolve(false);
   return emitAction('plan.upload_updated', {
@@ -1582,6 +1679,7 @@ module.exports = {
   invoiceManualReminder,
   planRequested,
   planWorkUpdated,
+  planUploadStage,
   planUploadUpdated,
   planPaymentRejected,
   planPurchased,

@@ -2799,13 +2799,13 @@ test('orderHasUpload SSOT detects actual UpdateRequest on One-Time projects and 
   assert.notEqual(fresh.projectDeactivated, true);
 });
 
-test('upload.downloaded fires for One-Time & Monthly, stops upload.completed admin reminder, and markInProgressOnDownload does not double-fire plan.upload_updated', async () => {
+test('upload.downloaded fires for One-Time & Monthly, stops upload.completed admin reminder, and markUnderReviewOnDownload does not double-fire plan.upload_updated', async () => {
   const Order = require('../models/orderProductModel');
   const UpdateRequest = require('../models/updateRequestModel');
   const Run = require('../models/communicationReminderRunModel');
   const { ACTIONS, uploadCompleted, uploadDownloaded } = require('../helpers/actionEvents');
   const { createTrail } = require('../helpers/communicationTrails');
-  const { markInProgressOnDownload, setUploadStatus } = require('../helpers/uploadStatus');
+  const { markUnderReviewOnDownload, setUploadStatus } = require('../helpers/uploadStatus');
   const { uploadStatus } = require('../helpers/servicePlanNotifications');
 
   assert.equal(ACTIONS['upload.downloaded'].entityType, 'order');
@@ -2900,14 +2900,29 @@ test('upload.downloaded fires for One-Time & Monthly, stops upload.completed adm
   });
 
   const ActionEvent = require('../models/communicationActionEventModel');
-  await markInProgressOnDownload(monthlyUpload._id, admin._id);
+  await markUnderReviewOnDownload(monthlyUpload._id, admin._id);
   await new Promise(r => setTimeout(r, 40));
   await worker.processActionRules(new Date(Date.now() + 3000));
+  assert.equal((await UpdateRequest.findById(monthlyUpload._id).lean()).status, 'under_review');
   assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_updated' }), 0);
+
+  const inProgRes = await setUploadStatus({ requestId: monthlyUpload._id, status: 'in_progress', note: 'Starting work', actorId: admin._id });
+  await uploadStatus(monthlyUpload._id, 'in_progress', 'Starting work', inProgRes.step);
+  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_in_progress' }), 1);
+
+  const pauseRes = await setUploadStatus({ requestId: monthlyUpload._id, status: 'paused', note: 'Need OTP', actorId: admin._id });
+  await uploadStatus(monthlyUpload._id, 'paused', 'Need OTP', pauseRes.step);
+  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_paused' }), 1);
+  const pauseEvent = await ActionEvent.findOne({ action: 'plan.upload_paused' }).lean();
+  assert.equal(pauseEvent.details.developerComment, 'Need OTP');
+
+  const resumeRes = await setUploadStatus({ requestId: monthlyUpload._id, status: 'in_progress', note: 'Resuming', actorId: admin._id });
+  await uploadStatus(monthlyUpload._id, 'in_progress', 'Resuming', resumeRes.step);
+  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_in_progress' }), 2);
 
   const manualRes = await setUploadStatus({ requestId: monthlyUpload._id, status: 'completed', note: 'Done', actorId: admin._id });
   await uploadStatus(monthlyUpload._id, 'completed', 'Done', manualRes.step);
   await worker.processActionRules(new Date(Date.now() + 4000));
-  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_updated' }), 1);
+  assert.equal(await ActionEvent.countDocuments({ action: 'plan.upload_completed' }), 1);
   assert.equal(sent.at(-1).mail.values.package, 'Monthly Care');
 });
