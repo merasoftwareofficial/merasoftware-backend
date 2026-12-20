@@ -300,6 +300,32 @@ const ACTIONS = {
     conditions: ALWAYS_ONLY,
     systemActions: CRM_FLOW_ACTIONS,
   },
+  'project.upgrade_started': {
+    label: 'Complimentary Upgrade Started',
+    folder: 'Projects, Plans & Packages',
+    when: 'Fires when an admin starts a complimentary upgrade on a completed project.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    supportsScope: true,
+    baseDates: ['trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: CRM_FLOW_ACTIONS,
+    defaultStopOn: ['project.upgrade_completed'],
+  },
+  'project.upgrade_completed': {
+    label: 'Complimentary Upgrade Completed',
+    folder: 'Projects, Plans & Packages',
+    when: 'Fires when an admin marks a complimentary upgrade as completed.',
+    entityType: 'order',
+    trigger: true,
+    actors: ACTORS_ADMIN,
+    supportsScope: true,
+    baseDates: ['trigger_date'],
+    conditions: ALWAYS_ONLY,
+    systemActions: CRM_FLOW_ACTIONS,
+    canStop: ['project.upgrade_started'],
+  },
   'preview.updated': {
     label: 'Website preview updated or shared',
     folder: 'Projects, Plans & Packages',
@@ -1383,15 +1409,49 @@ const projectDeactivated = (order, { deactivationReason = '' } = {}) => {
   });
 };
 
-const projectUpgraded = (order, stage = 'offer') => {
+const upgradeEventDetails = (stage, upgrade) => ({
+  stage,
+  ...(upgrade?._id ? { upgradeId: String(upgrade._id) } : {}),
+  ...(upgrade?.upgradeNumber ? { upgradeNumber: upgrade.upgradeNumber } : {}),
+  ...(upgrade?.workType ? { workType: upgrade.workType } : {}),
+  ...(Array.isArray(upgrade?.services) ? { services: upgrade.services } : {}),
+});
+
+const projectUpgraded = (order, stage = 'offer', upgrade = null) => {
   if (!order?._id) return Promise.resolve(false);
   return emitAction('project.upgraded', {
-    key: `project.upgraded:${id(order._id)}:${stage}:${Date.now()}`,
+    key: `project.upgraded:${id(order._id)}:${stage}:${upgrade?._id ? id(upgrade._id) : Date.now()}`,
     entityId: order._id,
     clientId: order.userId?._id || order.userId || null,
     orderId: order._id,
     matchKeys: [`order:${id(order._id)}`],
-    details: { stage },
+    details: upgradeEventDetails(stage, upgrade),
+  });
+};
+
+const projectUpgradeStarted = (order, upgrade) => {
+  if (!order?._id || !upgrade?._id) return Promise.resolve(false);
+  return emitAction('project.upgrade_started', {
+    key: `project.upgrade_started:${id(order._id)}:${id(upgrade._id)}`,
+    entityId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    orderId: order._id,
+    matchKeys: [`order:${id(order._id)}`],
+    details: upgradeEventDetails('started', upgrade),
+    occurredAt: upgrade.startedAt || new Date(),
+  });
+};
+
+const projectUpgradeCompleted = (order, upgrade) => {
+  if (!order?._id || !upgrade?._id) return Promise.resolve(false);
+  return emitAction('project.upgrade_completed', {
+    key: `project.upgrade_completed:${id(order._id)}:${id(upgrade._id)}`,
+    entityId: order._id,
+    clientId: order.userId?._id || order.userId || null,
+    orderId: order._id,
+    matchKeys: [`order:${id(order._id)}`],
+    details: upgradeEventDetails('completed', upgrade),
+    occurredAt: upgrade.completedAt || new Date(),
   });
 };
 
@@ -1713,6 +1773,8 @@ module.exports = {
   projectCancelled,
   projectDeactivated,
   projectUpgraded,
+  projectUpgradeStarted,
+  projectUpgradeCompleted,
   projectStepUpdated,
   installmentDue,
   packagePurchased,

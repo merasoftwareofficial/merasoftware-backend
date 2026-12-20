@@ -87,6 +87,7 @@ async function uploadStatus(requestId, status, note, step, { emitAction = true }
   if (!request) return 'missing';
   const order = await orderModel.findById(request.updatePlanId).lean();
   if (!order) return 'missing';
+  if (!order.isServicePlan && request.upgradeId) return 'upgrade-handled';
 
   const actionEvents = require('./actionEvents');
   if (stageAction) {

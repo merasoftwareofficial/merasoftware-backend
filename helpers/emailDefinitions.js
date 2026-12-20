@@ -88,10 +88,37 @@ const graceValues = (order, invoice = null, dueDate = null) => resolveGraceMessa
   dueDate: dueDate || invoice?.dueDate || order?.installments?.find(item => item?.paymentStatus !== 'paid')?.dueDate || order?.serviceNextBillingDate || null,
   formatDate: day,
 });
-const UPGRADE_LINK = detail('Project page link', 'https://app.merasoftware.com/project-details/123', 'The customer’s own project page');
-function upgradeMail(user, order) {
+const UPGRADE_LINK = detail('Upgrade page link', 'https://app.merasoftware.com/project-details/123/upgrades/456', 'Direct link to this complimentary upgrade page');
+const WORK_TYPE_VAR = detail('Work type', 'UI & Backend', 'UI, Backend, or UI & Backend');
+const UPGRADE_SERVICES_VAR = detail('Services included', '• Faster loading\n• New header', 'Line-by-line list of upgrade services');
+const UPGRADE_DURATION_VAR = detail('Duration', '2h 15m', 'Total time taken to complete the upgrade');
+const UPGRADE_WORK_TYPE_LABELS = { ui: 'UI', backend: 'Backend', ui_and_backend: 'UI & Backend' };
+function formatUpgradeDuration(startedAt, completedAt) {
+  if (!startedAt || !completedAt) return '';
+  const mins = Math.max(0, Math.floor((new Date(completedAt).getTime() - new Date(startedAt).getTime()) / 60000));
+  if (mins < 1) return 'Less than a minute';
+  const days = Math.floor(mins / (60 * 24));
+  const hours = Math.floor((mins % (60 * 24)) / 60);
+  const rem = mins % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (rem > 0 && days === 0) parts.push(`${rem}m`);
+  return parts.join(' ') || 'Less than a minute';
+}
+function upgradeMail(user, order, upgrade = null) {
   if (!user?.email && !user?.phone) return null;
-  return { to: user.email ? [user.email] : [], phone: user.phone, values: { name: text(user.name), project: getOrderDisplayName(order, 'project'), link: projectPage(order) } };
+  const upgradeLink = upgrade?._id
+    ? link(process.env.FORNTEND_URL, `/project-details/${order._id}/upgrades/${upgrade._id}`)
+    : projectPage(order);
+  const workType = UPGRADE_WORK_TYPE_LABELS[upgrade?.workType] || 'UI & Backend';
+  const services = Array.isArray(upgrade?.services) ? upgrade.services.map(line => `• ${String(line || '').replace(/\*\*/g, '')}`).join('\n') : '';
+  const duration = upgrade?.completedAt ? formatUpgradeDuration(upgrade.startedAt, upgrade.completedAt) : '';
+  return {
+    to: user.email ? [user.email] : [],
+    phone: user.phone,
+    values: { name: text(user.name), project: getOrderDisplayName(order, 'project'), workType, services, duration, link: upgradeLink },
+  };
 }
 // How a project is paid, in one sentence (free, one-time or installments): the project-created mail and the
 // package purchase mail say it the same way.
@@ -824,12 +851,23 @@ const definitions = {
     subject: 'Your complimentary upgrade has started: {{project}}',
     text: lines(
       'Hello {{name}},', '',
-      'We have started the complimentary upgrade of your **{{project}}**. There is no charge for this work.', '',
-      'We will let you know as soon as it is complete.', '',
-      '**Your project:** {{link}}', '',
+      'We have started a complimentary upgrade for your **{{project}}** ({{workType}}). There is no charge for this work.', '',
+      '**What is included:**',
+      '{{services}}', '',
+      '**Track upgrade & upload data:** {{link}}', '',
       ...SIGN_OFF,
     ),
-    variables: { name: NAME, project: PROJECT, link: UPGRADE_LINK },
+    replaceUntouched: {
+      subject: 'Your complimentary upgrade has started: {{project}}',
+      text: lines(
+        'Hello {{name}},', '',
+        'We have started the complimentary upgrade of your **{{project}}**. There is no charge for this work.', '',
+        'We will let you know as soon as it is complete.', '',
+        '**Your project:** {{link}}', '',
+        ...SIGN_OFF,
+      ),
+    },
+    variables: { name: NAME, project: PROJECT, workType: WORK_TYPE_VAR, services: UPGRADE_SERVICES_VAR, link: UPGRADE_LINK },
     blocks: {},
     build: upgradeMail,
   },
@@ -837,12 +875,23 @@ const definitions = {
     subject: 'Complimentary upgrade completed: {{project}}',
     text: lines(
       'Hello {{name}},', '',
-      'The complimentary upgrade of your **{{project}}** is complete. Please take a look at the new changes.', '',
-      'Your complimentary invoice (₹0, no payment due) is on your project page:',
-      '{{link}}', '',
+      'The complimentary upgrade ({{workType}}) of your **{{project}}** is complete ({{duration}}). Please take a look at the new changes.', '',
+      '**Completed changes:**',
+      '{{services}}', '',
+      '**View upgrade details:** {{link}}', '',
       ...SIGN_OFF,
     ),
-    variables: { name: NAME, project: PROJECT, link: UPGRADE_LINK },
+    replaceUntouched: {
+      subject: 'Complimentary upgrade completed: {{project}}',
+      text: lines(
+        'Hello {{name}},', '',
+        'The complimentary upgrade of your **{{project}}** is complete. Please take a look at the new changes.', '',
+        'Your complimentary invoice (₹0, no payment due) is on your project page:',
+        '{{link}}', '',
+        ...SIGN_OFF,
+      ),
+    },
+    variables: { name: NAME, project: PROJECT, workType: WORK_TYPE_VAR, services: UPGRADE_SERVICES_VAR, duration: UPGRADE_DURATION_VAR, link: UPGRADE_LINK },
     blocks: {},
     build: upgradeMail,
   },

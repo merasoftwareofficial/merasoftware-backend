@@ -132,7 +132,7 @@ const getOrderUploadHistory = async (orderId, { userId, order = null, forTeam = 
 
   const requests = await updateRequestModel
     .find(query)
-    .select("_id userId updatePlanId status deliveryStatus createdAt instructions files statusHistory completedAt allowanceReturnedAt awaitingFirstDownload")
+    .select("_id userId updatePlanId upgradeId status deliveryStatus createdAt instructions files statusHistory completedAt allowanceReturnedAt awaitingFirstDownload")
     .sort({ createdAt: -1 })
     .lean();
   // Status is kept for plan uploads only (helpers/uploadStatus.js); a project's history also
@@ -143,6 +143,14 @@ const getOrderUploadHistory = async (orderId, { userId, order = null, forTeam = 
     : (await orderModel.find({ _id: { $in: ownerIds }, isServicePlan: true }).select("_id").lean()).map((row) => String(row._id)));
 
   const now = new Date();
+  let upgradesList = Array.isArray(order?.complimentaryUpgrades) ? order.complimentaryUpgrades : null;
+  if (!upgradesList && requests.some((r) => r.upgradeId)) {
+    const orderRow = await orderModel.findById(orderId).select("complimentaryUpgrades").lean();
+    upgradesList = Array.isArray(orderRow?.complimentaryUpgrades) ? orderRow.complimentaryUpgrades : [];
+  }
+  const upgradeNumberById = new Map(
+    (upgradesList || []).map((upg) => [String(upg._id), upg.upgradeNumber || null])
+  );
 
   return requests.map((request) => {
     const files = (request.files || []).map((file) => {
@@ -163,6 +171,9 @@ const getOrderUploadHistory = async (orderId, { userId, order = null, forTeam = 
     return {
       id: String(request._id),
       orderId: String(request.updatePlanId || ""),
+      upgradeId: request.upgradeId ? String(request.upgradeId) : null,
+      upgradeNumber: request.upgradeId ? (upgradeNumberById.get(String(request.upgradeId)) ?? null) : null,
+      isUpgradeUpload: Boolean(request.upgradeId),
       isPlanUpload: planOrderIds.has(String(request.updatePlanId || "")),
       status: request.status,
       deliveryStatus: request.deliveryStatus || 'ready',

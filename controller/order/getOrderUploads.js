@@ -12,7 +12,7 @@ const getOrderUploads = async (req, res) => {
     const { orderId } = req.params;
     const isAdmin = req.userRole === "admin";
 
-    const order = await orderModel.findById(orderId).select("_id userId isServicePlan").lean();
+    const order = await orderModel.findById(orderId).select("_id userId isServicePlan complimentaryUpgrades").lean();
     if (!order) {
       return res.status(404).json({
         message: "Order not found",

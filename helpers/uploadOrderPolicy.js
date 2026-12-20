@@ -4,7 +4,7 @@ const limits = require('../config/uploadLimits');
 const reject = message => { throw Object.assign(new Error(message), { status: 400 }); };
 
 // One order/allowance validation policy for legacy, staged and final acceptance.
-async function assertUploadOrder(order, { fileCount, serviceOrderId }) {
+async function assertUploadOrder(order, { fileCount, serviceOrderId, upgradeId = null }) {
   if (!order) reject('Upload order not found');
   const kind = getUploadKind(order);
   const isServiceUpload = kind === UPLOAD_KIND.SERVICE;
@@ -30,7 +30,7 @@ async function assertUploadOrder(order, { fileCount, serviceOrderId }) {
     }
     if (fileCount > Math.min(limits.MAX_SERVICE_FILES_PER_UPLOAD, Number(s.filesLimit || 0))) reject('Too many files for the selected service');
   } else if (isProjectUpload) {
-    const refusal = await assertProjectAcceptsUpload(order);
+    const refusal = await assertProjectAcceptsUpload(order, { upgradeId });
     if (refusal) reject(refusal);
     if (fileCount > limits.MAX_PROJECT_FILES_PER_UPLOAD) reject('Too many files for one upload');
   } else if (fileCount > limits.MAX_LEGACY_UPDATE_FILES_PER_UPLOAD) reject('Too many files for one upload');

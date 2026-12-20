@@ -1679,7 +1679,14 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? 'Full Payment'
     : '';
   const isPlanOrder = Boolean(order?.isServicePlan || (order?.salesPackage && !order?.isWebsiteProject));
-  const detailLink = order?._id ? portalLink(isPlanOrder ? `/plan-details/${order._id}` : `/project-details/${order._id}`) : '';
+  const upgradeId = event?.details?.upgradeId || null;
+  const matchedUpgrade = upgradeId && Array.isArray(order?.complimentaryUpgrades)
+    ? order.complimentaryUpgrades.find(item => String(item?._id) === String(upgradeId))
+    : null;
+  const upgradeLink = (order?._id && upgradeId)
+    ? portalLink(`/project-details/${order._id}/upgrades/${upgradeId}`)
+    : '';
+  const detailLink = upgradeLink || (order?._id ? portalLink(isPlanOrder ? `/plan-details/${order._id}` : `/project-details/${order._id}`) : '');
   const invoiceLink = invoice ? portalLink(`/invoice-detail/${invoice._id}`) : detailLink;
   const projectLink = detailLink;
   const planLink = detailLink;
@@ -1688,7 +1695,14 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? websiteLink(packageStart.resumePath)
     : (event?.details?.resumePath ? websiteLink(event.details.resumePath) : '');
   const rootPortalLink = portalLink('/');
-  const primaryLink = checkoutLink || invoiceLink || detailLink || rootPortalLink;
+  const primaryLink = upgradeLink || checkoutLink || invoiceLink || detailLink || rootPortalLink;
+  const UPGRADE_WORK_LABELS = { ui: 'UI', backend: 'Backend', ui_and_backend: 'UI & Backend' };
+  const resolvedWorkType = UPGRADE_WORK_LABELS[matchedUpgrade?.workType || event?.details?.workType] || '';
+  const resolvedServicesList = Array.isArray(matchedUpgrade?.services) ? matchedUpgrade.services : (Array.isArray(event?.details?.services) ? event.details.services : []);
+  const resolvedServicesText = resolvedServicesList.map(line => `• ${line}`).join('\n');
+  const resolvedUpgradeDuration = (matchedUpgrade?.startedAt && matchedUpgrade?.completedAt)
+    ? require('./complimentaryUpgrade').formatDuration(matchedUpgrade.startedAt, matchedUpgrade.completedAt)
+    : '';
   const resolvedPlan = planName || 'Package';
   const rawNodeTitle = String(event?.details?.nodeTitle || event?.details?.stepTitle || '').trim();
   const rawDeveloperComment = String(event?.details?.developerComment || '').trim();
@@ -1734,6 +1748,10 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     invoiceLink,
     projectLink,
     planLink,
+    upgradeLink,
+    workType: resolvedWorkType,
+    services: resolvedServicesText,
+    ...(resolvedUpgradeDuration ? { duration: resolvedUpgradeDuration } : {}),
     packageLink,
     checkoutLink,
     orderLink: projectLink || planLink,

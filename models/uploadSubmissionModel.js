@@ -14,6 +14,7 @@ const schema = new mongoose.Schema({
   result: mongoose.Schema.Types.Mixed,
   mode: { type: String, enum: ['request', 'staged'], default: 'request' },
   orderId: mongoose.Schema.Types.ObjectId,
+  upgradeId: { type: mongoose.Schema.Types.ObjectId, default: null },
   instructions: mongoose.Schema.Types.Mixed,
   manifest: [{ _id: false, id: String, name: String, type: { type: String }, size: Number, sha256: String, received: { type: Boolean, default: false } }],
   reservationId: String,

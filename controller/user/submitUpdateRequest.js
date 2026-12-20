@@ -104,7 +104,7 @@ const submitCore = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, error: true, message: 'An upload identifier is required for this offer. Refresh the upload form and retry.' });
   }
   const { isServiceUpload, isProjectUpload, isLegacyUpload } = await require('../../helpers/uploadOrderPolicy').assertUploadOrder(updatePlan, {
-    fileCount: (req.files || []).length, serviceOrderId: req.body.serviceOrderId,
+    fileCount: (req.files || []).length, serviceOrderId: req.body.serviceOrderId, upgradeId: req.body.upgradeId || null,
   });
 
   // Initialize Google Drive service

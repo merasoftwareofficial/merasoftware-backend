@@ -32,6 +32,14 @@ const TYPES = {
     note: 'This only sends the message. The lead does not go Dead: use Send final message for that.',
     values: async lead => buildTemplatedMail('lead.finalMessage', lead, emailOf(lead), await readHours()).values,
   },
+  'project.upgrade.started': {
+    fits: lead => Boolean(lead?.convertedToUserId),
+    values: lead => ({ name: greetingName(lead) }),
+  },
+  'project.upgrade.completed': {
+    fits: lead => Boolean(lead?.convertedToUserId),
+    values: lead => ({ name: greetingName(lead) }),
+  },
 };
 
 async function typesFor(lead) {
@@ -157,7 +165,8 @@ async function getClientOrdersForLead(lead) {
     const k = String(inv.orderId);
     if (!invByOrder.has(k)) invByOrder.set(k, inv);
   }
-  return orders.map(order => {
+  const items = [];
+  for (const order of orders) {
     const inv = invByOrder.get(String(order._id)) || null;
     const richValues = buildActionMessageValues({
       client: clientDoc || lead,
@@ -167,14 +176,42 @@ async function getClientOrdersForLead(lead) {
     });
     const label = order?.orderItems?.[0]?.name || order?.servicePlanSnapshot?.serviceName || (order.isServicePlan ? 'Service Plan' : 'Project');
     const st = order.isServicePlan ? (order.servicePlanStatus || order.status) : order.status;
-    return {
+    items.push({
       id: String(order._id),
       label: st ? `${label} (${st})` : label,
       isServicePlan: Boolean(order.isServicePlan),
       status: st || '',
       values: { ...richValues, name: greetingName(lead) || clientDoc?.name || '' },
-    };
-  });
+    });
+    if (!order.isServicePlan && Array.isArray(order.complimentaryUpgrades) && order.complimentaryUpgrades.length) {
+      const { formatWorkType } = require('./complimentaryUpgrade');
+      const sortedUpgrades = [...order.complimentaryUpgrades].sort((a, b) => {
+        if (a.status === 'in_progress' && b.status !== 'in_progress') return -1;
+        if (b.status === 'in_progress' && a.status !== 'in_progress') return 1;
+        return new Date(b.startedAt || 0) - new Date(a.startedAt || 0);
+      });
+      for (const upg of sortedUpgrades) {
+        const upgValues = buildActionMessageValues({
+          client: clientDoc || lead,
+          order,
+          invoice: inv,
+          action: upg.status === 'completed' ? 'project.upgrade_completed' : 'project.upgrade_started',
+          event: { details: { upgradeId: String(upg._id) } },
+        });
+        const statusWord = upg.status === 'completed' ? 'Completed' : 'In Progress';
+        const dateWord = upg.startedAt ? new Date(upg.startedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
+        items.push({
+          id: `${order._id}:${upg._id}`,
+          label: `${label} — Complimentary Upgrade #${upg.upgradeNumber} (${formatWorkType(upg.workType)} · ${statusWord}${dateWord ? ` · ${dateWord}` : ''})`,
+          isServicePlan: false,
+          isComplimentaryUpgrade: true,
+          status: upg.status,
+          values: { ...upgValues, name: greetingName(lead) || clientDoc?.name || '' },
+        });
+      }
+    }
+  }
+  return items;
 }
 
 async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message', orderId = null, customValues = null, skipMissing = false } = {}, actorId = null) {
@@ -191,8 +228,9 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
     const Order = require('../models/orderProductModel');
     const Invoice = require('../models/invoiceModel');
     const { buildActionMessageValues } = require('./actionRuleWorker');
-    const orderQuery = orderId
-      ? { _id: orderId, userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } }
+    const [rawOrderId, rawUpgradeId] = String(orderId || '').split(':');
+    const orderQuery = rawOrderId
+      ? { _id: rawOrderId, userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } }
       : { userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } };
     const [clientDoc, order] = await Promise.all([
       User.findById(lead.convertedToUserId).select('name email phone').lean(),
@@ -206,6 +244,7 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
       order: order || null,
       invoice: invoice || null,
       action: event,
+      ...(rawUpgradeId ? { event: { details: { upgradeId: rawUpgradeId } } } : {}),
     });
     values = { ...richValues, ...values, name: greetingName(lead) || clientDoc?.name || '' };
   } else {

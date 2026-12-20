@@ -1,69 +1,148 @@
+const mongoose = require('mongoose');
 const Order = require('../models/orderProductModel');
-require('../models/productModel'); // registered for the productId populate below
+require('../models/productModel');
 const User = require('../models/userModel');
-const Invoice = require('../models/invoiceModel');
-const { EmailDraft } = require('../models/emailControlModel');
 const { queueMail } = require('./emailController');
 const { buildTemplatedMail } = require('./emailTemplates');
-const { byKey } = require('./emailCatalog');
-const generateInvoiceNumber = require('./generateInvoiceNumber');
-const { getOrderDisplayName } = require('./orderPresentation');
 const { isProjectOrder, isCancelled } = require('./orderStatusEngine');
 
-// Send Upgrade on a completed project's page. Fully manual: the admin picks one of three messages and sends it
-// whenever they like; nothing waits, counts down or follows up. The review popup, channels, sending, the WhatsApp
-// queue and History are the normal ones. Only Upgrade completed leaves a record: a ₹0 complimentary_upgrade
-// invoice on the same project. That invoice is the one record every surface reads (project page, purchase
-// history, invoices), so they can never disagree. It is not an order: no order engine ever sees it.
-const EVENTS = ['project.upgrade.offer', 'project.upgrade.started', 'project.upgrade.completed'];
-const COMPLETED = 'project.upgrade.completed';
-const TYPE = 'complimentary_upgrade';
-const NOTE = 'This upgrade was provided free of cost, at our own choice. No payment is due for it. It is a one-time complimentary service and does not create any obligation for further free work or maintenance.';
+const WORK_TYPES = ['ui', 'backend', 'ui_and_backend'];
+const WORK_TYPE_LABELS = {
+  ui: 'UI',
+  backend: 'Backend',
+  ui_and_backend: 'UI & Backend',
+};
 
 const fail = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
-const loadOrder = id => Order.findById(id).populate('productId', 'serviceName category').lean();
 
-/** Prepares the chosen message in the current request, so the portal opens the review popup. */
-async function prepare(orderId, event) {
-  if (!EVENTS.includes(event)) fail('Choose one of the upgrade messages.', 400);
-  const order = await loadOrder(orderId);
+const parseServiceLines = (rawText) => {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) fail('Add at least one service or change (one per line).', 400);
+  if (lines.length > 50) fail('Keep the services list within 50 lines.', 400);
+  return lines.map((line) => line.slice(0, 500));
+};
+
+const formatWorkType = (workType) => WORK_TYPE_LABELS[workType] || 'UI & Backend';
+
+const formatDuration = (startedAt, completedAt = new Date()) => {
+  if (!startedAt) return '';
+  const ms = Math.max(0, new Date(completedAt).getTime() - new Date(startedAt).getTime());
+  const totalMinutes = Math.floor(ms / 60000);
+  if (totalMinutes < 1) return 'Less than a minute';
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0 && days === 0) parts.push(`${minutes}m`);
+  return parts.join(' ') || 'Less than a minute';
+};
+
+const formatServicesList = (services = []) => (
+  Array.isArray(services) ? services.map((line) => `• ${line}`).join('\n') : ''
+);
+
+const loadProjectOrder = (id) => Order.findById(id).populate('productId', 'serviceName category');
+
+async function prepareUpgradeMail(event, customer, order, upgrade) {
+  const mail = buildTemplatedMail(event, customer, order, upgrade);
+  if (!mail) return false;
+  const result = await queueMail(event, { ...mail, orderId: order._id });
+  return Boolean(result?.draftId);
+}
+
+/** Start a new complimentary upgrade on a completed one-time project (no invoice/bill). */
+async function startUpgrade(orderId, { workType, servicesText } = {}, actorId = null) {
+  if (!WORK_TYPES.includes(workType)) fail('Choose UI, Backend, or UI & Backend.', 400);
+  const services = parseServiceLines(servicesText);
+
+  const order = await loadProjectOrder(orderId);
   if (!order) fail('Project not found', 404);
-  if (!isProjectOrder(order) || isCancelled(order) || Number(order.projectProgress) < 100) fail('Send Upgrade is only for a completed project.');
-  const customer = await User.findById(order.userId).select('name email phone isActive deletedAt').lean();
-  if (!customer || customer.isActive === false || customer.deletedAt) fail('This project has no active customer to message.');
-  const mail = buildTemplatedMail(event, customer, order);
-  const result = mail && await queueMail(event, { ...mail, orderId: order._id });
-  if (!result?.draftId) fail(`No message could be prepared: check the customer's email and WhatsApp number, and that ${byKey.get(event).label} is On in Email Templates.`);
-}
-
-/** After a send (emailController.decide): Upgrade completed leaves its ₹0 invoice. A retry of the same message never adds a second. */
-async function recordCompleted(draftId) {
-  const draft = await EmailDraft.findById(draftId).select('event orderId').lean();
-  if (draft?.event !== COMPLETED || !draft.orderId) return null;
-  const existing = await Invoice.findOne({ emailDraftId: draft._id }).lean();
-  if (existing) return existing;
-  const order = await loadOrder(draft.orderId);
-  if (!order) return null;
-  const now = new Date();
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      return await Invoice.create({
-        userId: order.userId, orderId: order._id, invoiceNumber: await generateInvoiceNumber(), invoiceType: TYPE,
-        amount: 0, amountPaid: 0, status: 'paid', invoiceDate: now, dueDate: now, paidDate: now,
-        lineItems: [{ name: `Complimentary upgrade — ${getOrderDisplayName(order, 'Project')}`, price: 0 }],
-        notes: NOTE, emailDraftId: draft._id,
-      });
-    } catch (error) {
-      if (error.code !== 11000) throw error;
-      if (error.keyPattern?.emailDraftId) return Invoice.findOne({ emailDraftId: draft._id }).lean();
-      // Another invoice took the same number at the same moment: the next attempt takes the following one.
-    }
+  if (!isProjectOrder(order) || isCancelled(order) || Number(order.projectProgress) < 100) {
+    fail('Complimentary upgrades can only be started on a completed project.');
   }
-  throw new Error('Could not number the complimentary invoice');
+  const existing = Array.isArray(order.complimentaryUpgrades) ? order.complimentaryUpgrades : [];
+  if (existing.some((item) => item.status === 'in_progress')) {
+    fail('A complimentary upgrade is already in progress on this project. Complete it before starting another.');
+  }
+
+  const customer = await User.findById(order.userId).select('name email phone isActive deletedAt').lean();
+  if (!customer || customer.isActive === false || customer.deletedAt) {
+    fail('This project has no active customer to message.');
+  }
+
+  const now = new Date();
+  const upgrade = {
+    _id: new mongoose.Types.ObjectId(),
+    upgradeNumber: existing.length + 1,
+    workType,
+    services,
+    status: 'in_progress',
+    startedAt: now,
+    completedAt: null,
+    startedBy: actorId || null,
+    completedBy: null,
+  };
+
+  order.complimentaryUpgrades.push(upgrade);
+  order.lastUpdated = now;
+  await order.save();
+
+  const savedUpgrade = order.complimentaryUpgrades[order.complimentaryUpgrades.length - 1].toObject();
+  const mailPrepared = await prepareUpgradeMail('project.upgrade.started', customer, order.toObject(), savedUpgrade);
+
+  const actions = require('./actionEvents');
+  await actions.projectUpgradeStarted(order, savedUpgrade).catch((err) => console.error('[action project.upgrade_started]', err.message));
+  await actions.projectUpgraded(order, 'started', savedUpgrade).catch((err) => console.error('[action project.upgraded]', err.message));
+
+  return { order: order.toObject(), upgrade: savedUpgrade, mailPrepared };
 }
 
-/** The complimentary invoices matching `filter` (an order, or a customer), newest first. */
-const listFor = filter => Invoice.find({ ...filter, invoiceType: TYPE })
-  .sort({ invoiceDate: -1 }).select('invoiceNumber invoiceType amount status invoiceDate lineItems').lean();
+/** Complete an in-progress complimentary upgrade (auto duration, no bill). */
+async function completeUpgrade(orderId, upgradeId, actorId = null) {
+  const order = await loadProjectOrder(orderId);
+  if (!order) fail('Project not found', 404);
+  const upgrade = order.complimentaryUpgrades?.id(upgradeId);
+  if (!upgrade) fail('Complimentary upgrade not found', 404);
+  if (upgrade.status === 'completed') fail('This complimentary upgrade is already completed.');
 
-module.exports = { EVENTS, TYPE, prepare, recordCompleted, listFor };
+  const now = new Date();
+  upgrade.status = 'completed';
+  upgrade.completedAt = now;
+  upgrade.completedBy = actorId || null;
+  order.lastUpdated = now;
+  await order.save();
+
+  const { completeProjectUploadsOnFinish } = require('./uploadStatus');
+  await completeProjectUploadsOnFinish(order._id, actorId, {
+    upgradeId: upgrade._id,
+    note: 'Complimentary upgrade completed',
+  });
+
+  const savedUpgrade = upgrade.toObject();
+  const customer = await User.findById(order.userId).select('name email phone isActive deletedAt').lean();
+  const mailPrepared = (customer && customer.isActive !== false && !customer.deletedAt)
+    ? await prepareUpgradeMail('project.upgrade.completed', customer, order.toObject(), savedUpgrade)
+    : false;
+
+  const actions = require('./actionEvents');
+  await actions.projectUpgradeCompleted(order, savedUpgrade).catch((err) => console.error('[action project.upgrade_completed]', err.message));
+  await actions.projectUpgraded(order, 'completed', savedUpgrade).catch((err) => console.error('[action project.upgraded]', err.message));
+
+  return { order: order.toObject(), upgrade: savedUpgrade, mailPrepared };
+}
+
+module.exports = {
+  WORK_TYPES,
+  WORK_TYPE_LABELS,
+  parseServiceLines,
+  formatWorkType,
+  formatDuration,
+  formatServicesList,
+  startUpgrade,
+  completeUpgrade,
+};

@@ -12,6 +12,10 @@ const updateRequestSchema = new mongoose.Schema({
     ref: 'order',
     required: true
   },
+  upgradeId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null
+  },
   instructions: [{
     text: String,
     timestamp: {

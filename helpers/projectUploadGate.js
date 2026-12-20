@@ -34,7 +34,7 @@ const projectAllowsUploads = (order) => order?.projectSnapshot?.salesAgreement?.
  * @param {object} order a project order document
  * @returns {Promise<string|null>} the refusal message, or null when the upload may proceed
  */
-const assertProjectAcceptsUpload = async (order, { session = null, now = new Date() } = {}) => {
+const assertProjectAcceptsUpload = async (order, { session = null, now = new Date(), upgradeId = null } = {}) => {
   const state = getOrderState(order);
 
   if (state.code === STATUS.CANCELLED) {
@@ -43,6 +43,13 @@ const assertProjectAcceptsUpload = async (order, { session = null, now = new Dat
 
   if (state.code === STATUS.DEACTIVATED || order?.projectDeactivated) {
     return "This project has been deactivated due to inactivity and cannot accept uploads";
+  }
+
+  if (upgradeId) {
+    const upgrade = (order?.complimentaryUpgrades || []).find((item) => String(item._id) === String(upgradeId));
+    if (!upgrade) return "Complimentary upgrade not found on this project";
+    if (upgrade.status !== "in_progress") return "This complimentary upgrade is already completed and cannot accept uploads";
+    return null;
   }
 
   if (!projectAllowsUploads(order)) {

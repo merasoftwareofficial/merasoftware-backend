@@ -142,6 +142,45 @@ const projectNodeSchema = new mongoose.Schema({
 // helpers/serviceCycleSettlement.js with no request and no user. Those carry actorType 'system'.
 // Backfilled entries carry 'backfill' and a source note, so a reconstructed date is never
 // mistaken for one that was actually observed.
+const complimentaryUpgradeSchema = new mongoose.Schema({
+    upgradeNumber: {
+        type: Number,
+        required: true
+    },
+    workType: {
+        type: String,
+        enum: ['ui', 'backend', 'ui_and_backend'],
+        required: true
+    },
+    services: {
+        type: [String],
+        default: []
+    },
+    status: {
+        type: String,
+        enum: ['in_progress', 'completed'],
+        default: 'in_progress'
+    },
+    startedAt: {
+        type: Date,
+        default: Date.now
+    },
+    completedAt: {
+        type: Date,
+        default: null
+    },
+    startedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'user',
+        default: null
+    },
+    completedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'user',
+        default: null
+    }
+});
+
 const orderLifecycleEventSchema = new mongoose.Schema({
     eventType: {
         type: String,
@@ -411,6 +450,10 @@ const orderSchema = new mongoose.Schema({
     // (project, plan, service), unlike projectNodeEvents which is project-timeline only.
     lifecycleEvents: {
         type: [orderLifecycleEventSchema],
+        default: []
+    },
+    complimentaryUpgrades: {
+        type: [complimentaryUpgradeSchema],
         default: []
     },
     messages: [messageSchema],

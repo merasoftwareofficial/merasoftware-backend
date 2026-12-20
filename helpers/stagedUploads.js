@@ -68,7 +68,9 @@ async function begin(req) {
   if (!files.length && !instructions.length) throw fail('Add at least one file or instruction');
   const orderId = req.externalUpload ? String(req.externalUpload.order._id) : String(source.planId || '');
   if (!mongoose.isValidObjectId(orderId)) throw fail('Invalid upload order');
-  const digest = crypto.createHash('sha256').update(JSON.stringify({ orderId, files, instructions: instructions.map(note => ({ text: note.text })) })).digest('hex');
+  const upgradeId = !req.externalUpload && source.upgradeId ? String(source.upgradeId) : null;
+  if (upgradeId && !mongoose.isValidObjectId(upgradeId)) throw fail('Invalid complimentary upgrade');
+  const digest = crypto.createHash('sha256').update(JSON.stringify({ orderId, upgradeId: upgradeId || '', files, instructions: instructions.map(note => ({ text: note.text })) })).digest('hex');
   const previous = await Submission.findOne(key);
   if (previous) {
     if (previous.mode !== 'staged' || previous.fingerprint !== digest) throw fail('This upload identifier belongs to different data', 409);
@@ -76,7 +78,7 @@ async function begin(req) {
     return previous;
   }
   const order = await Order.findOne({ _id: orderId, userId: key.ownerId }).populate('productId');
-  await assertUploadOrder(order, { fileCount: files.length, serviceOrderId: req.externalUpload ? orderId : source.serviceOrderId });
+  await assertUploadOrder(order, { fileCount: files.length, serviceOrderId: req.externalUpload ? orderId : source.serviceOrderId, upgradeId });
   const bytes = files.reduce((total, file) => total + file.size, 0);
   await Promise.all([Submission.init(), File.init(), Budget.init()]);
   await Budget.updateOne({ _id: BUDGET_ID }, { $setOnInsert: { usedBytes: 0 } }, { upsert: true });
@@ -86,7 +88,7 @@ async function begin(req) {
       const reserved = await Budget.updateOne({ _id: BUDGET_ID, usedBytes: { $lte: capacity - bytes } }, { $inc: { usedBytes: bytes } }, { session });
       if (reserved.matchedCount !== 1) throw fail('Upload storage is busy. Please try again later.', 507);
       [record] = await Submission.create([{
-        ...key, mode: 'staged', orderId, instructions, manifest: files, fingerprint: digest,
+        ...key, mode: 'staged', orderId, upgradeId: upgradeId || null, instructions, manifest: files, fingerprint: digest,
         phase: 'receiving', status: 'processing', totalFiles: files.length,
         attemptToken: crypto.randomUUID(), reservedBytes: bytes, expiresAt: new Date(Date.now() + SESSION_MS),
         reservationId: req.externalUpload?.reservationId,
@@ -132,7 +134,7 @@ async function accept(req) {
   if (record.status !== 'processing' || record.phase !== 'receiving' || record.expiresAt <= new Date()) throw fail('Upload session has expired', 410);
   if (record.manifest.some(file => !file.received) || await File.countDocuments({ submissionId: record._id }) !== record.totalFiles) throw fail('Some files have not been received yet', 409);
   req.userId = String(record.ownerId);
-  req.body = { planId: String(record.orderId), serviceOrderId: String(record.orderId) };
+  req.body = { planId: String(record.orderId), serviceOrderId: String(record.orderId), ...(record.upgradeId ? { upgradeId: String(record.upgradeId) } : {}) };
   req.uploadAttempt = { document: record, filter: { _id: record._id, status: 'processing', phase: 'receiving', attemptToken: record.attemptToken } };
   if (req.externalUpload) req.externalUpload.reservationId = record.reservationId;
   const files = record.manifest.map(file => ({ filename: file.name.replace(/\s+/g, '_'), originalName: file.name, type: file.type, size: file.size }));

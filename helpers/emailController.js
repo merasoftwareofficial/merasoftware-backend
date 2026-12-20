@@ -485,8 +485,6 @@ async function decide(id, actor, decision, access = {}) {
   // Send message on a lead's page leaves a line on its timeline. It can never change the send's result.
   if (decision.choice === 'send' && ['sent', 'queued'].includes(result.status)) {
     await require('./leadMessage').recordOnTimeline(id).catch(error => console.error('[email] Sent; could not add the lead timeline line:', error.message));
-    // Upgrade completed on a project's page leaves its ₹0 complimentary invoice. Same rule: never changes the send's result.
-    await require('./complimentaryUpgrade').recordCompleted(id).catch(error => console.error('[email] Sent; could not record the complimentary invoice:', error.message));
   }
   return result;
 }

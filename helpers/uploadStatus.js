@@ -32,7 +32,12 @@ async function setUploadStatus({ requestId, status, note = '', actorId = null, a
     const order = await Order.findById(request.updatePlanId).select('isServicePlan serviceCurrentCycleStart serviceAccessUsedInCycle').session(session);
     if (!order) fail('Order not found', 404);
     if (!order.isServicePlan && status === 'completed' && !auto) {
-      fail('One-time project uploads complete automatically at 100% progress', 422);
+      fail(
+        request.upgradeId
+          ? 'Complimentary upgrade uploads complete automatically when the upgrade is marked completed'
+          : 'One-time project uploads complete automatically at 100% progress',
+        422,
+      );
     }
     if (!FROM[status].includes(request.status || 'pending')) {
       fail(auto ? 'already-moved' : `This upload is already ${String(request.status).replace('_', ' ')}`, 409);
@@ -77,18 +82,19 @@ async function markUnderReviewOnDownload(requestId, actorId) {
   }
 }
 
-/** Marks all open uploads on a One-Time project as completed when project progress reaches 100% (without firing plan.upload_completed). */
-async function completeProjectUploadsOnFinish(orderId, actorId = null) {
+/** Marks all open uploads on a One-Time project (or one complimentary upgrade) as completed when finished. */
+async function completeProjectUploadsOnFinish(orderId, actorId = null, { upgradeId = null, note = 'Project reached 100% completion' } = {}) {
   if (!orderId) return 0;
   const now = new Date();
   const res = await UpdateRequest.updateMany(
     {
       updatePlanId: orderId,
+      ...(upgradeId ? { upgradeId } : {}),
       $or: [{ status: { $in: ['pending', 'under_review', 'in_progress', 'paused'] } }, { status: { $exists: false } }, { status: null }],
     },
     {
       $set: { status: 'completed', completedAt: now },
-      $push: { statusHistory: { status: 'completed', note: 'Project reached 100% completion', by: actorId || null, auto: true, at: now } },
+      $push: { statusHistory: { status: 'completed', note, by: actorId || null, auto: true, at: now } },
     },
   );
   return Number(res?.modifiedCount || 0);

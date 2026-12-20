@@ -24,6 +24,7 @@ const ORDER_SUMMARY_FIELDS = [
   "servicePlanSnapshot serviceAccessUsedInCycle servicePlanEndDate serviceCurrentCycleNumber serviceCurrentCycleEnd serviceTotalCycles serviceNextBillingDate serviceAutoRenew serviceAutoRenewalStoppedAt",
   // Needed by helpers/serviceAllowance.js for monthly release (uploadAllowance below).
   "serviceCurrentCycleStart serviceBillingCycleMonths",
+  "complimentaryUpgrades",
 ].join(" ");
 
 const PRODUCT_SUMMARY_FIELDS = [

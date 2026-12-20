@@ -86,12 +86,13 @@ async function commitSubmission(req, { instructions, files, receipt = false }) {
         throw failure('This order no longer accepts uploads', 400);
       }
       const kind = getUploadKind(current);
-      await assertUploadOrder(current, { fileCount: files.length, serviceOrderId: req.body.serviceOrderId });
+      const upgradeId = req.body.upgradeId && mongoose.isValidObjectId(req.body.upgradeId) ? new mongoose.Types.ObjectId(req.body.upgradeId) : null;
+      await assertUploadOrder(current, { fileCount: files.length, serviceOrderId: req.body.serviceOrderId, upgradeId });
       let remaining = null;
       if (kind === UPLOAD_KIND.PROJECT) {
         // Counted inside this transaction (monthly package updates, projectUploadGate.js); the
         // uploadRevision touch below makes two uploads at once conflict, so one recounts.
-        const refusal = await assertProjectAcceptsUpload(current, { session });
+        const refusal = await assertProjectAcceptsUpload(current, { session, upgradeId });
         if (refusal) throw failure(refusal, 400);
         // Touch the order so competing order changes conflict with this commit.
         await Order.updateOne({ _id: current._id }, { $inc: { uploadRevision: 1, ...(current.paymentPolicy ? { paymentPolicyUploads: 1 } : {}) } }, { session });
@@ -123,7 +124,7 @@ async function commitSubmission(req, { instructions, files, receipt = false }) {
         remaining = limit - (current.updatesUsed + 1);
       }
       await measureUpload(req.uploadTiming, 'request_save', () => UpdateRequest.create([{
-        _id: requestId, userId: req.userId, updatePlanId: current._id,
+        _id: requestId, userId: req.userId, updatePlanId: current._id, upgradeId,
         instructions, files, status: 'pending', deliveryStatus: receipt ? 'queued' : 'ready',
         awaitingFirstDownload: true,
       }], { session }));
