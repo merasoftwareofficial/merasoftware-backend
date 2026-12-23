@@ -81,10 +81,11 @@ async function resolveTarget({ clientId, leadId, orderId }) {
 
 async function startFollowUp(input = {}, actorId) {
   const channel = ['whatsapp', 'email', 'both'].includes(input.channel) ? input.channel : 'whatsapp';
-  const subject = String(input.subject || '').trim();
+  const rawSubject = String(input.subject || '').trim();
   const text = String(input.text || '').trim();
   if (!text) fail('Message text is required.');
-  if (channel !== 'whatsapp' && !subject) fail('Email subject is required.');
+  if (channel !== 'whatsapp' && !rawSubject) fail('Email subject is required.');
+  const subject = rawSubject || 'Follow-up';
 
   const isScheduledOnce = input.mode === 'scheduled';
   let everyDays = 1;
