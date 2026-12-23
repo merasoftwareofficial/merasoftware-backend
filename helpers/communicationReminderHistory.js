@@ -245,7 +245,7 @@ async function activeManualFollowUps() {
         projectOrPackage: order?.displayName || order?.title || order?.sale?.title || order?.startingNodeTitle
           || run.eventDetails?.packageName || 'General',
         channel: run.channel || 'whatsapp',
-        repeatLabel: `Every ${everyDays} ${everyDays === 1 ? 'day' : 'days'}${win}`,
+        repeatLabel: maxCount === 1 ? 'One-time scheduled' : `Every ${everyDays} ${everyDays === 1 ? 'day' : 'days'}${win}`,
         nextSendAt: run.dueAt,
         sentCount: sentByOcc.get(String(run.occurrenceKey)) || 0,
         maxCount,

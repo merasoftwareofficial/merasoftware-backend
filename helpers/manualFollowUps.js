@@ -11,11 +11,43 @@ const { phoneKey } = require('./leadPhone');
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 
 function firstDueAt(sendTime, now = new Date()) {
-  const parsed = parseHHMM(sendTime) || { hour: 16, minute: 0 };
+  const mins = parseHHMM(sendTime);
+  const totalMins = mins !== null ? mins : 16 * 60;
+  const hour = Math.floor(totalMins / 60);
+  const minute = totalMins % 60;
   const parts = getZonedParts(now, 'Asia/Kolkata');
-  const todaySlot = zonedWallTimeToUtc(parts.year, parts.month, parts.day, parsed.hour, parsed.minute, 'Asia/Kolkata');
+  const todaySlot = zonedWallTimeToUtc(parts.year, parts.month, parts.day, hour, minute, 'Asia/Kolkata');
   if (+todaySlot > +now + 60_000) return todaySlot;
   return nextWindowSlotAfter(+now, 1, 1, sendTime, sendTime, 'Asia/Kolkata');
+}
+
+function parseScheduledDueAt(scheduledDate, scheduledTime, now = new Date()) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(scheduledDate || '').trim());
+  if (!dateMatch) fail('Please choose a valid schedule date.');
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    fail('Please choose a valid schedule date.');
+  }
+  const mins = parseHHMM(scheduledTime);
+  if (mins === null) fail('Please choose a valid schedule time (IST).');
+  const dueAt = zonedWallTimeToUtc(year, month, day, Math.floor(mins / 60), mins % 60, 'Asia/Kolkata');
+  if (+dueAt <= +now + 30_000) fail('Please choose a future date and time (IST).');
+  return { dueAt, sendTime: String(scheduledTime).trim() };
+}
+
+function formatScheduledSummary(dueAt) {
+  const label = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date(dueAt));
+  return `Once · ${label} IST`;
 }
 
 async function resolveTarget({ clientId, leadId, orderId }) {
@@ -54,10 +86,24 @@ async function startFollowUp(input = {}, actorId) {
   if (!text) fail('Message text is required.');
   if (channel !== 'whatsapp' && !subject) fail('Email subject is required.');
 
-  const everyDays = Math.max(1, Math.min(90, Number.parseInt(input.everyDays, 10) || 1));
-  const sendTime = parseHHMM(input.sendTime) ? String(input.sendTime).trim() : '16:00';
-  const limitMode = input.limitMode === 'limited' ? 'limited' : 'until_stopped';
-  const maxTimes = limitMode === 'limited' ? Math.max(1, Math.min(60, Number.parseInt(input.maxTimes, 10) || 5)) : 0;
+  const isScheduledOnce = input.mode === 'scheduled';
+  let everyDays = 1;
+  let sendTime = '16:00';
+  let limitMode = 'limited';
+  let maxTimes = 1;
+  let dueAt;
+
+  if (isScheduledOnce) {
+    const parsed = parseScheduledDueAt(input.scheduledDate, input.scheduledTime);
+    dueAt = parsed.dueAt;
+    sendTime = parsed.sendTime;
+  } else {
+    everyDays = Math.max(1, Math.min(90, Number.parseInt(input.everyDays, 10) || 1));
+    sendTime = parseHHMM(input.sendTime) !== null ? String(input.sendTime).trim() : '16:00';
+    limitMode = input.limitMode === 'limited' ? 'limited' : 'until_stopped';
+    maxTimes = limitMode === 'limited' ? Math.max(1, Math.min(60, Number.parseInt(input.maxTimes, 10) || 5)) : 0;
+    dueAt = firstDueAt(sendTime);
+  }
   const stopOn = Array.isArray(input.stopOn) ? [...new Set(input.stopOn.map(String).filter(Boolean))] : [];
   const includeStopFooter = Boolean(input.includeStopFooter);
 
@@ -77,7 +123,6 @@ async function startFollowUp(input = {}, actorId) {
     fail('An active follow-up is already running for this client/project. Stop it first before starting another.', 409);
   }
 
-  const dueAt = firstDueAt(sendTime);
   const projectLabel = order?.displayName || order?.title || order?.sale?.title || order?.startingNodeTitle || '';
   const targetName = client?.name || lead?.name || client?.phone || lead?.phone || 'Client';
 
@@ -143,7 +188,9 @@ async function startFollowUp(input = {}, actorId) {
     id: String(run._id),
     ruleId: String(rule._id),
     dueAt: run.dueAt,
-    summary: `Every ${everyDays}d at ${sendTime} IST`,
+    summary: limitMode === 'limited' && maxTimes === 1
+      ? formatScheduledSummary(run.dueAt)
+      : `Every ${everyDays}d at ${sendTime} IST`,
   };
 }
 
@@ -164,12 +211,13 @@ async function getActiveForTarget({ clientId, leadId, orderId }) {
   const rule = await ActionRule.findById(run.ruleId).select('repeat').lean();
   const everyDays = Math.max(1, Number(rule?.repeat?.everyDays || 1));
   const sendTime = rule?.repeat?.windowStart || '16:00';
+  const isSingleScheduled = rule?.repeat?.mode === 'limited' && Number(rule?.repeat?.times) === 1;
   return {
     activeRule: {
       id: String(run._id),
       ruleId: String(run.ruleId),
       dueAt: run.dueAt,
-      summary: `Every ${everyDays}d at ${sendTime} IST`,
+      summary: isSingleScheduled ? formatScheduledSummary(run.dueAt) : `Every ${everyDays}d at ${sendTime} IST`,
     },
   };
 }
