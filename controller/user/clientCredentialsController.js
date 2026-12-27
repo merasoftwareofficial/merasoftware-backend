@@ -100,6 +100,7 @@ function parseCredentialPayload(body = {}) {
   const password = String(body?.password || '').trim();
   const url = String(body?.url || '').trim();
   const note = String(body?.note || '').trim();
+  const extraNote = String(body?.extraNote || '').trim();
   const hostingPassword = String(body?.hostingPassword ?? body?.setupData?.hostingPassword ?? '').trim();
   const setupData = sanitizeSetupData(body?.setupData);
   delete setupData.hostingPassword;
@@ -107,7 +108,7 @@ function parseCredentialPayload(body = {}) {
   if (!platform) {
     return { error: 'Platform is required' };
   }
-  if (!username && !password && !hostingPassword && !hasAnySetupValue(setupData)) {
+  if (!username && !password && !hostingPassword && !extraNote && !hasAnySetupValue(setupData)) {
     return { error: 'Please enter login credentials or setup details' };
   }
 
@@ -120,6 +121,7 @@ function parseCredentialPayload(body = {}) {
       encryptedHostingPassword: hostingPassword ? encryptSecret(hostingPassword) : '',
       url,
       note,
+      extraNote,
       setupData,
     },
   };
@@ -139,6 +141,7 @@ function toCredentialDto(doc) {
     password: doc.encryptedPassword ? decryptSecret(doc.encryptedPassword) : '',
     url: doc.url || '',
     note: doc.note || '',
+    extraNote: doc.extraNote || '',
     setupData: cleanSetup,
     updatedAt: doc.updatedAt,
   };

@@ -58,7 +58,7 @@ const NO_USERNAME_PARTNERS = new Set([
   'google domains / squarespace',
 ]);
 
-const CRED_FIELD_KEYS = new Set(['cred.username', 'cred.password', 'cred.loginUrl', 'cred.note']);
+const CRED_FIELD_KEYS = new Set(['cred.username', 'cred.password', 'cred.loginUrl', 'cred.note', 'cred.extraNote']);
 const SETUP_KEY_RE = /^setup\.([a-zA-Z0-9_]+)$/;
 const SAFE_PREFILL_KEYS = [
   'domainOwnership',
@@ -77,6 +77,7 @@ const SAFE_PREFILL_KEYS = [
   'loginUrl',
   'username',
   'note',
+  'extraNote',
 ];
 
 function sanitizePlatformSelectedFields(raw) {
@@ -155,6 +156,10 @@ function buildCurrentPlatformValues(credential, prefillContext, selectedFields) 
     }
     if (fieldKey === 'cred.note') {
       values[fieldKey] = String(credential?.note || ctx.note || '').trim();
+      return;
+    }
+    if (fieldKey === 'cred.extraNote') {
+      values[fieldKey] = String(credential?.extraNote || ctx.extraNote || '').trim();
       return;
     }
     const match = fieldKey.match(SETUP_KEY_RE);
@@ -462,6 +467,7 @@ async function submitPublicBusinessProfileForm(req, res) {
       let username = existingCred ? String(existingCred.username || '') : String(ctx.username || '');
       let url = existingCred ? String(existingCred.url || '') : String(ctx.loginUrl || '');
       let note = existingCred ? String(existingCred.note || '') : String(ctx.note || '');
+      let extraNote = existingCred ? String(existingCred.extraNote || '') : String(ctx.extraNote || '');
       let encryptedPassword = existingCred ? String(existingCred.encryptedPassword || '') : '';
       let encryptedHostingPassword = existingCred ? String(existingCred.encryptedHostingPassword || '') : '';
       const setupData =
@@ -469,7 +475,7 @@ async function submitPublicBusinessProfileForm(req, res) {
 
       if (!existingCred) {
         Object.entries(ctx).forEach(([k, v]) => {
-          if (k !== 'loginUrl' && k !== 'username' && k !== 'note' && String(v || '').trim()) {
+          if (k !== 'loginUrl' && k !== 'username' && k !== 'note' && k !== 'extraNote' && String(v || '').trim()) {
             setupData[k] = String(v).trim();
           }
         });
@@ -484,6 +490,8 @@ async function submitPublicBusinessProfileForm(req, res) {
           url = val;
         } else if (fk === 'cred.note') {
           note = val;
+        } else if (fk === 'cred.extraNote') {
+          extraNote = val;
         } else if (fk === 'cred.password') {
           if (val) encryptedPassword = encryptSecret(val);
         } else if (fk === 'setup.hostingPassword') {
@@ -535,6 +543,7 @@ async function submitPublicBusinessProfileForm(req, res) {
                 encryptedHostingPassword,
                 url,
                 note,
+                extraNote,
                 setupData,
               },
             }
@@ -549,6 +558,7 @@ async function submitPublicBusinessProfileForm(req, res) {
             encryptedHostingPassword,
             url,
             note,
+            extraNote,
             setupData,
           });
           credIdForEntry = createdCred._id;
@@ -562,6 +572,7 @@ async function submitPublicBusinessProfileForm(req, res) {
         if (fk === 'cred.password') return Boolean(encryptedPassword);
         if (fk === 'cred.loginUrl') return Boolean(String(url || '').trim());
         if (fk === 'cred.note') return Boolean(String(note || '').trim());
+        if (fk === 'cred.extraNote') return Boolean(String(extraNote || '').trim());
         if (fk === 'setup.hostingPassword') return Boolean(encryptedHostingPassword);
         const match = fk.match(SETUP_KEY_RE);
         if (match) return Boolean(String(setupData[match[1]] || '').trim());

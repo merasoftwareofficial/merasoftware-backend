@@ -41,6 +41,11 @@ const clientCredentialSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    extraNote: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     setupData: {
       type: mongoose.Schema.Types.Mixed,
       default: {},
