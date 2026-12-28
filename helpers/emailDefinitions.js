@@ -1158,7 +1158,7 @@ definitions['offer.payment.reminder'] = {
   },
 };
 // The hours this reservation was given: frozen at reserve time from the offer (offerReservations.js holdHours).
-const heldHours = reservation => String(Math.round((new Date(reservation.expiresAt) - new Date(reservation.reservedAt)) / 3600000));
+const heldHours = reservation => String(require('./offerReservations').holdHours(reservation.offerSnapshot));
 // Sent once when a reservation's deadline passes with no project on it (helpers/reservationClosure.js).
 definitions['offer.reservation.expired'] = {
   subject: 'Your offer has expired',

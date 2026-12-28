@@ -72,7 +72,7 @@ async function reservationOverview({ now = new Date(), limit = 100 } = {}) {
   const runningQuery = { ...open, $or: [{ startRequestedAt: { $ne: null } }, { extendedUntil: null, expiresAt: { $gt: now } }, { extendedUntil: { $gt: now } }] };
   const [running, used, expired, closures, recentClosed] = await Promise.all([
     Reservation.find(runningQuery).sort({ startRequestedAt: -1, expiresAt: 1 }).limit(limit)
-      .select('userId offerSnapshot.title reservedAt expiresAt extendedUntil extensions origin startRequestedAt startRequests remindersEnabled remindersPaused teamRemindersPaused remindersSent projectId confirmedAt').lean(),
+      .select('userId offerSnapshot.title offerSnapshot.reservationHoldHours reservedAt expiresAt extendedUntil extensions origin startRequestedAt startRequests remindersEnabled remindersPaused teamRemindersPaused remindersSent projectId confirmedAt').lean(),
     Reservation.countDocuments({ $or: [{ projectId: { $ne: null } }, { confirmedAt: { $ne: null } }] }),
     Reservation.countDocuments({ ...open, startRequestedAt: null, ...duePast(now) }),
     Reservation.aggregate([{ $match: { closureStatus: { $in: ['sent', 'not-sent', 'late', 'failed'] } } }, { $group: { _id: '$closureStatus', count: { $sum: 1 } } }]),
@@ -120,7 +120,7 @@ async function reservationOverview({ now = new Date(), limit = 100 } = {}) {
       // Digits only, the WhatsApp queue's format, which the website's phoneLabel shows as +91 98765 43210.
       return { id: String(row._id), userId: String(row.userId), remindersEnabled: !!row.remindersEnabled, remindersPaused: !!row.remindersPaused, teamRemindersPaused: !!row.teamRemindersPaused, teamControlAvailable: !!row.startRequestedAt && !!row.startRequests?.length && !row.startRequests.at(-1).ended, teamReminderAttempts: Number(row.startRequests?.at(-1)?.alerts || 0), teamActionEnabled: policyByEvent.get('offer.start.request.admin') !== 'off', customer: user?.name || user?.email || '', phone: normalizePhone(user?.phone) || '', offer: row.offerSnapshot?.title || '',
         reservedAt: row.reservedAt, deadline: row.extendedUntil || row.expiresAt, extended: !!row.extendedUntil, startRequestedAt: row.startRequestedAt || null,
-        hours: Math.round((new Date(row.expiresAt) - new Date(row.reservedAt)) / 3600000),
+        hours: require('./offerReservations').holdHours(row.offerSnapshot),
         teamReminder: !row.teamRemindersPaused && row.startRequestedAt && row.startRequests?.length && !row.startRequests.at(-1)?.ended ? teamReminder(row.startRequestedAt, row.startRequests.at(-1)?.alerts || 0) : null,
         upcomingReminder: (() => { const next = require('./reservationReminders').upcomingStage(row, now); return next ? { ...next, actionEnabled: policyByEvent.get(next.event) !== 'off' } : null; })(),
         reminderHistory: reminderHistory(row) };

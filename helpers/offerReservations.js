@@ -22,11 +22,21 @@ const isPaused = row => Boolean(row?.startRequestedAt) && !row.projectId && !row
 const RESUME_MIN_MS = 24 * HOUR;
 // How many hours a new reservation of this offer lasts. Each offer sets it on the website
 // (src/lib/offers.ts reservationHoldHours, 1–720; owner decision 5 Nov 2026,
-// merasoftware/src/docs/reservation-countdown.md). Offers without it keep 72. It is read once, at
-// reserve time, into expiresAt: a later change to the offer never moves a running reservation.
+// merasoftware/src/docs/reservation-countdown.md). Offers without it keep 72. For customer
+// reservations, the hold starts once the offer's normal period ends (periodEndsAt) or
+// immediately if already past, frozen into expiresAt at reserve time.
 const DEFAULT_HOLD_HOURS = 72;
 const holdHours = offer => Number.isInteger(offer?.reservationHoldHours) && offer.reservationHoldHours >= 1 && offer.reservationHoldHours <= 720
   ? offer.reservationHoldHours : DEFAULT_HOLD_HOURS;
+// When the current hold started: derived from immutable expiresAt - holdHours for saved
+// reservations (so both offer-end-based and legacy reserve-time rows work uniformly).
+const holdStart = row => {
+  if (row?.offerSnapshot && row.expiresAt) {
+    const start = new Date(new Date(row.expiresAt).getTime() - holdHours(row.offerSnapshot) * HOUR);
+    if (Number.isFinite(start.getTime())) return start;
+  }
+  return new Date(row.reservedAt);
+};
 
 // underReview: a payment submitted before the deadline still awaits approval (read-only state).
 function reservationView(row, now = Date.now(), underReview = false) {
@@ -133,9 +143,10 @@ async function reserveOffer({ userId, offerSlug, quoteKey, countryCode, phone })
       if (linked.phoneChanged) relinkedLeadId = lead._id;
       if (!lead.phone) { lead.phone = user.phone; await lead.save({ session }); }
     }
+    const start = periodEndsAt > now ? periodEndsAt : now;
     const [row] = await Reservation.create([{ userId, offerSlug, periodEndsAt, offerSnapshot: offer,
       regularPrice: Number(offer.mainPrice), reservedPrice: price, reservedAt: now,
-      expiresAt: new Date(now.getTime() + holdHours(offer) * HOUR), origin: 'customer', leadId: lead?._id, closureStatus: 'pending', remindersEnabled: true }], { session });
+      expiresAt: new Date(start.getTime() + holdHours(offer) * HOUR), origin: 'customer', leadId: lead?._id, closureStatus: 'pending', remindersEnabled: true }], { session });
     // A lead goes to the Reservation stage and the offer's stage too; a client keeps its behaviour (owner, 8 Nov 2026).
     stagedLeadId = await require('./reservationStage').onReserved(row, { session });
     await require('./actionEvents').reservationCreated(row, session);
@@ -285,5 +296,5 @@ async function deleteReservations({ ids, actorId }) {
 }
 
 module.exports = { reserveOffer, listReservations, reservationView, attachProjectReservation, confirmReservationPayment,
-  extendReservation, deleteReservations, currentAdmin, deadlineOf, isPaused, reviewedReservationIds, activeOwner, reservationRefusal, reserveWindowHours, holdHours, indiaTime,
+  extendReservation, deleteReservations, currentAdmin, deadlineOf, isPaused, reviewedReservationIds, activeOwner, reservationRefusal, reserveWindowHours, holdHours, holdStart, indiaTime,
   RESUME_MIN_MS, PENDING_PAYMENT };

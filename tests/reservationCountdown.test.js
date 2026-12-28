@@ -75,14 +75,15 @@ async function age(ago) {
 const queued = event => Queue.find({ event }).lean();
 
 // --- Hours --------------------------------------------------------------------------------------
-test('a reservation lasts the hours its offer sets, frozen at reserve time', async () => {
+test('a reservation lasts the hours its offer sets after offer expiry, frozen at reserve time', async () => {
   await reserve();
   const row = await Reservation.findOne();
-  assert.equal(row.expiresAt - row.reservedAt, 48 * HOUR);
+  assert.equal(row.expiresAt - row.periodEndsAt, 48 * HOUR);
+  assert.ok(row.expiresAt - row.reservedAt > 48 * HOUR);
   assert.equal(row.closureStatus, 'pending');
   offer.reservationHoldHours = 6; // the admin edits the offer afterwards
   await listReservations(member._id);
-  assert.equal((await Reservation.findOne()).expiresAt - row.reservedAt, 48 * HOUR);
+  assert.equal((await Reservation.findOne()).expiresAt - row.periodEndsAt, 48 * HOUR);
 });
 test('missing or invalid hours mean 72', () => {
   for (const value of [undefined, null, 0, 721, 1.5, '48']) assert.equal(holdHours({ reservationHoldHours: value }), 72);
@@ -113,9 +114,10 @@ test('admin project reservation confirmation is also retired', async () => {
 // --- Closing message ------------------------------------------------------------------------------
 test('deadline passed with no project: one closing message with the offers page', async () => {
   await reserve(); await drainReservationConfirmations();
-  await closeDueReservations();
-  assert.equal((await queued('offer.reservation.expired')).length, 0, 'not before the deadline');
   await age(48 * HOUR + 60000);
+  await closeDueReservations();
+  assert.equal((await queued('offer.reservation.expired')).length, 0, 'not before offer-end + hold hours');
+  await age(HOUR);
   await closeDueReservations();
   const [row] = await queued('offer.reservation.expired');
   assert.match(row.text, /reservation has ended and the offer has expired/); assert.match(row.text, /https:\/\/website\.example\.test\/offers/); assert.match(row.text, /Best wishes for your next project/);
@@ -131,7 +133,7 @@ test('a project on the reservation means used: no closing message, even if relea
   await adminProject();
   const row = await Reservation.findOne();
   assert.ok(row.projectId);
-  await age(48 * HOUR + 60000);
+  await age(49 * HOUR + 60000);
   await closeDueReservations();
   assert.equal((await Reservation.findOne()).closureStatus, 'used');
   await Order.updateOne({ _id: row.projectId }, { $set: { orderVisibility: 'cancelled' } });
@@ -141,7 +143,7 @@ test('a project on the reservation means used: no closing message, even if relea
   assert.equal((await queued('offer.reservation.expired')).length, 0);
 });
 test('an extension moves the closing message to the new deadline', async () => {
-  await reserve(); await age(48 * HOUR + 60000);
+  await reserve(); await age(49 * HOUR + 60000);
   const admin = await User.create({ name: 'Admin', email: 'admin2@example.test', roles: ['admin'] });
   process.env.OFFER_RESERVATION_CONFIRMATIONS_ENABLED = 'false';
   await extendReservation({ reservationId: (await Reservation.findOne())._id, actorId: admin._id, until: new Date(Date.now() + 2 * HOUR), reason: 'Customer asked' });
@@ -153,7 +155,7 @@ test('an extension moves the closing message to the new deadline', async () => {
   assert.equal((await Reservation.findOne()).closureStatus, 'sent');
 });
 test('a deadline over 24 hours old is late: no burst of old messages', async () => {
-  await reserve(); await age(48 * HOUR + 25 * HOUR);
+  await reserve(); await age(49 * HOUR + 25 * HOUR);
   await closeDueReservations();
   assert.equal((await Reservation.findOne()).closureStatus, 'late');
   assert.equal((await queued('offer.reservation.expired')).length, 0);
@@ -161,21 +163,21 @@ test('a deadline over 24 hours old is late: no burst of old messages', async () 
 test('reservations made before this shipped are never messaged', async () => {
   await reserve();
   await Reservation.collection.updateOne({}, { $unset: { closureStatus: 1 } });
-  await age(48 * HOUR + 60000);
+  await age(49 * HOUR + 60000);
   await closeDueReservations();
   assert.equal((await Reservation.findOne()).closureStatus, undefined);
   assert.equal((await queued('offer.reservation.expired')).length, 0);
 });
 test('closing message Off or unreachable is recorded as not-sent', async () => {
   await EmailPolicy.create({ event: 'offer.reservation.expired', mode: 'off' });
-  await reserve(); await age(48 * HOUR + 60000);
+  await reserve(); await age(49 * HOUR + 60000);
   await closeDueReservations();
   const row = await Reservation.findOne();
   assert.equal(row.closureStatus, 'not-sent'); assert.match(row.closureFailure, /Off/);
 });
 test('closing job is off with the confirmations flag', async () => {
   process.env.OFFER_RESERVATION_CONFIRMATIONS_ENABLED = 'false';
-  await reserve(); await age(48 * HOUR + 60000);
+  await reserve(); await age(49 * HOUR + 60000);
   assert.deepEqual(await closeDueReservations(), []);
   assert.equal((await Reservation.findOne()).closureStatus, 'pending');
 });
@@ -183,7 +185,7 @@ test('the Reservation box counts running, used and expired reservations', async 
   await reserve();
   let view = await reservationOverview();
   assert.equal(view.counts.running, 1); assert.equal(view.running[0].hours, 48); assert.equal(view.running[0].customer, 'Member');
-  await age(48 * HOUR + 60000); await closeDueReservations();
+  await age(49 * HOUR + 60000); await closeDueReservations();
   view = await reservationOverview();
   assert.equal(view.counts.running, 0); assert.equal(view.counts.expired, 1); assert.equal(view.counts.closures.sent, 1);
 });

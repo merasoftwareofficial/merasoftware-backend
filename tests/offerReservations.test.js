@@ -73,7 +73,8 @@ const reserve = (user = member, overrides = {}) => reserveOffer({ userId: user._
 test('member reservation creates one linked lead without promoting the account', async () => {
   const result = await reserve();
   assert.equal(result.reservation.status, 'reserved');
-  assert.equal(new Date(result.reservation.expiresAt) - new Date(result.reservation.reservedAt), 72 * 3600000);
+  assert.equal(new Date(result.reservation.expiresAt) - new Date(result.reservation.periodEndsAt), 72 * 3600000);
+  assert.ok(new Date(result.reservation.expiresAt) - new Date(result.reservation.reservedAt) > 72 * 3600000);
   const lead = await Lead.findOne({ reservationUserId: member._id });
   assert.ok(lead); assert.equal(lead.convertedToUserId, null);
   assert.deepEqual((await User.findById(member._id)).roles, ['member']);
@@ -127,10 +128,11 @@ test('each offer sets when Reserve opens; refusals explain the real reason', asy
   await refused({ endsAt: new Date(0).toISOString() }, /^This offer has ended\.$/);
   await refused({ status: 'draft' }, /^This offer is not available\.$/);
   assert.equal(await Reservation.countDocuments(), 0);
-  // A 48-hour window accepts 30 hours before the end; the hold is still 72 hours.
+  // A 48-hour window accepts 30 hours before the end; the 72-hour hold starts once the offer ends.
   Object.assign(offer, { endsAt: hours(30), reserveWindowHours: 48 });
   const result = await reserve();
-  assert.equal(new Date(result.reservation.expiresAt) - new Date(result.reservation.reservedAt), 72 * 3600000);
+  assert.equal(new Date(result.reservation.expiresAt) - new Date(result.reservation.periodEndsAt), 72 * 3600000);
+  assert.ok(new Date(result.reservation.expiresAt) - new Date(result.reservation.reservedAt) > 100 * 3600000);
 });
 test('guest, disabled and deleted accounts cannot reserve or read history', async () => {
   for (const patch of [{ isGuest: true }, { isActive: false }, { deletedAt: new Date() }]) {

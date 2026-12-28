@@ -82,7 +82,7 @@ async function reservationSummary(now) {
   };
   const cursor = Reservation.find({ projectId: null, confirmedAt: null, remindersEnabled: true, remindersPaused: { $ne: true }, startRequestedAt: null,
     $or: [{ extendedUntil: null, expiresAt: { $gt: now } }, { extendedUntil: { $gt: now } }] })
-    .select('userId reservedAt expiresAt extendedUntil extensions remindersEnabled remindersPaused remindersSent projectId confirmedAt startRequestedAt startRequests').lean().cursor();
+    .select('userId offerSnapshot.reservationHoldHours reservedAt expiresAt extendedUntil extensions remindersEnabled remindersPaused remindersSent projectId confirmedAt startRequestedAt startRequests').lean().cursor();
   for await (const row of cursor) {
     if (scanned >= SCAN_LIMIT) { truncated = true; break; }
     scanned += 1; buffer.push(row);

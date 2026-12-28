@@ -24,8 +24,8 @@ const STAGES = [
 const DAY_PASSED = { key: 'day', after: 24 * HOUR, event: 'offer.reservation.dayPassed' };
 const enabled = () => process.env.OFFER_RESERVATION_CONFIRMATIONS_ENABLED === 'true';
 
-// When the current countdown started: the reserve time, or the latest extension (a resume included).
-const countdownStart = row => new Date(Math.max(new Date(row.reservedAt).getTime(),
+// When the current countdown started: the hold start (offer expiry or reserve time), or the latest extension.
+const countdownStart = row => new Date(Math.max(require('./offerReservations').holdStart(row).getTime(),
   ...(row.extensions || []).map(item => new Date(item.at).getTime()).filter(Number.isFinite)));
 
 function dueStage(row, deadline, now) {
@@ -39,7 +39,7 @@ function dueStage(row, deadline, now) {
 
 function dayPassedDue(row, deadline, now) {
   if (row.extendedUntil || row.extensions?.length || row.startRequests?.length) return null;
-  if (now - new Date(row.reservedAt) < DAY_PASSED.after) return null;
+  if (now - require('./offerReservations').holdStart(row) < DAY_PASSED.after) return null;
   return deadline - now > STAGES[STAGES.length - 1].before + HOUR ? DAY_PASSED : null;
 }
 
@@ -47,13 +47,14 @@ function dayPassedDue(row, deadline, now) {
 // extension, new start request, policy switch or downtime can change the outcome.
 function upcomingStage(row, now = new Date()) {
   if (!row.remindersEnabled || row.remindersPaused || row.projectId || row.confirmedAt || row.startRequestedAt) return null;
-  const deadline = require('./offerReservations').deadlineOf(row);
+  const { deadlineOf, holdStart } = require('./offerReservations');
+  const deadline = deadlineOf(row);
   if (!(deadline > now)) return null;
   const sent = row.remindersSent || [];
   const keyFor = stage => `${stage.key}:${deadline.toISOString()}`;
   const candidates = STAGES.map(stage => ({ stage, at: new Date(deadline.getTime() - stage.before) }))
     .filter(({ stage, at }) => at > now && !sent.includes(keyFor(stage)) && dueStage(row, deadline, at)?.key === stage.key);
-  const afterDay = new Date(new Date(row.reservedAt).getTime() + DAY_PASSED.after);
+  const afterDay = new Date(holdStart(row).getTime() + DAY_PASSED.after);
   if (afterDay > now && !sent.includes(keyFor(DAY_PASSED)) && dayPassedDue(row, deadline, afterDay)) candidates.push({ stage: DAY_PASSED, at: afterDay });
   candidates.sort((a, b) => a.at - b.at);
   return candidates.length ? { event: candidates[0].stage.event, at: candidates[0].at } : null;

@@ -178,7 +178,7 @@ test('per-reservation pause stops the forecast and worker until resumed', async 
   await reserve();
   const row = await Reservation.findOne();
   await Reservation.updateOne({ _id: row._id }, { $set: { remindersPaused: true } });
-  await age(24 * HOUR + 60000);
+  await age(25 * HOUR + 60000);
   assert.equal((await reservationOverview()).running[0].upcomingReminder, null);
   await sendDueReminders();
   assert.equal((await queued('offer.reservation.reminder')).length, 0);
@@ -189,7 +189,7 @@ test('per-reservation pause stops the forecast and worker until resumed', async 
 
 test('a paused reservation reminder is stopped before email or WhatsApp provider handoff', async () => {
   await reserve();
-  await age(24 * HOUR + 60000);
+  await age(25 * HOUR + 60000);
   const row = await Reservation.findOne().lean();
   const key = `24h:${row.expiresAt.toISOString()}`;
   await Reservation.updateOne({ _id: row._id }, { $set: { remindersPaused: true }, $addToSet: { remindersSent: key } });
@@ -200,7 +200,7 @@ test('a paused reservation reminder is stopped before email or WhatsApp provider
 
 test('reservation overview distinguishes a stage claim from recorded delivery and WhatsApp queue state', async () => {
   await reserve();
-  await age(24 * HOUR + 60000);
+  await age(25 * HOUR + 60000);
   await sendDueReminders();
   const overview = await reservationOverview();
   assert.equal(overview.running[0].reminderHistory.length, 1);
@@ -214,7 +214,7 @@ test('reservation overview distinguishes a stage claim from recorded delivery an
 
 test('a 48-hour reservation gets one reminder at 24 hours left and one at 1 hour left, with the offer page', async () => {
   await reserve();
-  await age(23 * HOUR); await sendDueReminders();
+  await age(24 * HOUR); await sendDueReminders();
   assert.equal((await queued('offer.reservation.reminder')).length, 0, 'not at 25 hours left');
   await age(HOUR + 60000); await sendDueReminders(); await sendDueReminders();
   const [first] = await queued('offer.reservation.reminder');
@@ -228,28 +228,28 @@ test('a 48-hour reservation gets one reminder at 24 hours left and one at 1 hour
 });
 test('a missed run sends only the latest stage, and none after the deadline', async () => {
   await reserve();
-  await age(47.5 * HOUR); await sendDueReminders();
+  await age(48.5 * HOUR); await sendDueReminders();
   assert.equal((await queued('offer.reservation.reminder')).length, 0);
   assert.equal((await queued('offer.reservation.lastHour')).length, 1);
   await Reservation.deleteMany({}); await Queue.deleteMany({});
-  await reserve(); await age(48 * HOUR + 60000); await sendDueReminders();
+  await reserve(); await age(49 * HOUR + 60000); await sendDueReminders();
   assert.equal((await Queue.find({ event: /offer\.reservation\.(reminder|lastHour)/ })).length, 0);
 });
 test('a short hold skips the 24-hour reminder; reservations made before reminders shipped get none', async () => {
   offer.reservationHoldHours = 12;
   await reserve(); await sendDueReminders();
   assert.equal((await queued('offer.reservation.reminder')).length, 0, '12-hour hold: no 24-hour reminder');
-  await age(11.5 * HOUR); await sendDueReminders();
+  await age(12.5 * HOUR); await sendDueReminders();
   assert.equal((await queued('offer.reservation.lastHour')).length, 1);
   await Reservation.deleteMany({}); await Queue.deleteMany({});
   offer.reservationHoldHours = 48;
   await reserve(); await Reservation.collection.updateMany({}, { $unset: { remindersEnabled: '' } });
-  await age(47.5 * HOUR); await sendDueReminders();
+  await age(48.5 * HOUR); await sendDueReminders();
   assert.equal((await queued('offer.reservation.lastHour')).length, 0, 'older rows untouched');
 });
 test('an extension gets its own reminders for the new deadline', async () => {
   await reserve();
-  await age(47.5 * HOUR); await sendDueReminders();
+  await age(48.5 * HOUR); await sendDueReminders();
   const row = await Reservation.findOne();
   await extendReservation({ reservationId: row._id, actorId: admin._id, until: new Date(Date.now() + 30 * HOUR), reason: 'Customer asked' });
   await age(6 * HOUR + 60000); await sendDueReminders();
@@ -340,7 +340,7 @@ test('a request nobody acts on reminds the team once a day, at most 3 times', as
 test('no start after the deadline, on a project, or by another account', async () => {
   await reserve();
   await assert.rejects(requestProjectStart({ reservationId: (await Reservation.findOne())._id, userId: customer._id }), /not found/);
-  await age(48 * HOUR + 60000);
+  await age(49 * HOUR + 60000);
   await assert.rejects(start(), /has ended/);
 });
 test('the new actions are system mail, start On, and go by Both; the team one is a team action', () => {
@@ -360,8 +360,8 @@ const targetOf = async user => Target.findOne({ leadId: (await Lead.findOne({ $o
 test('a 72-hour reservation gets four reminders, each once: 24 hours over, 24 hours, 6 hours and 1 hour left', async () => {
   offer.reservationHoldHours = 72;
   await reserve();
-  await age(23 * HOUR); await sendDueReminders();
-  assert.equal(await Queue.countDocuments({ event: /^offer\.reservation\./ }), 0, 'nothing in the first 24 hours');
+  await age(24 * HOUR); await sendDueReminders();
+  assert.equal(await Queue.countDocuments({ event: /^offer\.reservation\./ }), 0, 'nothing in the first 24 hours of the hold');
   await age(HOUR + 60000); await sendDueReminders(); await sendDueReminders();
   const [day] = await queued('offer.reservation.dayPassed');
   assert.equal((await queued('offer.reservation.dayPassed')).length, 1, 'once only');
@@ -379,7 +379,7 @@ test('a 72-hour reservation gets four reminders, each once: 24 hours over, 24 ho
 });
 test('no 24-hours-over reminder when it would come with the 24-hours-left one, after an extension, or while paused', async () => {
   await reserve(); // 48 hours: both fall at the same time, only "24 hours left" goes
-  await age(24 * HOUR + 60000); await sendDueReminders();
+  await age(25 * HOUR + 60000); await sendDueReminders();
   assert.equal((await queued('offer.reservation.dayPassed')).length, 0);
   assert.equal((await queued('offer.reservation.reminder')).length, 1);
   await Reservation.deleteMany({}); await Queue.deleteMany({});
@@ -427,7 +427,7 @@ test('a lead in Reservation needs no name, as an account may have none (models/u
 });
 test('no project by the deadline: the lead and the offer go Not Now, unless the admin moved them or another reservation runs', async () => {
   await reserve();
-  await age(48 * HOUR + 60000); await closeDueReservations();
+  await age(49 * HOUR + 60000); await closeDueReservations();
   assert.equal((await Lead.findOne({ reservationUserId: member._id })).status, 'NotNow');
   assert.equal((await targetOf(member)).stage, 'NotNow');
   assert.equal((await queued('offer.reservation.expired')).length, 1);
@@ -436,14 +436,14 @@ test('no project by the deadline: the lead and the offer go Not Now, unless the 
   await Promise.all([Reservation, Lead, Target, Queue].map(model => model.deleteMany({})));
   await reserve();
   await Lead.updateOne({ reservationUserId: member._id }, { $set: { status: 'Contacted' } });
-  await age(48 * HOUR + 60000); await closeDueReservations();
+  await age(49 * HOUR + 60000); await closeDueReservations();
   assert.equal((await Lead.findOne({ reservationUserId: member._id })).status, 'Contacted', 'the admin choice stays');
   assert.equal((await targetOf(member)).stage, 'NotNow');
 
   await Promise.all([Reservation, Lead, Target, Queue].map(model => model.deleteMany({})));
   await reserve();
   offer.slug = 'second-offer'; await reserve(); offer.slug = 'test-offer';
-  await age(48 * HOUR + 60000); await closeDueReservations(); // age moves only the first reservation
+  await age(49 * HOUR + 60000); await closeDueReservations(); // age moves only the first reservation
   assert.equal((await Lead.findOne({ reservationUserId: member._id })).status, 'Reservation', 'the second reservation still runs');
   assert.equal((await Target.findOne({ offerSlug: 'test-offer' })).stage, 'NotNow');
   assert.equal((await Target.findOne({ offerSlug: 'second-offer' })).stage, 'Reservation');
