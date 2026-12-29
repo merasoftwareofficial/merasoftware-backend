@@ -20,6 +20,7 @@ const definitions = [
   ['catalog', require('../models/salesCatalogueModel'), '*'],
   ['settings', require('../models/adminSettingsModel'), null],
   ['leads', require('../models/leadModel'), ['referredByUserId', 'convertedToUserId', 'requestedByUserId', 'reservationUserId']],
+  ['callingSheet', require('../models/callingEntryModel'), null],
   ['leads', require('../models/offerTargetModel'), null],
   ['leads', FinalMessage, null],
   ['trails', require('../models/communicationActionRuleModel'), null],

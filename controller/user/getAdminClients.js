@@ -1,4 +1,5 @@
 const userModel = require("../../models/userModel");
+const CallingEntry = require("../../models/callingEntryModel");
 const orderModel = require("../../models/orderProductModel");
 const invoiceModel = require("../../models/invoiceModel");
 const transactionModel = require("../../models/transactionModel");
@@ -104,11 +105,12 @@ async function getAdminClients(req, res, dashboard = false) {
       .lean();
 
     const clientIds = clients.map((client) => client._id);
-    const [activityByClient, extrasByClient, workByClient] = await Promise.all([
+    const [activityByClient, extrasByClient, workByClient, callingSheetCount] = await Promise.all([
       readClientActivity(clientIds),
       // Business name and alternate number live on the client's lead; the list shows and searches them.
       dashboard ? Promise.resolve(new Map()) : clientLeadExtras(clientIds),
       dashboard ? Promise.resolve(new Map()) : readClientWorkSummary(clientIds),
+      dashboard ? CallingEntry.countDocuments() : Promise.resolve(0),
     ]);
 
     const enrichedClients = clients.map((client) => {
@@ -140,6 +142,7 @@ async function getAdminClients(req, res, dashboard = false) {
       const recentExtras = await clientLeadExtras(recentBase.map((client) => client._id));
       data = {
         total: enrichedClients.length, active, inactive: enrichedClients.length - active,
+        callingSheetCount,
         joinedThisMonth: enrichedClients.filter(client => client.createdAt && new Date(client.createdAt) >= start && new Date(client.createdAt) < end).length,
         recentClients: recentBase.map((client) => ({
           ...client,

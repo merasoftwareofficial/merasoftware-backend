@@ -16,7 +16,7 @@ const createLeadController = async (req, res) => {
       });
     }
 
-    const { name, phone, email, source, notes, referredByUserId, businessName, altPhone } = req.body;
+    const { name, phone, email, source, notes, referredByUserId, businessName, altPhone, callingEntryId } = req.body;
 
     const cleanName = (name || "").trim();
     const cleanPhone = (phone || "").trim();
@@ -111,6 +111,12 @@ const createLeadController = async (req, res) => {
     });
 
     const savedLead = await lead.save();
+
+    if (callingEntryId && require("mongoose").isValidObjectId(callingEntryId)) {
+      await require("../../models/callingEntryModel")
+        .deleteOne({ _id: callingEntryId })
+        .catch((err) => console.error("[callingSheet cleanup]", err.message));
+    }
 
     // Reference reward: credited instantly on link (not on conversion), no cap
     // on repeat references — confirmed with the user. Deterministic
