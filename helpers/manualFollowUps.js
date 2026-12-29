@@ -21,21 +21,40 @@ function firstDueAt(sendTime, now = new Date()) {
   return nextWindowSlotAfter(+now, 1, 1, sendTime, sendTime, 'Asia/Kolkata');
 }
 
-function parseScheduledDueAt(scheduledDate, scheduledTime, now = new Date()) {
-  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(scheduledDate || '').trim());
-  if (!dateMatch) fail('Please choose a valid schedule date.');
+function parseIstDateTime(dateStr, timeStr, { label = 'schedule' } = {}) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!dateMatch) fail(`Please choose a valid ${label} date.`);
   const year = Number(dateMatch[1]);
   const month = Number(dateMatch[2]);
   const day = Number(dateMatch[3]);
   const check = new Date(Date.UTC(year, month - 1, day));
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
-    fail('Please choose a valid schedule date.');
+    fail(`Please choose a valid ${label} date.`);
   }
-  const mins = parseHHMM(scheduledTime);
-  if (mins === null) fail('Please choose a valid schedule time (IST).');
+  const mins = parseHHMM(timeStr);
+  if (mins === null) fail(`Please choose a valid ${label} time (IST).`);
   const dueAt = zonedWallTimeToUtc(year, month, day, Math.floor(mins / 60), mins % 60, 'Asia/Kolkata');
-  if (+dueAt <= +now + 30_000) fail('Please choose a future date and time (IST).');
-  return { dueAt, sendTime: String(scheduledTime).trim() };
+  return { dueAt, sendTime: String(timeStr).trim() };
+}
+
+function parseScheduledDueAt(scheduledDate, scheduledTime, now = new Date()) {
+  const parsed = parseIstDateTime(scheduledDate, scheduledTime, { label: 'schedule' });
+  if (+parsed.dueAt <= +now + 30_000) fail('Please choose a future date and time (IST).');
+  return parsed;
+}
+
+function formatIstShortDate(date) {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+  }).format(new Date(date));
+}
+
+function formatFollowUpSummary({ everyDays, sendTime, dueAt, repeatEndAt, isSingleScheduled }) {
+  if (isSingleScheduled) return formatScheduledSummary(dueAt);
+  const base = `Every ${everyDays}d at ${sendTime} IST`;
+  return repeatEndAt ? `${base} · Until ${formatIstShortDate(repeatEndAt)}` : base;
 }
 
 function formatScheduledSummary(dueAt) {
@@ -92,6 +111,8 @@ async function startFollowUp(input = {}, actorId) {
   let sendTime = '16:00';
   let limitMode = 'limited';
   let maxTimes = 1;
+  let repeatRuleMode = 'limited';
+  let repeatEndAt = null;
   let dueAt;
 
   if (isScheduledOnce) {
@@ -102,8 +123,22 @@ async function startFollowUp(input = {}, actorId) {
     everyDays = Math.max(1, Math.min(90, Number.parseInt(input.everyDays, 10) || 1));
     sendTime = parseHHMM(input.sendTime) !== null ? String(input.sendTime).trim() : '16:00';
     limitMode = input.limitMode === 'limited' ? 'limited' : 'until_stopped';
-    maxTimes = limitMode === 'limited' ? Math.max(1, Math.min(60, Number.parseInt(input.maxTimes, 10) || 5)) : 0;
     dueAt = firstDueAt(sendTime);
+    if (limitMode === 'limited' && String(input.endDate || '').trim()) {
+      const parsedEnd = parseIstDateTime(input.endDate, sendTime, { label: 'end' });
+      if (+parsedEnd.dueAt < +dueAt) {
+        fail('End date & time must be on or after the first scheduled send (IST).');
+      }
+      repeatRuleMode = 'until_due';
+      maxTimes = 0;
+      repeatEndAt = parsedEnd.dueAt;
+    } else if (limitMode === 'limited') {
+      repeatRuleMode = 'limited';
+      maxTimes = Math.max(1, Math.min(60, Number.parseInt(input.maxTimes, 10) || 5));
+    } else {
+      repeatRuleMode = 'permanent';
+      maxTimes = 0;
+    }
   }
   const stopOn = Array.isArray(input.stopOn) ? [...new Set(input.stopOn.map(String).filter(Boolean))] : [];
   const includeStopFooter = Boolean(input.includeStopFooter);
@@ -142,7 +177,7 @@ async function startFollowUp(input = {}, actorId) {
     timingMode: 'manual',
     steps: [{ timingRef: 'after_action', unit: 'days', days: 0, channel, subject, text }],
     repeat: {
-      mode: limitMode === 'limited' ? 'limited' : 'permanent',
+      mode: repeatRuleMode,
       unit: 'days',
       everyDays,
       times: maxTimes,
@@ -175,6 +210,7 @@ async function startFollowUp(input = {}, actorId) {
     clientId: client?._id || null,
     leadId: lead?._id || null,
     dueAt,
+    ...(repeatEndAt ? { repeatEndAt } : {}),
     channel,
     subject,
     text,
@@ -189,9 +225,13 @@ async function startFollowUp(input = {}, actorId) {
     id: String(run._id),
     ruleId: String(rule._id),
     dueAt: run.dueAt,
-    summary: limitMode === 'limited' && maxTimes === 1
-      ? formatScheduledSummary(run.dueAt)
-      : `Every ${everyDays}d at ${sendTime} IST`,
+    summary: formatFollowUpSummary({
+      everyDays,
+      sendTime,
+      dueAt: run.dueAt,
+      repeatEndAt,
+      isSingleScheduled: repeatRuleMode === 'limited' && maxTimes === 1,
+    }),
   };
 }
 
@@ -218,7 +258,13 @@ async function getActiveForTarget({ clientId, leadId, orderId }) {
       id: String(run._id),
       ruleId: String(run.ruleId),
       dueAt: run.dueAt,
-      summary: isSingleScheduled ? formatScheduledSummary(run.dueAt) : `Every ${everyDays}d at ${sendTime} IST`,
+      summary: formatFollowUpSummary({
+        everyDays,
+        sendTime,
+        dueAt: run.dueAt,
+        repeatEndAt: run.repeatEndAt,
+        isSingleScheduled,
+      }),
     },
   };
 }

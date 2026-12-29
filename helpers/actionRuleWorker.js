@@ -1905,17 +1905,19 @@ async function dispatchRun(runId, now = new Date()) {
       const draft = await EmailDraft.findOne({ dedupeKey: key }).select('_id delivery sentAt').lean();
       const queued = draft?.delivery?.whatsappStatus === 'queued' || draft?.delivery?.emailStatus === 'queued';
       await finish(queued ? 'queued' : 'sent', { ...(draft?._id ? { emailDraftId: draft._id } : {}), ...(!queued ? { sentAt: draft?.sentAt || new Date() } : {}) });
-      // Rolling Repeat: schedule the next run only after this one succeeds (day permanent + manual_followup limited + all hourly repeat modes).
+      // Rolling Repeat: schedule the next run only after this one succeeds (day permanent + manual_followup limited/until_due + all hourly repeat modes).
       const isRollingHourly = check.repeat?.unit === 'hours' && ['permanent', 'limited', 'until_due'].includes(check.repeat?.mode);
+      const isManualUntilDate = check.purpose === 'manual_followup' && check.repeat?.mode === 'until_due' && Boolean(run.repeatEndAt);
       const isManualLimited = check.purpose === 'manual_followup' && check.repeat?.mode === 'limited' && (run.step + 1) < Math.max(1, Number(check.repeat?.times || 1));
-      if (check.repeat?.mode === 'permanent' || isRollingHourly || isManualLimited) {
+      if (check.repeat?.mode === 'permanent' || isRollingHourly || isManualLimited || isManualUntilDate) {
         const ruleStillActive = await Rule.exists({ _id: run.ruleId, revision: run.ruleRevision, enabled: true, control: { $in: ['auto', 'review'] } });
         const hasNext = ruleStillActive && await Run.exists({
           ruleId: run.ruleId, ruleRevision: run.ruleRevision, occurrenceKey: run.occurrenceKey,
           step: { $gt: run.step }, status: 'scheduled',
         });
-        if (ruleStillActive && !hasNext) {
-          const anchorMs = Math.max(+new Date(run.dueAt), +now);
+        const anchorMs = Math.max(+new Date(run.dueAt), +now);
+        const endMs = run.repeatEndAt ? +new Date(run.repeatEndAt) : null;
+        if (ruleStillActive && !hasNext && (!endMs || anchorMs < endMs)) {
           let nextDue;
           if (isRollingHourly) {
             const everyHours = Math.max(1, Number(check.repeat.everyHours || 1));
@@ -1935,7 +1937,9 @@ async function dispatchRun(runId, now = new Date()) {
                 )
               : new Date(anchorMs + (perDay > 1 ? Math.round(DAY / perDay) : everyDays * DAY));
           }
-          const endMs = run.repeatEndAt ? +new Date(run.repeatEndAt) : null;
+          if (isManualUntilDate && endMs && +nextDue > endMs) {
+            nextDue = new Date(endMs);
+          }
           if (!endMs || +nextDue <= endMs) {
             const nextStep = run.step + 1;
             await Run.updateOne(
