@@ -50,7 +50,8 @@ const adminDraft = handle(async (req, res) => {
 const adminSave = handle(async (req, res) => {
   await requireAdmin(req);
   if (typeof req.body.creating !== 'boolean') fail('Specify whether this is a new package');
-  const { offers, packagePages } = await fetchWebsiteCatalogue();
+  const { offers: fetchedOffers, packagePages } = await fetchWebsiteCatalogue();
+  const offers = Array.isArray(req.body.offers) ? req.body.offers : fetchedOffers;
   const item = await savePackage(req.body.item, req.body.creating, offers, packagePages);
   res.json({ success: true, data: item });
 });
@@ -69,7 +70,9 @@ const adminOrder = handle(async (req, res) => {
 });
 const adminLinkOffer = handle(async (req, res) => {
   await requireAdmin(req);
-  const { offers } = await fetchWebsiteCatalogue();
+  const offers = req.body.offer && req.body.offer.slug === req.body.offerSlug
+    ? [req.body.offer]
+    : (await fetchWebsiteCatalogue()).offers;
   const packageIds = await linkOfferPackages(req.body.offerSlug, req.body.packageIds, offers);
   res.json({ success: true, data: { offerSlug: req.body.offerSlug, packageIds } });
 });

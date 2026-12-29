@@ -273,7 +273,13 @@ function matchesRemainingLimit(order, remainingLimit, minLimit, maxLimit) {
   return true;
 }
 
-const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenew serviceAutoRenewalStoppedAt servicePlanEndDate serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject isActive planStatus createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment remainingAmount currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown projectDeactivated projectDeactivatedAt automationPause rejectionReason';
+const ORDER_CONTEXT_SELECT = 'userId productId orderItems servicePlanSnapshot salesPackage projectSnapshot orderVisibility status servicePlanStatus serviceAutoRenew serviceAutoRenewalStoppedAt servicePlanEndDate serviceNextBillingDate serviceBillingCycleMonths serviceCurrentCycleStart serviceCurrentCycleStartDate serviceCurrentCycleNumber serviceTotalCycles serviceBillingTenureMonths serviceCyclePrice serviceStartNotifiedAt serviceAccessUsedInCycle isServicePlan isWebsiteProject isActive planStatus createdAt currentMonthUpdatesRemaining demoMode projectProgress isPartialPayment remainingAmount currentInstallment installments paymentPolicy expectedCompletionDate deactivationCountdown projectDeactivated projectDeactivatedAt automationPause rejectionReason complimentaryUpgrades';
+
+function resolveUpgradeForEvent(order, details = null) {
+  const upgradeId = details?.upgradeId ? String(details.upgradeId) : '';
+  if (!upgradeId || !Array.isArray(order?.complimentaryUpgrades)) return null;
+  return order.complimentaryUpgrades.find(item => String(item?._id) === upgradeId) || null;
+}
 
 function isMonthlyOrder(order, invoice = null) {
   if (invoice?.invoiceType === 'plan_renewal') return true;
@@ -391,13 +397,15 @@ async function resolveEventContext(event, { needsPendingCheck = true, needsUploa
   const offerOffsets = Array.isArray(order?.paymentPolicy?.reminderOffsets) ? order.paymentPolicy.reminderOffsets : [];
   const packageSlug = packageSlugOf(order);
   const hasUploaded = (needsUploadCheck && order) ? await orderHasUpload(order) : false;
+  const matchedUpgrade = resolveUpgradeForEvent(order, event?.details);
+  const upgradeTargetDate = matchedUpgrade?.expectedCompletionDate || event?.details?.expectedCompletionDate || null;
   const openInvoiceDue = (invoice && OPEN.includes(invoice.status)) ? invoice.dueDate : null;
   const dueDate = dueInst
     ? (dueInst.dueDate || null)
-    : (openInvoiceDue || order?.serviceNextBillingDate || event.details?.dueDate || null);
+    : (openInvoiceDue || order?.serviceNextBillingDate || upgradeTargetDate || event.details?.dueDate || null);
   const graceEndDate = resolveGraceCutoff({ order, invoice, dueDate }) || dueDate;
   const expiryDate = order?.serviceNextBillingDate || dueDate;
-  const deadlineDate = order?.expectedCompletionDate || dueDate;
+  const deadlineDate = upgradeTargetDate || order?.expectedCompletionDate || dueDate;
   const deactivationDate = resolveOneTimeDeactivationDate(order);
   const oneTimePkg = resolveOneTimePackageConfig(order);
   const inactivityCondition = oneTimePkg?.inactivityCondition === 'incomplete' ? 'incomplete' : 'upload_pending';
@@ -550,11 +558,14 @@ function packageStepDueAt(step, stepBase, ctx) {
 function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = null) {
   const effectiveBase = resolveBaseDate(rule, event.occurredAt, dueDate, ctx);
   const isMultiAction = Array.isArray(rule.actions) && rule.actions.length > 1;
+  const upgradeOccSuffix = event.details?.upgradeId ? `:upg:${String(event.details.upgradeId)}` : '';
   const occurrenceKey = (rule.trailId && isMultiAction && !String(event.key || '').includes(':st'))
-    ? `trail:${String(rule.trailId)}:entity:${String(event.orderId || event.entityId)}`
+    ? `trail:${String(rule.trailId)}:entity:${String(event.orderId || event.entityId)}${upgradeOccSuffix}`
     : event.key;
   if (rule.kind === 'system_action' || rule.kind === 'stage_handoff') {
-    const isDueAnchored = (rule.baseDate || 'due_date') !== 'trigger_date' && Boolean(effectiveBase);
+    const hasExplicitBase = Boolean(rule.baseDate && rule.baseDate !== 'trigger_date');
+    if (hasExplicitBase && !effectiveBase) return [];
+    const isDueAnchored = hasExplicitBase && Boolean(effectiveBase);
     const anchorDue = isDueAnchored
       ? new Date(effectiveBase)
       : ((rule.anchorStep ? stepDueAt(rule.anchorStep, event.occurredAt, effectiveBase) : null) || new Date(event.occurredAt));
@@ -639,8 +650,20 @@ function planRuns(rule, event, dueDate = event.details?.dueDate || null, ctx = n
         }
         continue;
       }
-      if (rule.kind === 'reminder' && repeatMode !== 'off' && windowStart && step.unit !== 'hours' && +dueAt <= nowMs + 60000) {
-        dueAt = nextWindowSlotAfter(Math.max(+dueAt, nowMs), everyDays, perDay, windowStart, windowEnd, tz);
+      if (rule.kind === 'reminder' && repeatMode !== 'off' && windowStart && step.unit !== 'hours') {
+        if (+dueAt <= nowMs + 60000) {
+          dueAt = nextWindowSlotAfter(Math.max(+dueAt, nowMs), everyDays, perDay, windowStart, windowEnd, tz);
+        } else if (rule.steps.length === 1) {
+          const cal = getZonedParts(dueAt, tz);
+          const daySlots = computeWindowSlotsForDay(cal.year, cal.month, cal.day, tz, windowStart, windowEnd, perDay);
+          const floorMs = Math.max(nowMs, occurredMs);
+          const candidate = (daySlots[0] && +daySlots[0] >= floorMs)
+            ? daySlots[0]
+            : nextWindowSlotAfter(floorMs, everyDays, perDay, windowStart, windowEnd, tz);
+          const baseBoundaryMs = effectiveBase ? +new Date(effectiveBase) : null;
+          const withinDeadline = !baseBoundaryMs || rule.baseDate === 'trigger_date' || step.timingRef === 'after_due' || +candidate <= baseBoundaryMs;
+          if (candidate && withinDeadline) dueAt = candidate;
+        }
       }
       sends.push({ ...step, dueAt });
     }
@@ -1049,6 +1072,12 @@ async function stillValid(run, now = new Date()) {
       }
     }
     if (!order || order.orderVisibility === 'cancelled' || order.status === 'cancelled' || order.servicePlanStatus === 'cancelled') return { ok: false, reason: 'Project or plan is unavailable.' };
+    if (run.eventDetails?.upgradeId) {
+      const matchedUpgrade = resolveUpgradeForEvent(order, run.eventDetails);
+      if (!matchedUpgrade || matchedUpgrade.status === 'completed') {
+        return { ok: false, reason: 'Complimentary upgrade is already completed.' };
+      }
+    }
     if (order.status === 'completed' && (conds.includes('upload_pending') || (run.stopOn || []).includes('project.completed'))) {
       return { ok: false, reason: 'Project is already completed.' };
     }
@@ -1549,9 +1578,13 @@ function resolveOpenDueDate({ order, invoice, dueInst }) {
   return null;
 }
 
-function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, action = '', now }) {
+function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, matchedUpgrade = null, event = null, action = '', now }) {
   const nowMs = +new Date(now);
   let targetDate = activeDeactEndsAt || null;
+  const upgradeTargetDate = matchedUpgrade?.expectedCompletionDate || event?.details?.expectedCompletionDate || null;
+  if (!targetDate && matchedUpgrade?.status !== 'completed' && upgradeTargetDate) {
+    targetDate = upgradeTargetDate;
+  }
   const isPaymentContext = Boolean((invoice && OPEN.includes(invoice.status)) || dueInst || action === 'invoice.created');
   const openDue = resolveOpenDueDate({ order, invoice, dueInst });
   if (!targetDate && isPaymentContext && openDue) {
@@ -1581,20 +1614,23 @@ function resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, 
   return formatDayCount(Math.max(0, Math.ceil((targetMs - nowMs) / DAY)));
 }
 
-function resolveOrderStartAnchor(order, invoice, event = null) {
+function resolveOrderStartAnchor(order, invoice, event = null, matchedUpgrade = null) {
+  if (matchedUpgrade?.startedAt) return matchedUpgrade.startedAt;
+  if (event?.details?.upgradeId && event?.occurredAt) return event.occurredAt;
   return order?.serviceCurrentCycleStartDate || order?.approvedAt || order?.createdAt || invoice?.createdAt || event?.occurredAt || null;
 }
 
-function resolveElapsedDaysText({ order, invoice, dueInst, now }) {
+function resolveElapsedDaysText({ order, invoice, dueInst, matchedUpgrade = null, event = null, now }) {
   const nowMs = +new Date(now);
-  const openDue = resolveOpenDueDate({ order, invoice, dueInst });
+  const upgradeTargetDate = matchedUpgrade?.expectedCompletionDate || event?.details?.expectedCompletionDate || null;
+  const openDue = upgradeTargetDate || resolveOpenDueDate({ order, invoice, dueInst });
   if (openDue) {
     const dueMs = +new Date(openDue);
     if (Number.isFinite(dueMs) && dueMs < nowMs) {
       return formatDayCount(Math.max(1, Math.ceil((nowMs - dueMs) / DAY)));
     }
   }
-  const anchor = resolveOrderStartAnchor(order, invoice);
+  const anchor = resolveOrderStartAnchor(order, invoice, event, matchedUpgrade);
   if (!anchor) return '';
   const anchorMs = +new Date(anchor);
   if (!Number.isFinite(anchorMs)) return '';
@@ -1602,6 +1638,11 @@ function resolveElapsedDaysText({ order, invoice, dueInst, now }) {
 }
 
 function buildActionMessageValues({ client = {}, invoice = null, order = null, transaction = null, packageStart = null, event = null, action = '', clientCredentials = '', now = new Date() } = {}) {
+  const upgradeId = event?.details?.upgradeId || null;
+  const matchedUpgrade = upgradeId && Array.isArray(order?.complimentaryUpgrades)
+    ? order.complimentaryUpgrades.find(item => String(item?._id) === String(upgradeId))
+    : null;
+  const upgradeTargetDate = matchedUpgrade?.expectedCompletionDate || event?.details?.expectedCompletionDate || null;
   const planName =
     order?.salesPackage?.packageName ||
     order?.salesPackage?.name ||
@@ -1638,14 +1679,14 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? String(Math.max(0, Math.ceil((+new Date(activeDeactEndsAt) - +now) / DAY)))
     : '';
   const deactivationDate = activeDeactEndsAt ? day(activeDeactEndsAt) : '';
-  const startAnchor = resolveOrderStartAnchor(order, invoice, event);
+  const startAnchor = resolveOrderStartAnchor(order, invoice, event, matchedUpgrade);
   const startDate = startAnchor ? day(startAnchor) : '';
   const startAnchorMs = startAnchor ? +new Date(startAnchor) : NaN;
   const inactiveDays = Number.isFinite(startAnchorMs)
     ? String(Math.max(0, Math.floor((+new Date(now) - startAnchorMs) / DAY)))
     : '';
-  const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, action, now });
-  const elapsedDays = resolveElapsedDaysText({ order, invoice, dueInst, now });
+  const remainingDays = resolveRemainingDaysText({ order, invoice, dueInst, activeDeactEndsAt, matchedUpgrade, event, action, now });
+  const elapsedDays = resolveElapsedDaysText({ order, invoice, dueInst, matchedUpgrade, event, now });
   const formatRupees = value => `₹${Math.max(0, Number(value || 0)).toLocaleString('en-IN')}`;
   const ordinalLabel = (value) => {
     const n = Number(value);
@@ -1679,10 +1720,6 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     ? 'Full Payment'
     : '';
   const isPlanOrder = Boolean(order?.isServicePlan || (order?.salesPackage && !order?.isWebsiteProject));
-  const upgradeId = event?.details?.upgradeId || null;
-  const matchedUpgrade = upgradeId && Array.isArray(order?.complimentaryUpgrades)
-    ? order.complimentaryUpgrades.find(item => String(item?._id) === String(upgradeId))
-    : null;
   const upgradeLink = (order?._id && upgradeId)
     ? portalLink(`/project-details/${order._id}/upgrades/${upgradeId}`)
     : '';
@@ -1743,8 +1780,8 @@ function buildActionMessageValues({ client = {}, invoice = null, order = null, t
     price: formattedAmount,
     total: formattedAmount,
     totalValue: formattedAmount,
-    dueDate: day(dueInst ? dueInst.dueDate : ((invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || order?.serviceNextBillingDate)),
-    ...resolveGraceMessageValues({ order, invoice, dueDate: dueInst ? dueInst.dueDate : ((invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || order?.serviceNextBillingDate), formatDate: day }),
+    dueDate: day(dueInst ? dueInst.dueDate : ((invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || order?.serviceNextBillingDate || upgradeTargetDate || event?.details?.dueDate)),
+    ...resolveGraceMessageValues({ order, invoice, dueDate: dueInst ? dueInst.dueDate : ((invoice && !['paid', 'cancelled'].includes(invoice.status) ? invoice.dueDate : null) || order?.serviceNextBillingDate || upgradeTargetDate || event?.details?.dueDate), formatDate: day }),
     invoiceLink,
     projectLink,
     planLink,
@@ -1804,6 +1841,9 @@ async function dispatchRun(runId, now = new Date()) {
           enabled: true,
           control: { $in: ['auto', 'review'] },
         }).lean();
+        const dueInst = order ? require('./projectDuePayment').dueInstallment(order) : null;
+        const baseDetails = run.eventDetails && typeof run.eventDetails === 'object' ? run.eventDetails : {};
+        const handoffDueDate = baseDetails.expectedCompletionDate || baseDetails.dueDate || invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate || null;
         const handoffEvent = {
           action: run.action,
           key: `${run.occurrenceKey}:st${run.nextStageId}`,
@@ -1813,7 +1853,7 @@ async function dispatchRun(runId, now = new Date()) {
           leadId: run.leadId || null,
           occurredAt: now,
           matchKeys: Array.isArray(run.matchKeys) ? run.matchKeys : [],
-          details: { dueDate: invoice?.dueDate || dueInst?.dueDate || order?.serviceNextBillingDate || null },
+          details: { ...baseDetails, dueDate: handoffDueDate },
         };
         const ctx = await resolveEventContext(handoffEvent, { needsPendingCheck: true, needsUploadCheck: true });
         for (const nextRule of nextRules) {
@@ -1908,6 +1948,7 @@ async function dispatchRun(runId, now = new Date()) {
                   ...(run.repeatEndAt ? { repeatEndAt: run.repeatEndAt } : {}),
                   channel: run.channel,
                   subject: run.subject, text: run.text, stopOn: run.stopOn, doAlso: run.doAlso,
+                  ...(run.eventDetails ? { eventDetails: run.eventDetails } : {}),
                   matchKeys: run.matchKeys, status: 'scheduled',
                 },
               },
@@ -2184,7 +2225,7 @@ async function enrollPendingInvoices(ruleId, { dryRun = true } = {}) {
 }
 
 const ORDER_SYNC_ACTIONS = new Set([
-  'plan.started', 'package.purchased', 'project.created', 'project.step_updated',
+  'plan.started', 'package.purchased', 'project.created', 'project.step_updated', 'project.upgrade_started',
   'plan.work_updated', 'plan.upload_in_progress', 'plan.upload_paused',
   'plan.upload_completed', 'plan.upload_rejected', 'plan.upload_updated', 'plan.expired',
   'order.upi_pending', 'plan.payment_rejected', 'payment.received',
@@ -2239,11 +2280,17 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
   const scopeKinds = orderRules.map(r => r.scope?.kind || 'all');
   const onlyMonthlyScope = orderRules.length > 0 && scopeKinds.every(k => k === 'monthly');
   const onlyOneTimeScope = orderRules.length > 0 && scopeKinds.every(k => k === 'one_time');
+  const wantsUpgradeSync = orderRules.some(r => {
+    const acts = Array.isArray(r.actions) && r.actions.length ? r.actions : [r.action];
+    return acts.includes('project.upgrade_started');
+  });
   const [orders, invoices] = await Promise.all([
     orderRules.length
       ? Order.find({
           orderVisibility: { $ne: 'cancelled' },
-          status: { $nin: ['completed', 'cancelled'] },
+          ...(wantsUpgradeSync
+            ? { $or: [{ status: { $nin: ['completed', 'cancelled'] } }, { 'complimentaryUpgrades.status': 'in_progress' }] }
+            : { status: { $nin: ['completed', 'cancelled'] } }),
           servicePlanStatus: { $ne: 'cancelled' },
           ...(onlyMonthlyScope ? { isServicePlan: true } : {}),
           ...(onlyOneTimeScope ? { isServicePlan: { $ne: true } } : {}),
@@ -2376,9 +2423,16 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         inactivityCountdownDays: resolveOneTimePackageConfig(order)?.inactivityCountdownDays ?? 3,
       };
 
+      const activeUpgrade = Array.isArray(order.complimentaryUpgrades)
+        ? order.complimentaryUpgrades.find(u => u?.status === 'in_progress')
+        : null;
       const matchedRules = [];
       for (const rule of orderRules) {
         const acts = Array.isArray(rule.actions) && rule.actions.length ? rule.actions : [rule.action];
+        const hasUpgradeStarted = acts.includes('project.upgrade_started');
+        const onlyUpgradeStarted = acts.every(a => a === 'project.upgrade_started');
+        if (order.status === 'completed' && (!hasUpgradeStarted || !activeUpgrade)) continue;
+        if (onlyUpgradeStarted && !activeUpgrade) continue;
         const onlyExpired = acts.every(a => a === 'plan.expired');
         if (onlyExpired && order.servicePlanStatus !== 'expired') continue;
         if (!onlyExpired && order.servicePlanStatus === 'expired') continue;
@@ -2394,7 +2448,17 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
       }
 
       for (const rule of filterOverriddenRules(matchedRules)) {
-        const occurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${order._id}` : `sync:${rule._id}:order:${order._id}`;
+        const acts = Array.isArray(rule.actions) && rule.actions.length ? rule.actions : [rule.action];
+        const isUpgradeRule = acts.includes('project.upgrade_started') && Boolean(activeUpgrade);
+        const upgradeEventId = isUpgradeRule ? String(activeUpgrade._id) : '';
+        const ruleCtx = isUpgradeRule && activeUpgrade.expectedCompletionDate
+          ? { ...ctx, dueDate: activeUpgrade.expectedCompletionDate, deadlineDate: activeUpgrade.expectedCompletionDate }
+          : ctx;
+        const occurrenceKey = isUpgradeRule
+          ? (rule.trailId && acts.length > 1
+              ? `trail:${rule.trailId}:entity:${order._id}:upg:${upgradeEventId}`
+              : `project.upgrade_started:${order._id}:${upgradeEventId}`)
+          : (rule.trailId ? `trail:${rule.trailId}:entity:${order._id}` : `sync:${rule._id}:order:${order._id}`);
         const gate = canEnrollOccurrence(rule, occurrenceKey);
         if (!gate.ok) {
           if (gate.alreadyScheduled) {
@@ -2403,14 +2467,17 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           }
           continue;
         }
+        const anchorCreatedAt = isUpgradeRule ? activeUpgrade.startedAt : order.createdAt;
         const isBackdated = Boolean(
-          (ctx.dueDate && +new Date(ctx.dueDate) < nowMs) ||
-          (order.createdAt && rule.activatedAt && +new Date(order.createdAt) < +new Date(rule.activatedAt)),
+          (ruleCtx.dueDate && +new Date(ruleCtx.dueDate) < nowMs) ||
+          (anchorCreatedAt && rule.activatedAt && +new Date(anchorCreatedAt) < +new Date(rule.activatedAt)),
         );
         const isStartAction = ['plan.started', 'package.purchased', 'project.created'].includes(rule.action);
-        const startOccurredAt = isStartAction ? (order.serviceCurrentCycleStartDate || order.createdAt || now) : now;
+        const startOccurredAt = isUpgradeRule
+          ? (activeUpgrade.startedAt || now)
+          : (isStartAction ? (order.serviceCurrentCycleStartDate || order.createdAt || now) : now);
         const fakeEvent = {
-          action: rule.action,
+          action: isUpgradeRule ? 'project.upgrade_started' : rule.action,
           key: occurrenceKey,
           entityId: order._id,
           orderId: order._id,
@@ -2418,9 +2485,20 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
           leadId: null,
           occurredAt: startOccurredAt,
           matchKeys: [`order:${order._id}`],
-          details: { dueDate: ctx.dueDate, isBackdated, fromSync: true },
+          details: isUpgradeRule
+            ? {
+                stage: 'started',
+                upgradeId: upgradeEventId,
+                ...(activeUpgrade.upgradeNumber ? { upgradeNumber: activeUpgrade.upgradeNumber } : {}),
+                ...(activeUpgrade.workType ? { workType: activeUpgrade.workType } : {}),
+                ...(Array.isArray(activeUpgrade.services) ? { services: activeUpgrade.services } : {}),
+                ...(activeUpgrade.expectedCompletionDate ? { expectedCompletionDate: activeUpgrade.expectedCompletionDate, dueDate: activeUpgrade.expectedCompletionDate } : {}),
+                isBackdated,
+                fromSync: true,
+              }
+            : { dueDate: ruleCtx.dueDate, isBackdated, fromSync: true },
         };
-        const planned = planRuns(rule, fakeEvent, ctx.dueDate, ctx);
+        const planned = planRuns(rule, fakeEvent, ruleCtx.dueDate, ruleCtx);
         if (!planned.length) continue;
         const itemKey = `order:${order._id}:${rule.action}`;
         if (selectedKeySet !== null && !selectedKeySet.has(itemKey)) continue;

@@ -92,6 +92,8 @@ const UPGRADE_LINK = detail('Upgrade page link', 'https://app.merasoftware.com/p
 const WORK_TYPE_VAR = detail('Work type', 'UI & Backend', 'UI, Backend, or UI & Backend');
 const UPGRADE_SERVICES_VAR = detail('Services included', '• Faster loading\n• New header', 'Line-by-line list of upgrade services');
 const UPGRADE_DURATION_VAR = detail('Duration', '2h 15m', 'Total time taken to complete the upgrade');
+const UPGRADE_DUE_DATE_VAR = detail('Expected completion date', '3 Jan 2027', 'Target completion date when set');
+const UPGRADE_REMAINING_DAYS_VAR = detail('Remaining days', '5 days', 'Days remaining until target completion date');
 const UPGRADE_WORK_TYPE_LABELS = { ui: 'UI', backend: 'Backend', ui_and_backend: 'UI & Backend' };
 function formatUpgradeDuration(startedAt, completedAt) {
   if (!startedAt || !completedAt) return '';
@@ -114,10 +116,17 @@ function upgradeMail(user, order, upgrade = null) {
   const workType = UPGRADE_WORK_TYPE_LABELS[upgrade?.workType] || 'UI & Backend';
   const services = Array.isArray(upgrade?.services) ? upgrade.services.map(line => `• ${String(line || '').replace(/\*\*/g, '')}`).join('\n') : '';
   const duration = upgrade?.completedAt ? formatUpgradeDuration(upgrade.startedAt, upgrade.completedAt) : '';
+  const dueDate = upgrade?.expectedCompletionDate ? day(upgrade.expectedCompletionDate) : '';
+  const remainingDays = upgrade?.status !== 'completed' && upgrade?.expectedCompletionDate
+    ? (() => {
+        const left = Math.max(0, Math.ceil((new Date(upgrade.expectedCompletionDate).getTime() - Date.now()) / 86400000));
+        return `${left} ${left === 1 ? 'day' : 'days'}`;
+      })()
+    : '';
   return {
     to: user.email ? [user.email] : [],
     phone: user.phone,
-    values: { name: text(user.name), project: getOrderDisplayName(order, 'project'), workType, services, duration, link: upgradeLink },
+    values: { name: text(user.name), project: getOrderDisplayName(order, 'project'), workType, services, duration, dueDate, remainingDays, link: upgradeLink },
   };
 }
 // How a project is paid, in one sentence (free, one-time or installments): the project-created mail and the
@@ -867,7 +876,7 @@ const definitions = {
         ...SIGN_OFF,
       ),
     },
-    variables: { name: NAME, project: PROJECT, workType: WORK_TYPE_VAR, services: UPGRADE_SERVICES_VAR, link: UPGRADE_LINK },
+    variables: { name: NAME, project: PROJECT, workType: WORK_TYPE_VAR, services: UPGRADE_SERVICES_VAR, dueDate: UPGRADE_DUE_DATE_VAR, remainingDays: UPGRADE_REMAINING_DAYS_VAR, link: UPGRADE_LINK },
     blocks: {},
     build: upgradeMail,
   },

@@ -308,7 +308,7 @@ const ACTIONS = {
     trigger: true,
     actors: ACTORS_ADMIN,
     supportsScope: true,
-    baseDates: ['trigger_date'],
+    baseDates: ['deadline_date', 'trigger_date'],
     conditions: ALWAYS_ONLY,
     systemActions: CRM_FLOW_ACTIONS,
     defaultStopOn: ['project.upgrade_completed'],
@@ -320,11 +320,11 @@ const ACTIONS = {
     entityType: 'order',
     trigger: true,
     actors: ACTORS_ADMIN,
+    canStop: true,
     supportsScope: true,
     baseDates: ['trigger_date'],
     conditions: ALWAYS_ONLY,
     systemActions: CRM_FLOW_ACTIONS,
-    canStop: ['project.upgrade_started'],
   },
   'preview.updated': {
     label: 'Website preview updated or shared',
@@ -1415,6 +1415,7 @@ const upgradeEventDetails = (stage, upgrade) => ({
   ...(upgrade?.upgradeNumber ? { upgradeNumber: upgrade.upgradeNumber } : {}),
   ...(upgrade?.workType ? { workType: upgrade.workType } : {}),
   ...(Array.isArray(upgrade?.services) ? { services: upgrade.services } : {}),
+  ...(upgrade?.expectedCompletionDate ? { expectedCompletionDate: upgrade.expectedCompletionDate, dueDate: upgrade.expectedCompletionDate } : {}),
 });
 
 const projectUpgraded = (order, stage = 'offer', upgrade = null) => {

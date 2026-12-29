@@ -1,4 +1,5 @@
 const { clientLeadFor } = require("../../helpers/wonLead");
+const { readLeadRemarksSummary } = require("../../helpers/leadRemarks");
 const mongoose = require("mongoose");
 const userModel = require("../../models/userModel");
 const orderModel = require("../../models/orderProductModel");
@@ -55,10 +56,16 @@ const getAdminUserWorkspace = async (req, res) => {
     }
 
     const linkedLead = await clientLeadFor(customerObjectId, { select: "_id status businessName altPhone" }).lean();
+    const remarksMap = linkedLead?._id ? await readLeadRemarksSummary([linkedLead._id]) : new Map();
+    const remarksSummary = linkedLead?._id
+      ? (remarksMap.get(String(linkedLead._id)) || { remarksCount: 0, hasLeadNotes: false })
+      : { remarksCount: 0, hasLeadNotes: false };
     customer.leadId = linkedLead?._id || null;
     customer.businessName = linkedLead?.businessName || "";
     customer.altPhone = linkedLead?.altPhone || "";
     customer.category = linkedLead ? linkedLead.status || 'Contacted' : null;
+    customer.remarksCount = remarksSummary.remarksCount;
+    customer.hasLeadNotes = remarksSummary.hasLeadNotes;
 
     const [orders, rawOrderRefs, transactions, monthlyInvoices, projectInvoices, updateRequestCounts] = await Promise.all([
       // The payment-history subpage reads these off the order rows to show "Paid" and the

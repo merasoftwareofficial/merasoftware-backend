@@ -3,6 +3,7 @@ const { LABELS, contactBlocks, reasonFor } = require("../../helpers/leadContactB
 const { leadCategoryConfig } = require("../../helpers/leadStatuses");
 
 const { healOrphanedLeads } = require("../../helpers/leadClientLink");
+const { readLeadRemarksSummary } = require("../../helpers/leadRemarks");
 
 const getLeadsController = async (req, res) => {
   try {
@@ -20,16 +21,23 @@ const getLeadsController = async (req, res) => {
       .sort({ updatedAt: -1 })
       .lean();
 
-    const [, blocks] = await Promise.all([
+    const [, blocks, remarksByLead] = await Promise.all([
       healOrphanedLeads(leads),
       contactBlocks(),
+      readLeadRemarksSummary(leads.map((lead) => lead._id)),
     ]);
 
     return res.json({
       message: "Leads fetched successfully",
       data: leads.map((lead) => {
         const reason = reasonFor(lead, blocks);
-        return reason ? { ...lead, contactBlock: { reason, label: LABELS[reason] } } : lead;
+        const summary = remarksByLead.get(String(lead._id)) || { remarksCount: 0, hasLeadNotes: false };
+        return {
+          ...lead,
+          remarksCount: summary.remarksCount,
+          hasLeadNotes: summary.hasLeadNotes,
+          ...(reason ? { contactBlock: { reason, label: LABELS[reason] } } : {}),
+        };
       }),
       categoryConfig: leadCategoryConfig(),
       success: true,

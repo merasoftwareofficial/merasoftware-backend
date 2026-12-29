@@ -176,3 +176,27 @@ test('a reservation goes with its own package, at the reserved price, even after
     assert.equal(String((await Reservation.findById(reservation._id).lean()).projectId), String(order._id));
   } finally { delete process.env.OFFER_RESERVATIONS_ENABLED; }
 });
+
+test('adminSave and adminLinkOffer use fresh offers passed by the website instead of stale cached offers', async () => {
+  const { adminSave, adminLinkOffer } = require('../controller/order/salesPackagesController');
+  const saved = await savePackage({ ...item, id: '', name: 'Fresh Offer Sync' }, true, []);
+  const freshOffer = {
+    slug: 'fresh-offer', title: 'Updated Offer Name', status: 'published', endsAt: new Date(Date.now() + 2 * HOUR).toISOString(),
+    targets: ['projects'], applicableCategories: ['standard_websites'], pricingRule: 'fixed_price', mainPrice: 15000, offerPrice: 2499, packageId: saved.id,
+  };
+  const linkRes = response();
+  await adminLinkOffer({ userId: admin._id, userRole: 'admin', body: { offerSlug: freshOffer.slug, packageIds: [saved.id], offer: freshOffer } }, linkRes);
+  assert.equal(linkRes.statusCode, 200, JSON.stringify(linkRes.body));
+  const saveRes = response();
+  await adminSave({
+    userId: admin._id,
+    userRole: 'admin',
+    body: {
+      creating: false,
+      item: { ...saved, offerSlug: freshOffer.slug, inclusions: ['Website', 'Updated scope'] },
+      offers: [freshOffer],
+    },
+  }, saveRes);
+  assert.equal(saveRes.statusCode, 200, JSON.stringify(saveRes.body));
+  assert.equal(saveRes.body.data.offerSlug, 'fresh-offer');
+});

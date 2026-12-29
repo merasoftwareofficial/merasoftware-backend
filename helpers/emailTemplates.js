@@ -38,6 +38,8 @@ const REMINDER_AUTOMATED_VARIABLES = {
   deactivationDate: { label: 'Deactivation date', sample: '25 Dec 2026' },
   startDate: { label: 'Project / Plan start date', sample: '1 Nov 2026' },
   inactiveDays: { label: 'Days since project start (number)', sample: '45' },
+  remainingDays: { label: 'Remaining days', sample: '3 days' },
+  elapsedDays: { label: 'Elapsed days', sample: '2 days' },
   link: { label: 'Action link', sample: 'https://merasoftware.com/portal' },
   invoiceLink: { label: 'Invoice link', sample: 'https://merasoftware.com/invoice/sample' },
   portalLink: { label: 'Portal link', sample: 'https://merasoftware.com/portal' },

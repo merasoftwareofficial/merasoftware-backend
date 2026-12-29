@@ -12,8 +12,25 @@ const WORK_TYPE_LABELS = {
   backend: 'Backend',
   ui_and_backend: 'UI & Backend',
 };
+const MAX_TARGET_MS = 5 * 365 * 86400000;
 
 const fail = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
+
+const parseExpectedCompletionDate = (rawValue, now = new Date()) => {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') return null;
+  const parsed = new Date(rawValue);
+  if (!Number.isFinite(parsed.getTime())) {
+    fail('Enter a valid expected completion date and time.', 400);
+  }
+  const nowMs = now.getTime();
+  if (parsed.getTime() <= nowMs) {
+    fail('Expected completion date and time must be in the future.', 400);
+  }
+  if (parsed.getTime() > nowMs + MAX_TARGET_MS) {
+    fail('Expected completion date and time cannot be more than 5 years ahead.', 400);
+  }
+  return parsed;
+};
 
 const parseServiceLines = (rawText) => {
   const lines = String(rawText || '')
@@ -56,9 +73,11 @@ async function prepareUpgradeMail(event, customer, order, upgrade) {
 }
 
 /** Start a new complimentary upgrade on a completed one-time project (no invoice/bill). */
-async function startUpgrade(orderId, { workType, servicesText } = {}, actorId = null) {
+async function startUpgrade(orderId, { workType, servicesText, expectedCompletionDate } = {}, actorId = null) {
   if (!WORK_TYPES.includes(workType)) fail('Choose UI, Backend, or UI & Backend.', 400);
   const services = parseServiceLines(servicesText);
+  const now = new Date();
+  const parsedCompletionDate = parseExpectedCompletionDate(expectedCompletionDate, now);
 
   const order = await loadProjectOrder(orderId);
   if (!order) fail('Project not found', 404);
@@ -75,13 +94,13 @@ async function startUpgrade(orderId, { workType, servicesText } = {}, actorId = 
     fail('This project has no active customer to message.');
   }
 
-  const now = new Date();
   const upgrade = {
     _id: new mongoose.Types.ObjectId(),
     upgradeNumber: existing.length + 1,
     workType,
     services,
     status: 'in_progress',
+    expectedCompletionDate: parsedCompletionDate,
     startedAt: now,
     completedAt: null,
     startedBy: actorId || null,

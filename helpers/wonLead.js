@@ -2,6 +2,7 @@ const leadModel = require("../models/leadModel");
 const { CONTACTED } = require("./leadStatuses");
 const { findLeadsByContactNumber, findLeadsByPhone, liveFirst, phoneKey } = require("./leadPhone");
 const { hasConfirmedName } = require("./leadName");
+const { readLeadRemarksSummary } = require("./leadRemarks");
 
 // Every client has a Won lead, so a campaign to Won leads reaches all of them.
 // A lead conversion makes its own (controller/lead/convertLead.js); this covers the other ways to become a client.
@@ -97,17 +98,28 @@ async function clientLeadExtras(userIds) {
     .sort(CLIENT_LEAD_ORDER)
     .select("convertedToUserId businessName altPhone status")
     .lean();
-  const extras = new Map();
+  const primaryLeads = [];
+  const seenUsers = new Set();
   for (const lead of leads) {
     const key = String(lead.convertedToUserId);
-    if (!extras.has(key)) {
-      extras.set(key, {
-        businessName: lead.businessName || "",
-        altPhone: lead.altPhone || "",
-        category: lead.status || CONTACTED,
-        leadId: String(lead._id),
-      });
+    if (!seenUsers.has(key)) {
+      seenUsers.add(key);
+      primaryLeads.push(lead);
     }
+  }
+  const remarksByLead = await readLeadRemarksSummary(primaryLeads.map((lead) => lead._id));
+  const extras = new Map();
+  for (const lead of primaryLeads) {
+    const key = String(lead.convertedToUserId);
+    const summary = remarksByLead.get(String(lead._id)) || { remarksCount: 0, hasLeadNotes: false };
+    extras.set(key, {
+      businessName: lead.businessName || "",
+      altPhone: lead.altPhone || "",
+      category: lead.status || CONTACTED,
+      leadId: String(lead._id),
+      remarksCount: summary.remarksCount,
+      hasLeadNotes: summary.hasLeadNotes,
+    });
   }
   return extras;
 }

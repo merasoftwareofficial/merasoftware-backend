@@ -15,12 +15,16 @@ const User = require('../models/userModel');
 const Order = require('../models/orderProductModel');
 const Invoice = require('../models/invoiceModel');
 const ActionEvent = require('../models/communicationActionEventModel');
+const CommunicationTrail = require('../models/communicationTrailModel');
+const CommunicationActionRule = require('../models/communicationActionRuleModel');
+const CommunicationReminderRun = require('../models/communicationReminderRunModel');
 require('../models/developerModel');
 const { EmailDraft, EmailHistory, EmailPolicy, EmailTemplate } = require('../models/emailControlModel');
 const { Queue } = require('../whatsapp/src/models.js');
 const { requestMiddleware } = require('../helpers/emailController');
 const { assertUploadOrder } = require('../helpers/uploadOrderPolicy');
-const { buildActionMessageValues } = require('../helpers/actionRuleWorker');
+const { createTrail } = require('../helpers/communicationTrails');
+const { buildActionMessageValues, processEvents, dispatchDue, syncActiveOrdersAndInvoices } = require('../helpers/actionRuleWorker');
 
 const nativeFetch = global.fetch;
 let db, server, base, admin, customer, mails;
@@ -78,8 +82,13 @@ beforeEach(async () => {
   process.env.ENABLE_WHATSAPP = 'true';
   process.env.ACTION_RULES_ENABLED = 'true';
   mails = [];
-  await Promise.all([User, Order, Invoice, ActionEvent, EmailDraft, EmailHistory, EmailPolicy, EmailTemplate, Queue].map((m) => m.deleteMany({})));
-  admin = await User.create({ name: 'Admin', email: 'admin@example.test', roles: ['admin'] });
+  await Promise.all([User, Order, Invoice, ActionEvent, CommunicationTrail, CommunicationActionRule, CommunicationReminderRun, EmailDraft, EmailHistory, EmailPolicy, EmailTemplate, Queue].map((m) => m.deleteMany({})));
+  admin = await User.create({
+    name: 'Admin',
+    email: 'admin@example.test',
+    roles: ['admin'],
+    adminContact: { email: 'admin@example.test', whatsappNumbers: ['9876543211'] },
+  });
   customer = await User.create({ name: 'Ravi', email: 'ravi@example.test', phone: '9876543210', roles: ['customer'] });
 });
 
@@ -218,4 +227,223 @@ test('completing upgrade auto-completes open upgrade uploads and preserves rejec
   assert.equal(openAfter.statusHistory.at(-1).auto, true);
   assert.equal(openAfter.statusHistory.at(-1).note, 'Complimentary upgrade completed');
   assert.equal(rejectedAfter.status, 'rejected');
+});
+
+test('expectedCompletionDate validation, 10 AM window alignment, upgrade-scoped remainingDays/elapsedDays, 2-stage deadline trail, and sync', async () => {
+  const sixtyDaysAgo = new Date(Date.now() - 60 * 86400000);
+  const oldProject = await project({ createdAt: sixtyDaysAgo, approvedAt: sixtyDaysAgo });
+
+  // Invalid / past expectedCompletionDate are rejected cleanly
+  assert.equal((await call(`/admin/projects/${oldProject._id}/complimentary-upgrades`, 'POST', {
+    workType: 'ui',
+    servicesText: 'Invalid date',
+    expectedCompletionDate: 'not-a-date',
+  })).status, 400);
+  assert.equal((await call(`/admin/projects/${oldProject._id}/complimentary-upgrades`, 'POST', {
+    workType: 'ui',
+    servicesText: 'Past date',
+    expectedCompletionDate: new Date(Date.now() - 3600000).toISOString(),
+  })).status, 400);
+
+  // Create a 2-stage Automated Message Trail for project.upgrade_started with 10:00 AM IST reminder window
+  await createTrail({
+    triggers: ['project.upgrade_started'],
+    scope: 'all',
+    enabled: true,
+    control: 'auto',
+    adminActionControl: 'auto',
+    userActionControl: 'auto',
+    instant: { audience: 'off' },
+    reminders: [{
+      id: 1,
+      startTrigger: '__main__',
+      audience: 'both',
+      timingMode: 'manual',
+      countDaysFrom: 'deadline_date',
+      clientMode: 'separate',
+      adminMode: 'universal',
+      clientSteps: [{
+        amount: 4,
+        unit: 'days',
+        pos: 'before',
+        channel: 'email',
+        subject: 'Update on {{package}} ({{elapsedDays}} elapsed)',
+        text: 'Thanks for having patience! Running {{elapsedDays}}, target {{dueDate}}. {{services}} {{upgradeLink}}',
+      }],
+      adminSteps: [{
+        amount: 4,
+        unit: 'days',
+        pos: 'before',
+        channel: 'email',
+        subject: 'Admin reminder: {{name}} ({{remainingDays}} left)',
+        text: 'Work {{workType}} running {{elapsedDays}}, left {{remainingDays}}. {{upgradeLink}}',
+      }],
+      repeatMode: 'until_due',
+      repeatEveryDays: 1,
+      repeatPerDay: 1,
+      repeatWindowStart: '10:00',
+      stopOn: ['project.upgrade_completed'],
+      onTimeout: {
+        enabled: true,
+        afterDays: 1,
+        condition: 'not_stopped',
+        actions: [{ key: 'stage.continue', config: {} }],
+        nextStageId: 2,
+      },
+    }],
+    stages: [{
+      id: 2,
+      source: 'previous_timeout',
+      parentStageId: 0,
+      triggers: ['project.upgrade_started'],
+      instant: {
+        audience: 'both',
+        client: {
+          channel: 'email',
+          subject: 'Apologies for the delay on {{package}}',
+          text: 'Sorry for the delay ({{elapsedDays}} overdue). Services: {{services}} {{upgradeLink}}',
+        },
+        admin: {
+          channel: 'email',
+          subject: 'Overdue alert: {{name}} ({{elapsedDays}} overdue)',
+          text: 'Please follow up and complete: {{upgradeLink}}',
+        },
+      },
+      reminders: [{
+        id: 2,
+        startTrigger: '__main__',
+        audience: 'admin',
+        timingMode: 'manual',
+        countDaysFrom: 'trigger_date',
+        adminMode: 'separate',
+        adminSteps: [{
+          amount: 1,
+          unit: 'days',
+          pos: 'after',
+          channel: 'email',
+          subject: 'Daily overdue follow-up: {{name}}',
+          text: 'Still overdue by {{elapsedDays}}: {{upgradeLink}}',
+        }],
+        repeatMode: 'permanent',
+        repeatEveryDays: 1,
+        repeatPerDay: 1,
+        stopOn: ['project.upgrade_completed'],
+      }],
+    }],
+  }, admin._id);
+
+  // Start upgrade with Calendar Date + Time (5 days ahead at 23:59 IST)
+  const targetIstYmd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 5 * 86400000));
+  const targetIso = new Date(`${targetIstYmd}T23:59:00+05:30`).toISOString();
+  const started = await call(`/admin/projects/${oldProject._id}/complimentary-upgrades`, 'POST', {
+    workType: 'backend',
+    servicesText: 'Faculty API upgrade\nHospital stats dynamic',
+    expectedCompletionDate: targetIso,
+  });
+  assert.equal(started.status, 201, started.message);
+  const upg = started.data.upgrade;
+  assert.equal(new Date(upg.expectedCompletionDate).getTime(), new Date(targetIso).getTime());
+
+  const freshOrder = await Order.findById(oldProject._id).lean();
+  const instantVals = buildActionMessageValues({
+    client: customer,
+    order: freshOrder,
+    action: 'project.upgrade_started',
+    event: { occurredAt: upg.startedAt, details: { upgradeId: String(upg._id), expectedCompletionDate: upg.expectedCompletionDate } },
+    now: new Date(new Date(upg.startedAt).getTime() + 1000),
+  });
+  assert.match(instantVals.remainingDays, /^[56] days$/);
+  assert.equal(instantVals.elapsedDays, '0 days');
+
+  // Process action event -> plans Stage 1 daily runs aligned to 10:00 AM IST + Stage 2 handoff
+  await processEvents();
+  const stage1ClientRuns = await CommunicationReminderRun.find({ action: 'project.upgrade_started', audience: 'customer', runKind: 'message' }).sort({ dueAt: 1 }).lean();
+  const stage1AdminRuns = await CommunicationReminderRun.find({ action: 'project.upgrade_started', audience: 'admin', runKind: 'message' }).sort({ dueAt: 1 }).lean();
+  const handoffRun = await CommunicationReminderRun.findOne({ action: 'project.upgrade_started', runKind: 'stage_handoff' }).lean();
+  assert.ok(stage1ClientRuns.length >= 2, 'Stage 1 client daily runs should be scheduled');
+  assert.ok(stage1AdminRuns.length >= 2, 'Stage 1 admin daily runs should be scheduled');
+  assert.ok(handoffRun, 'Stage 2 handoff should be scheduled');
+  assert.equal(String(handoffRun.eventDetails?.upgradeId), String(upg._id));
+
+  // Verify Step 0 fires at 10:00 AM IST (never 23:59 at night)
+  const firstClientIst = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(stage1ClientRuns[0].dueAt));
+  assert.equal(firstClientIst, '10:00');
+
+  // Dispatch Day 1 client & admin reminders at first scheduled dueAt
+  const day1Due = new Date(Math.max(new Date(stage1ClientRuns[0].dueAt).getTime(), new Date(stage1AdminRuns[0].dueAt).getTime()) + 1000);
+  await dispatchDue(day1Due);
+  const sentDay1 = mails.slice(-2);
+  assert.equal(sentDay1.length, 2);
+  const clientDay1Mail = sentDay1.find((m) => m.to.includes('ravi@example.test'));
+  const adminDay1Mail = sentDay1.find((m) => m.to.includes('admin@example.test'));
+  assert.match(clientDay1Mail.text, /Thanks for having patience/);
+  assert.match(clientDay1Mail.text, /Running (0 days|1 day)/);
+  assert.match(clientDay1Mail.text, new RegExp(`/project-details/${oldProject._id}/upgrades/${upg._id}`));
+  assert.match(adminDay1Mail.text, /Backend/);
+  assert.match(adminDay1Mail.text, /left [45] days/);
+
+  // Advance clock past deadline + 1 day -> Stage 2 handoff fires without crashing & carries upgradeId
+  const afterDeadline = new Date(new Date(handoffRun.dueAt).getTime() + 1000);
+  await dispatchDue(afterDeadline);
+  await dispatchDue(new Date(afterDeadline.getTime() + 1000));
+  const stage2ClientMail = mails.find((m) => /Apologies for the delay/i.test(m.subject));
+  const stage2AdminMail = mails.find((m) => /Overdue alert/i.test(m.subject));
+  assert.ok(stage2ClientMail, 'Stage 2 client apology email should send');
+  assert.match(stage2ClientMail.text, /2 days overdue/);
+  assert.match(stage2ClientMail.text, /Faculty API upgrade/);
+  assert.ok(stage2AdminMail, 'Stage 2 admin alert email should send');
+  assert.match(stage2AdminMail.text, new RegExp(`/project-details/${oldProject._id}/upgrades/${upg._id}`));
+
+  // Rolling permanent Stage 2 admin reminder preserves eventDetails on next scheduled step
+  const stage2AdminNext = await CommunicationReminderRun.findOne({ action: 'project.upgrade_started', audience: 'admin', status: 'scheduled', occurrenceKey: { $regex: /:st2$/ } }).lean();
+  assert.ok(stage2AdminNext);
+  assert.equal(String(stage2AdminNext.eventDetails?.upgradeId), String(upg._id));
+
+  // Complete upgrade -> stops all remaining scheduled Stage 1 & Stage 2 runs
+  const completed = await call(`/admin/projects/${oldProject._id}/complimentary-upgrades/${upg._id}/complete`, 'POST', {});
+  assert.equal(completed.status, 200);
+  await processEvents();
+  const remainingScheduled = await CommunicationReminderRun.countDocuments({ entityId: oldProject._id, status: 'scheduled' });
+  assert.equal(remainingScheduled, 0);
+
+  // Starting a blank/optional-deadline upgrade on the same deadline-based trail must NOT schedule Stage 2 handoff on Day 0
+  const noDaysStarted = await call(`/admin/projects/${oldProject._id}/complimentary-upgrades`, 'POST', {
+    workType: 'ui',
+    servicesText: 'Quick polish without fixed deadline',
+  });
+  assert.equal(noDaysStarted.status, 201);
+  assert.equal(noDaysStarted.data.upgrade.expectedCompletionDate ?? null, null);
+  await processEvents();
+  const noDaysHandoff = await CommunicationReminderRun.findOne({
+    action: 'project.upgrade_started',
+    runKind: 'stage_handoff',
+    'eventDetails.upgradeId': String(noDaysStarted.data.upgrade._id),
+  }).lean();
+  assert.equal(noDaysHandoff, null);
+
+  // syncActiveOrdersAndInvoices re-enrolls active in-progress upgrade using its own unique key
+  await CommunicationReminderRun.deleteMany({});
+  const syncTrail = await createTrail({
+    triggers: ['project.upgrade_started'],
+    scope: 'all',
+    enabled: true,
+    control: 'auto',
+    instant: { audience: 'off' },
+    reminders: [{
+      id: 3,
+      startTrigger: '__main__',
+      audience: 'admin',
+      timingMode: 'manual',
+      countDaysFrom: 'trigger_date',
+      adminMode: 'separate',
+      adminSteps: [{ amount: 1, unit: 'days', pos: 'after', channel: 'email', subject: 'Sync check', text: 'Active {{upgradeLink}}' }],
+      repeatMode: 'off',
+      stopOn: ['project.upgrade_completed'],
+    }],
+  }, admin._id);
+  const syncReport = await syncActiveOrdersAndInvoices({ dryRun: false, trailId: syncTrail._id });
+  assert.equal(syncReport.scheduledCount, 1);
+  const syncedRun = await CommunicationReminderRun.findOne({ action: 'project.upgrade_started', status: 'scheduled' }).lean();
+  assert.ok(syncedRun);
+  assert.equal(String(syncedRun.eventDetails?.upgradeId), String(noDaysStarted.data.upgrade._id));
 });

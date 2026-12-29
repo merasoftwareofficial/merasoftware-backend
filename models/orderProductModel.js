@@ -161,6 +161,10 @@ const complimentaryUpgradeSchema = new mongoose.Schema({
         enum: ['in_progress', 'completed'],
         default: 'in_progress'
     },
+    expectedCompletionDate: {
+        type: Date,
+        default: null
+    },
     startedAt: {
         type: Date,
         default: Date.now
