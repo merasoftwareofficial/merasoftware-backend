@@ -31,11 +31,12 @@ const getLeadsController = async (req, res) => {
       message: "Leads fetched successfully",
       data: leads.map((lead) => {
         const reason = reasonFor(lead, blocks);
-        const summary = remarksByLead.get(String(lead._id)) || { remarksCount: 0, hasLeadNotes: false };
+        const summary = remarksByLead.get(String(lead._id)) || { remarksCount: 0, hasLeadNotes: false, latestRemark: "" };
         return {
           ...lead,
           remarksCount: summary.remarksCount,
           hasLeadNotes: summary.hasLeadNotes,
+          latestRemark: summary.latestRemark,
           ...(reason ? { contactBlock: { reason, label: LABELS[reason] } } : {}),
         };
       }),

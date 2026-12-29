@@ -79,10 +79,10 @@ test("readLeadRemarksSummary counts followUps and whitespace-safe notes/inquiry 
 
   const map = await readLeadRemarksSummary([withBoth._id, onlyNotes._id, onlyInquiry._id, blankLead._id, "invalid-id"]);
 
-  assert.deepEqual(map.get(String(withBoth._id)), { remarksCount: 2, hasLeadNotes: true });
-  assert.deepEqual(map.get(String(onlyNotes._id)), { remarksCount: 0, hasLeadNotes: true });
-  assert.deepEqual(map.get(String(onlyInquiry._id)), { remarksCount: 0, hasLeadNotes: true });
-  assert.deepEqual(map.get(String(blankLead._id)), { remarksCount: 0, hasLeadNotes: false });
+  assert.deepEqual(map.get(String(withBoth._id)), { remarksCount: 2, hasLeadNotes: true, latestRemark: "Sent quotation" });
+  assert.deepEqual(map.get(String(onlyNotes._id)), { remarksCount: 0, hasLeadNotes: true, latestRemark: "Interested in e-commerce" });
+  assert.deepEqual(map.get(String(onlyInquiry._id)), { remarksCount: 0, hasLeadNotes: true, latestRemark: "Hi, need website pricing" });
+  assert.deepEqual(map.get(String(blankLead._id)), { remarksCount: 0, hasLeadNotes: false, latestRemark: "" });
   assert.equal(map.size, 4);
 });
 
@@ -104,6 +104,7 @@ test("getLeadsController returns lightweight remarksCount and hasLeadNotes witho
   assert.equal(String(row._id), String(created._id));
   assert.equal(row.remarksCount, 1);
   assert.equal(row.hasLeadNotes, true);
+  assert.equal(row.latestRemark, "Spoke on phone");
   assert.equal(row.followUps, undefined);
 });
 
@@ -137,8 +138,10 @@ test("clientLeadExtras and getAdminUserWorkspace surface remarks summary from cl
   assert.equal(extras.get(String(clientWithRemarks._id)).leadId, String(leadA._id));
   assert.equal(extras.get(String(clientWithRemarks._id)).remarksCount, 3);
   assert.equal(extras.get(String(clientWithRemarks._id)).hasLeadNotes, false);
+  assert.equal(extras.get(String(clientWithRemarks._id)).latestRemark, "Follow-up 3");
   assert.equal(extras.get(String(clientWithoutRemarks._id)).remarksCount, 0);
   assert.equal(extras.get(String(clientWithoutRemarks._id)).hasLeadNotes, false);
+  assert.equal(extras.get(String(clientWithoutRemarks._id)).latestRemark, "");
 
   const { res, out } = mockRes();
   await getAdminUserWorkspace({ userRole: "admin", query: { customerId: String(clientWithRemarks._id) } }, res);
@@ -148,4 +151,5 @@ test("clientLeadExtras and getAdminUserWorkspace surface remarks summary from cl
   assert.equal(String(out.body.data.customer.leadId), String(leadA._id));
   assert.equal(out.body.data.customer.remarksCount, 3);
   assert.equal(out.body.data.customer.hasLeadNotes, false);
+  assert.equal(out.body.data.customer.latestRemark, "Follow-up 3");
 });

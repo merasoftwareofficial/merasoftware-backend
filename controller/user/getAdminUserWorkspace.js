@@ -58,14 +58,15 @@ const getAdminUserWorkspace = async (req, res) => {
     const linkedLead = await clientLeadFor(customerObjectId, { select: "_id status businessName altPhone" }).lean();
     const remarksMap = linkedLead?._id ? await readLeadRemarksSummary([linkedLead._id]) : new Map();
     const remarksSummary = linkedLead?._id
-      ? (remarksMap.get(String(linkedLead._id)) || { remarksCount: 0, hasLeadNotes: false })
-      : { remarksCount: 0, hasLeadNotes: false };
+      ? (remarksMap.get(String(linkedLead._id)) || { remarksCount: 0, hasLeadNotes: false, latestRemark: "" })
+      : { remarksCount: 0, hasLeadNotes: false, latestRemark: "" };
     customer.leadId = linkedLead?._id || null;
     customer.businessName = linkedLead?.businessName || "";
     customer.altPhone = linkedLead?.altPhone || "";
     customer.category = linkedLead ? linkedLead.status || 'Contacted' : null;
     customer.remarksCount = remarksSummary.remarksCount;
     customer.hasLeadNotes = remarksSummary.hasLeadNotes;
+    customer.latestRemark = remarksSummary.latestRemark;
 
     const [orders, rawOrderRefs, transactions, monthlyInvoices, projectInvoices, updateRequestCounts] = await Promise.all([
       // The payment-history subpage reads these off the order rows to show "Paid" and the

@@ -111,7 +111,7 @@ async function clientLeadExtras(userIds) {
   const extras = new Map();
   for (const lead of primaryLeads) {
     const key = String(lead.convertedToUserId);
-    const summary = remarksByLead.get(String(lead._id)) || { remarksCount: 0, hasLeadNotes: false };
+    const summary = remarksByLead.get(String(lead._id)) || { remarksCount: 0, hasLeadNotes: false, latestRemark: "" };
     extras.set(key, {
       businessName: lead.businessName || "",
       altPhone: lead.altPhone || "",
@@ -119,6 +119,7 @@ async function clientLeadExtras(userIds) {
       leadId: String(lead._id),
       remarksCount: summary.remarksCount,
       hasLeadNotes: summary.hasLeadNotes,
+      latestRemark: summary.latestRemark,
     });
   }
   return extras;
