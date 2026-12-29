@@ -1819,7 +1819,7 @@ async function dispatchRun(runId, now = new Date()) {
     const clientCredentials = needsCredentials
       ? await require('./clientCredentialsFormatter').resolveClientCredentialsText(client)
       : '';
-    const values = buildActionMessageValues({
+    const baseValues = buildActionMessageValues({
       client,
       invoice,
       order,
@@ -1830,6 +1830,10 @@ async function dispatchRun(runId, now = new Date()) {
       clientCredentials,
       now,
     });
+    const customOverrides = run.eventDetails?.customValues && typeof run.eventDetails.customValues === 'object'
+      ? run.eventDetails.customValues
+      : {};
+    const values = { ...baseValues, ...customOverrides };
     if (run.runKind === 'system_action' || run.runKind === 'stage_handoff') {
       const renderPlain = (tmpl, vals, blks, opts) => render(normalizePlaceholders(tmpl), vals, blks, opts);
       const summary = await executeSystemActions(run, check, values, renderPlain, now);

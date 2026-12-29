@@ -7,6 +7,33 @@ const { EmailDraft } = require('../models/emailControlModel');
 const User = require('../models/userModel');
 const Lead = require('../models/leadModel');
 const { ACTIONS } = require('./actionEvents');
+const { render } = require('./emailMarkup');
+const { buildActionMessageValues, normalizePlaceholders } = require('./actionRuleWorker');
+const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter } = require('./offerOptOut');
+
+function renderRunPreview(row, { person, order, invoice, optOutSettings, now }) {
+  const raw = String(row?.text || row?.subject || '').trim();
+  if (!raw) return '—';
+  let text = normalizePlaceholders(raw);
+  if (row?.eventDetails?.includeStopFooter === true && optOutSettings) {
+    text = appendWhatsAppFooter(text, formatWhatsAppFooter(optOutSettings));
+  }
+  const baseValues = buildActionMessageValues({
+    client: person || null,
+    invoice: invoice || null,
+    order: order || null,
+    event: row?.eventDetails ? { details: row.eventDetails } : null,
+    action: row?.action || null,
+    now,
+  });
+  const customOverrides = row?.eventDetails?.customValues && typeof row.eventDetails.customValues === 'object'
+    ? row.eventDetails.customValues
+    : {};
+  const values = { ...baseValues, ...customOverrides };
+  const rendered = render(text, values, {}, { plain: true }).trim();
+  if (!rendered) return '—';
+  return rendered.length > 300 ? `${rendered.slice(0, 297).trimEnd()}…` : rendered;
+}
 
 async function reminderHistory({ page = 1, pageSize = 20, view = 'all', source = 'all', now = new Date() } = {}) {
   page = Math.max(1, Math.min(100000, Number.parseInt(page, 10) || 1));
@@ -103,14 +130,16 @@ async function upcomingTriggerSchedule({ window = '2d', now = new Date() } = {})
   const entityIds = rows.map(r => r.entityId).filter(Boolean);
   const draftIds = rows.filter(r => r.status === 'queued' && r.emailDraftId).map(r => r.emailDraftId);
 
-  const [users, leads, actionRules, otherRules, directOrders, invoices, drafts] = await Promise.all([
+  const needsOptOut = rows.some(r => r.eventDetails?.includeStopFooter === true);
+  const [users, leads, actionRules, otherRules, directOrders, invoices, drafts, optOutSettings] = await Promise.all([
     userIds.length ? User.find({ _id: { $in: userIds } }).select('name email phone').lean() : [],
     leadIds.length ? Lead.find({ _id: { $in: leadIds } }).select('name email phone').lean() : [],
     actionRuleIds.length ? ActionRule.find({ _id: { $in: actionRuleIds } }).select('name repeat action').lean() : [],
     otherRuleIds.length ? Rule.find({ _id: { $in: otherRuleIds } }).select('name').lean() : [],
-    entityIds.length ? OrderProduct.find({ _id: { $in: entityIds } }).select('displayName title startingNodeTitle sale.title').lean() : [],
-    entityIds.length ? Invoice.find({ _id: { $in: entityIds } }).select('orderId invoiceNumber').lean() : [],
+    entityIds.length ? OrderProduct.find({ _id: { $in: entityIds } }).lean() : [],
+    entityIds.length ? Invoice.find({ _id: { $in: entityIds } }).lean() : [],
     draftIds.length ? EmailDraft.find({ _id: { $in: draftIds } }).select('_id status').lean() : [],
+    needsOptOut ? getOptOutSettings() : null,
   ]);
   const draftById = new Map(drafts.map(d => [String(d._id), d]));
 
@@ -120,7 +149,7 @@ async function upcomingTriggerSchedule({ window = '2d', now = new Date() } = {})
     .map(inv => inv.orderId)
     .filter(id => id && !directOrderById.has(String(id)));
   const extraOrders = missingOrderIds.length
-    ? await OrderProduct.find({ _id: { $in: missingOrderIds } }).select('displayName title startingNodeTitle sale.title').lean()
+    ? await OrderProduct.find({ _id: { $in: missingOrderIds } }).lean()
     : [];
   const orderById = new Map([...directOrders, ...extraOrders].map(o => [String(o._id), o]));
 
@@ -169,7 +198,7 @@ async function upcomingTriggerSchedule({ window = '2d', now = new Date() } = {})
       scheduleLabel,
       nextSendAt: row.dueAt,
       channel: row.channel || 'whatsapp',
-      messagePreview: (row.text || row.subject || '').trim().slice(0, 140) || '—',
+      messagePreview: renderRunPreview(row, { person, order, invoice, optOutSettings, now }),
     });
   }
 
@@ -218,10 +247,12 @@ async function activeManualFollowUps() {
   const userIds = runs.map(r => r.clientId).filter(Boolean);
   const leadIds = runs.filter(r => !r.clientId && r.leadId).map(r => r.leadId);
   const entityIds = runs.map(r => r.entityId).filter(Boolean);
-  const [users, leads, orders] = await Promise.all([
+  const needsOptOut = runs.some(r => r.eventDetails?.includeStopFooter === true);
+  const [users, leads, orders, optOutSettings] = await Promise.all([
     userIds.length ? User.find({ _id: { $in: userIds } }).select('name email phone').lean() : [],
     leadIds.length ? Lead.find({ _id: { $in: leadIds } }).select('name email phone').lean() : [],
-    entityIds.length ? OrderProduct.find({ _id: { $in: entityIds } }).select('displayName title startingNodeTitle sale.title').lean() : [],
+    entityIds.length ? OrderProduct.find({ _id: { $in: entityIds } }).lean() : [],
+    needsOptOut ? getOptOutSettings() : null,
   ]);
 
   const ruleById = new Map(rules.map(r => [String(r._id), r]));
@@ -251,7 +282,7 @@ async function activeManualFollowUps() {
         maxCount,
         stopConditions: (run.stopOn || []).map(k => STOP_LABELS[k] || k),
         includeStopFooter: Boolean(run.eventDetails?.includeStopFooter),
-        messagePreview: (run.text || run.subject || '').trim().slice(0, 140) || '—',
+        messagePreview: renderRunPreview(run, { person, order, invoice: null, optOutSettings, now: new Date() }),
       };
     }),
   };

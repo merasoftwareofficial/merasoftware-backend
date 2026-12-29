@@ -163,7 +163,12 @@ async function getClientOrdersForLead(lead) {
   const invByOrder = new Map();
   for (const inv of invoices) {
     const k = String(inv.orderId);
-    if (!invByOrder.has(k)) invByOrder.set(k, inv);
+    const existing = invByOrder.get(k);
+    if (!existing) {
+      invByOrder.set(k, inv);
+    } else if (existing.status === 'paid' && inv.status !== 'paid') {
+      invByOrder.set(k, inv);
+    }
   }
   const items = [];
   for (const order of orders) {
@@ -221,44 +226,46 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
   const cleanSubject = String(subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
   if (cleanChannel !== 'whatsapp' && !cleanSubject) fail('Please enter an email subject.', 400);
 
+  const { buildActionMessageValues, normalizePlaceholders } = require('./actionRuleWorker');
+  const normalizedText = normalizePlaceholders(cleanText);
+  const normalizedSubject = normalizePlaceholders(cleanSubject);
+
   const type = TYPES[event] || TYPES['lead.message'];
   let values = type ? await type.values(lead) : { name: greetingName(lead) };
   if (lead.convertedToUserId) {
     const User = require('../models/userModel');
     const Order = require('../models/orderProductModel');
     const Invoice = require('../models/invoiceModel');
-    const { buildActionMessageValues } = require('./actionRuleWorker');
     const [rawOrderId, rawUpgradeId] = String(orderId || '').split(':');
     const orderQuery = rawOrderId
       ? { _id: rawOrderId, userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } }
       : { userId: lead.convertedToUserId, orderVisibility: { $ne: 'cancelled' }, status: { $ne: 'cancelled' } };
+    const needsCredentials = /clientCredentials/i.test(`${normalizedSubject} ${normalizedText}`);
     const [clientDoc, order] = await Promise.all([
       User.findById(lead.convertedToUserId).select('name email phone').lean(),
       Order.findOne(orderQuery).sort({ createdAt: -1 }).lean(),
     ]);
-    const invoice = order
-      ? await Invoice.findOne({ orderId: order._id, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean()
-      : await Invoice.findOne({ userId: lead.convertedToUserId, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
+    const invFilter = order
+      ? { orderId: order._id, status: { $ne: 'cancelled' } }
+      : { userId: lead.convertedToUserId, status: { $ne: 'cancelled' } };
+    const orderInvoices = await Invoice.find(invFilter).sort({ createdAt: -1 }).lean();
+    const invoice = orderInvoices.find(inv => inv.status !== 'paid') || orderInvoices[0] || null;
+    const clientCredentials = needsCredentials
+      ? await require('./clientCredentialsFormatter').resolveClientCredentialsText(clientDoc || lead)
+      : '';
     const richValues = buildActionMessageValues({
       client: clientDoc || lead,
       order: order || null,
       invoice: invoice || null,
       action: event,
+      clientCredentials,
       ...(rawUpgradeId ? { event: { details: { upgradeId: rawUpgradeId } } } : {}),
     });
-    values = { ...richValues, ...values, name: greetingName(lead) || clientDoc?.name || '' };
+    values = { ...values, ...richValues, name: greetingName(lead) || clientDoc?.name || '' };
   } else {
-    const { buildActionMessageValues } = require('./actionRuleWorker');
     const baseValues = buildActionMessageValues({ client: lead, order: null, invoice: null, action: event });
-    values = { ...baseValues, ...values, name: greetingName(lead) || '' };
+    values = { ...values, ...baseValues, name: greetingName(lead) || '' };
   }
-
-  // Safe generic fallbacks for non-specific placeholders so templates don't fail unnecessarily.
-  if (!String(values.package || '').trim()) values.package = 'your package';
-  if (!String(values.packageName || '').trim()) values.packageName = 'your package';
-  if (!String(values.plan || '').trim()) values.plan = 'your plan';
-  if (!String(values.planName || '').trim()) values.planName = 'your plan';
-  if (!String(values.project || '').trim()) values.project = 'your project';
 
   if (customValues && typeof customValues === 'object' && !Array.isArray(customValues)) {
     for (const [k, v] of Object.entries(customValues)) {
@@ -266,8 +273,16 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
     }
   }
 
+  if (skipMissing) {
+    if (!String(values.package || '').trim()) values.package = 'your package';
+    if (!String(values.packageName || '').trim()) values.packageName = 'your package';
+    if (!String(values.plan || '').trim()) values.plan = 'your plan';
+    if (!String(values.planName || '').trim()) values.planName = 'your plan';
+    if (!String(values.project || '').trim()) values.project = 'your project';
+  }
+
   const { placeholders } = require('./emailMarkup');
-  const missing = placeholders(cleanText).filter(k => k !== 'name' && !String(values[k] ?? '').trim());
+  const missing = placeholders(normalizedText).filter(k => k !== 'name' && !String(values[k] ?? '').trim());
   if (missing.length && !skipMissing) {
     fail(`Missing values for ${missing.map(k => `{{${k}}}`).join(', ')} on this lead. Edit or remove those placeholders before sending.`, 400);
   }
@@ -286,8 +301,8 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
       to,
       phone: lead.phone,
       leadId: lead._id,
-      subject: cleanSubject || byKey.get(event)?.label || 'Message',
-      text: cleanText,
+      subject: normalizedSubject || byKey.get(event)?.label || 'Message',
+      text: normalizedText,
       values,
       requiredLinks,
     },

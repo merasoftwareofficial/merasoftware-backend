@@ -85,17 +85,19 @@ async function resolveTarget({ clientId, leadId, orderId }) {
     }
   }
   if (!client && !lead) fail('A valid client or lead is required.');
-  if (orderId && mongoose.Types.ObjectId.isValid(orderId)) {
-    order = await OrderProduct.findById(orderId).select('displayName title startingNodeTitle sale.title userId').lean();
+  const [rawOrderId, rawUpgradeId] = String(orderId || '').split(':');
+  if (rawOrderId && mongoose.Types.ObjectId.isValid(rawOrderId)) {
+    order = await OrderProduct.findById(rawOrderId).select('displayName title startingNodeTitle sale.title userId').lean();
     if (!order) fail('Selected project or order not found.', 404);
   }
+  const upgradeId = rawUpgradeId && mongoose.Types.ObjectId.isValid(rawUpgradeId) ? rawUpgradeId : null;
   const matchKeys = [
     client ? `client:${client._id}` : null,
     lead ? `lead:${lead._id}` : null,
     order ? `order:${order._id}` : null,
   ].filter(Boolean);
   const scopeKeys = order ? [`order:${order._id}`] : matchKeys;
-  return { client, lead, order, matchKeys, scopeKeys };
+  return { client, lead, order, upgradeId, matchKeys, scopeKeys };
 }
 
 async function startFollowUp(input = {}, actorId) {
@@ -143,11 +145,17 @@ async function startFollowUp(input = {}, actorId) {
   const stopOn = Array.isArray(input.stopOn) ? [...new Set(input.stopOn.map(String).filter(Boolean))] : [];
   const includeStopFooter = Boolean(input.includeStopFooter);
 
-  const { client, lead, order, matchKeys, scopeKeys } = await resolveTarget({
+  const { client, lead, order, upgradeId, matchKeys, scopeKeys } = await resolveTarget({
     clientId: input.clientId,
     leadId: input.leadId,
     orderId: input.orderId,
   });
+  const customValues = {};
+  if (input.customValues && typeof input.customValues === 'object' && !Array.isArray(input.customValues)) {
+    for (const [k, v] of Object.entries(input.customValues)) {
+      if (typeof v === 'string' && v.trim()) customValues[k] = v.trim();
+    }
+  }
 
   const existing = await Run.exists({
     source: 'action',
@@ -217,6 +225,8 @@ async function startFollowUp(input = {}, actorId) {
     eventDetails: {
       includeStopFooter,
       ...(projectLabel ? { packageName: projectLabel } : {}),
+      ...(upgradeId ? { upgradeId } : {}),
+      ...(Object.keys(customValues).length ? { customValues } : {}),
     },
     status: 'scheduled',
   });
