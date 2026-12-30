@@ -29,9 +29,9 @@ after(async () => {
 });
 
 test('the status list: retired statuses and Won are gone from lead statuses, old badges stay valid', () => {
-  assert.deepEqual(LEAD_STATUSES, ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NotNow', 'Negative', 'Unsubscribed', 'Dead', 'Wrong']);
-  assert.deepEqual(SELECTABLE_LEAD_STATUSES, ['Contacted', 'OfferSubscription', 'NotNow', 'Negative', 'Unsubscribed', 'Dead', 'Wrong']);
-  assert.deepEqual(FOLLOW_UP_BADGES, ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NotNow', 'Negative', 'Unsubscribed', 'Dead', 'Wrong', 'Won', 'Proposal Sent', 'Positive', 'Active', 'Lazy', 'Tough', 'Unhappy']);
+  assert.deepEqual(LEAD_STATUSES, ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NoAnswer', 'Unreachable', 'NotNow', 'NotInterested', 'Negative', 'Unsubscribed', 'Dead', 'Wrong']);
+  assert.deepEqual(SELECTABLE_LEAD_STATUSES, ['Contacted', 'OfferSubscription', 'NoAnswer', 'Unreachable', 'NotNow', 'NotInterested', 'Negative', 'Unsubscribed', 'Dead', 'Wrong']);
+  assert.deepEqual(FOLLOW_UP_BADGES, ['Inquiry', 'Contacted', 'Reservation', 'OfferSubscription', 'NoAnswer', 'Unreachable', 'NotNow', 'NotInterested', 'Negative', 'Unsubscribed', 'Dead', 'Wrong', 'Won', 'Proposal Sent', 'Positive', 'Active', 'Lazy', 'Tough', 'Unhappy']);
 });
 
 test('Proposal Sent is refused as a status, kept on an old follow-up', async () => {

@@ -17,13 +17,14 @@ const createLeadController = async (req, res) => {
       });
     }
 
-    const { name, phone, email, source, status, notes, referredByUserId, businessName, altPhone, callingEntryId } = req.body;
+    const { name, phone, email, source, status, notes, referredByUserId, businessName, location, altPhone, callingEntryId } = req.body;
 
     const cleanName = (name || "").trim();
     const rawPhone = (phone || "").trim();
     const cleanEmail = (email || "").trim().toLowerCase();
     // Optional extras. The alternate number is also checked below: no other lead may hold either number.
     const cleanBusinessName = String(businessName || "").trim();
+    const cleanLocation = String(location || "").trim();
     const rawAltPhone = String(altPhone || "").trim();
     const cleanNotes = String(notes || "").trim();
     const requestedStatus = String(status || "").trim();
@@ -124,6 +125,7 @@ const createLeadController = async (req, res) => {
       ...(member ? { reservationUserId: member._id } : {}),
       name: cleanName,
       businessName: cleanBusinessName,
+      location: cleanLocation,
       phone: cleanPhone,
       altPhone: cleanAltPhone,
       email: cleanEmail,

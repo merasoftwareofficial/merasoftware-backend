@@ -17,7 +17,7 @@ const getLeadsController = async (req, res) => {
 
     const leads = await leadModel
       .find({ deletedAt: null })
-      .select("name nameFromWhatsapp businessName phone altPhone email source status proposalSentAt offerSubscribedAt convertedToUserId requestedByUserId createdAt updatedAt")
+      .select("name nameFromWhatsapp businessName location phone altPhone email source status proposalSentAt offerSubscribedAt convertedToUserId requestedByUserId createdAt updatedAt")
       .sort({ updatedAt: -1 })
       .lean();
 

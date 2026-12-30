@@ -356,6 +356,7 @@ const updateLeadController = async (req, res) => {
       const hasSource = req.body.source !== undefined;
       const cleanSource = hasSource ? String(req.body.source).trim() : lead.source;
       const cleanBusinessName = req.body.businessName !== undefined ? String(req.body.businessName).trim() : lead.businessName;
+      const cleanLocation = req.body.location !== undefined ? String(req.body.location).trim() : lead.location;
       const cleanAltPhone = req.body.altPhone !== undefined ? String(req.body.altPhone).trim() : lead.altPhone;
 
       if (clientId && !cleanName) {
@@ -465,6 +466,7 @@ const updateLeadController = async (req, res) => {
       lead.name = cleanName;
       lead.nameFromWhatsapp = false;
       lead.businessName = cleanBusinessName;
+      lead.location = cleanLocation;
       lead.phone = cleanPhone;
       lead.altPhone = cleanAltPhone;
       lead.email = cleanEmail;

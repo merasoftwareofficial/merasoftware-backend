@@ -28,8 +28,8 @@ const globalSearchController = async (req, res) => {
 
     const { text, phone } = searchPatterns(query);
     const accountFields = [{ name: text }, { email: text }, { phone }];
-    // A lead also matches on its business name and alternate number.
-    const leadFields = [...accountFields, { businessName: text }, { altPhone: phone }];
+    // A lead also matches on its business name, location, and alternate number.
+    const leadFields = [...accountFields, { businessName: text }, { location: text }, { altPhone: phone }];
 
     const [matchedClients, leads, clientLeads] = await Promise.all([
       userModel
@@ -41,7 +41,7 @@ const globalSearchController = async (req, res) => {
       // Hide trashed leads (deletedAt set): they live only in the Trash page.
       leadModel
         .find({ convertedToUserId: null, deletedAt: null, $or: leadFields })
-        .select("name businessName email phone altPhone status")
+        .select("name businessName location email phone altPhone status")
         .limit(RESULT_LIMIT)
         .lean(),
       // A client's business name and alternate number are on their lead: a match there finds the client.
@@ -74,6 +74,7 @@ const globalSearchController = async (req, res) => {
       _id: lead._id,
       name: lead.name || "",
       businessName: lead.businessName || "",
+      location: lead.location || "",
       email: lead.email || "",
       phone: lead.phone || "",
       status: lead.status || DEFAULT_LEAD_STATUS,

@@ -140,6 +140,11 @@ const leadSchema = new mongoose.Schema({
     default: "",
     trim: true,
   },
+  location: {
+    type: String,
+    default: "",
+    trim: true,
+  },
   altPhone: {
     type: String,
     default: "",
