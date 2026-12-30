@@ -296,7 +296,7 @@ const callingSheetController = require('../controller/lead/callingSheet');
 router.get("/admin/calling-sheet", authToken, callingSheetController.listEntries);
 router.post("/admin/calling-sheet/check-phones", authToken, callingSheetController.checkPhones);
 router.post("/admin/calling-sheet", authToken, callingSheetController.createEntry);
-router.post("/admin/calling-sheet/bulk", authToken, callingSheetController.bulkCreateEntries);
+router.post("/admin/calling-sheet/bulk-delete", authToken, callingSheetController.bulkDeleteEntries);
 router.patch("/admin/calling-sheet/:entryId", authToken, callingSheetController.updateEntry);
 router.delete("/admin/calling-sheet/:entryId", authToken, callingSheetController.deleteEntry);
 router.get("/admin/search", authToken, globalSearchController);

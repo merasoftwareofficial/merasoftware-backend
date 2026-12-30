@@ -30,7 +30,7 @@ const DEFAULT_CLIENT_CATEGORY = CONTACTED;
 // A new request merges into an existing open lead in one of these categories.
 const OPEN_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW];
 // Categories where a confirmed name is optional.
-const NAME_OPTIONAL_STATUSES = [INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const NAME_OPTIONAL_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
 // Broadcast's Proposal Sent group: proposalSentAt + one of these open categories.
 const PROPOSAL_GROUP_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION];
 // Never marketed to (helpers/leadContactBlock.js).

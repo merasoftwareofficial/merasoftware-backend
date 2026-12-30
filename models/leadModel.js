@@ -126,6 +126,7 @@ const leadSchema = new mongoose.Schema({
   name: {
     type: String,
     required() { return !NAME_OPTIONAL_STATUSES.includes(this.status); },
+    default: "",
     trim: true,
   },
   phone: {

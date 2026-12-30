@@ -358,9 +358,9 @@ const updateLeadController = async (req, res) => {
       const cleanBusinessName = req.body.businessName !== undefined ? String(req.body.businessName).trim() : lead.businessName;
       const cleanAltPhone = req.body.altPhone !== undefined ? String(req.body.altPhone).trim() : lead.altPhone;
 
-      if (!cleanName) {
+      if (clientId && !cleanName) {
         return res.status(400).json({
-          message: "Please provide lead name",
+          message: "Please provide client name",
           error: true,
           success: false,
         });
@@ -461,7 +461,7 @@ const updateLeadController = async (req, res) => {
 
       // Owner rule: an Inquiry becomes a real lead the moment it gets a name.
       // Saving here is the admin confirming the name, so a WhatsApp guess becomes the real name.
-      if (lead.status === INQUIRY) lead.status = CONTACTED;
+      if (lead.status === INQUIRY && cleanName) lead.status = CONTACTED;
       lead.name = cleanName;
       lead.nameFromWhatsapp = false;
       lead.businessName = cleanBusinessName;
@@ -469,9 +469,6 @@ const updateLeadController = async (req, res) => {
       lead.altPhone = cleanAltPhone;
       lead.email = cleanEmail;
       lead.source = cleanSource;
-      if (req.body.notes !== undefined) {
-        lead.notes = req.body.notes;
-      }
 
       // Account and lead change together or not at all.
       let savedLead;

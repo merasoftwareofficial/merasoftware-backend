@@ -2,9 +2,10 @@ const leadModel = require("../../models/leadModel");
 const userModel = require("../../models/userModel");
 const AdminSettings = require("../../models/adminSettingsModel");
 const { creditWalletInstant } = require("../../helpers/transactionService");
-const { findLeadsByContactNumber, phoneKey } = require("../../helpers/leadPhone");
+const { findLeadsByContactNumber, normalizeLeadPhone10, phoneKey } = require("../../helpers/leadPhone");
 const { isAccountEmail } = require("../../helpers/emailValidator");
 const { memberOnPhone } = require("../../helpers/personLead");
+const { DEFAULT_LEAD_STATUS, OFFER_SUBSCRIPTION, SELECTABLE_LEAD_STATUSES } = require("../../helpers/leadStatuses");
 
 const createLeadController = async (req, res) => {
   try {
@@ -16,14 +17,25 @@ const createLeadController = async (req, res) => {
       });
     }
 
-    const { name, phone, email, source, notes, referredByUserId, businessName, altPhone, callingEntryId } = req.body;
+    const { name, phone, email, source, status, notes, referredByUserId, businessName, altPhone, callingEntryId } = req.body;
 
     const cleanName = (name || "").trim();
-    const cleanPhone = (phone || "").trim();
+    const rawPhone = (phone || "").trim();
     const cleanEmail = (email || "").trim().toLowerCase();
     // Optional extras. The alternate number is also checked below: no other lead may hold either number.
     const cleanBusinessName = String(businessName || "").trim();
-    const cleanAltPhone = String(altPhone || "").trim();
+    const rawAltPhone = String(altPhone || "").trim();
+    const cleanNotes = String(notes || "").trim();
+    const requestedStatus = String(status || "").trim();
+
+    if (requestedStatus && !SELECTABLE_LEAD_STATUSES.includes(requestedStatus)) {
+      return res.status(400).json({
+        message: "Please select a valid category",
+        error: true,
+        success: false,
+      });
+    }
+    const leadStatus = requestedStatus || DEFAULT_LEAD_STATUS;
 
     // Only meaningful when Source = "Reference" and an existing customer was
     // matched/selected in the Add Lead form. Validated here so a stale/tampered
@@ -41,20 +53,27 @@ const createLeadController = async (req, res) => {
       cleanReferredByUserId = referrer._id;
     }
 
-    if (!cleanName) {
+    const phoneResult = normalizeLeadPhone10(rawPhone);
+    if (phoneResult.error) {
       return res.status(400).json({
-        message: "Please provide lead name",
+        message: phoneResult.error,
         error: true,
         success: false,
       });
     }
+    const cleanPhone = phoneResult.phone;
 
-    if (!cleanPhone) {
-      return res.status(400).json({
-        message: "Please provide a phone number",
-        error: true,
-        success: false,
-      });
+    let cleanAltPhone = "";
+    if (rawAltPhone) {
+      const altResult = normalizeLeadPhone10(rawAltPhone);
+      if (altResult.error) {
+        return res.status(400).json({
+          message: altResult.error.replace("Phone number", "Alternate number"),
+          error: true,
+          success: false,
+        });
+      }
+      cleanAltPhone = altResult.phone;
     }
 
     // Same rule as Edit Lead (updateLead.js "editDetails"): an email that is there must be a real address.
@@ -97,6 +116,10 @@ const createLeadController = async (req, res) => {
     const { member, conflict } = await memberOnPhone(cleanPhone);
     if (conflict) return res.status(409).json({ message: conflict, error: true, success: false });
 
+    const now = new Date();
+    const displayLabel = cleanName || cleanBusinessName || cleanPhone;
+    const greetingLabel = cleanName || cleanBusinessName || "";
+
     const lead = new leadModel({
       ...(member ? { reservationUserId: member._id } : {}),
       name: cleanName,
@@ -105,7 +128,18 @@ const createLeadController = async (req, res) => {
       altPhone: cleanAltPhone,
       email: cleanEmail,
       source: (source || "").trim(),
-      notes: notes || "",
+      status: leadStatus,
+      ...(leadStatus === OFFER_SUBSCRIPTION ? { offerSubscribedAt: now } : {}),
+      notes: "",
+      ...(cleanNotes ? {
+        followUps: [{
+          note: cleanNotes,
+          badge: leadStatus,
+          date: now,
+          createdBy: req.userId,
+          createdAt: now,
+        }],
+      } : {}),
       referredByUserId: cleanReferredByUserId,
       createdBy: req.userId,
     });
@@ -140,7 +174,7 @@ const createLeadController = async (req, res) => {
             transactionId: `LEADREF-${savedLead._id}`,
             amount: rewardAmount,
             paymentMethod: "reward",
-            description: `Reward for referring lead: ${cleanName}`,
+            description: `Reward for referring lead: ${displayLabel}`,
             actorId: req.userId,
           });
         }
@@ -160,8 +194,8 @@ const createLeadController = async (req, res) => {
         const { reviewTextFromEditor, reviewSubjectFromEditor } = require('../../helpers/emailTemplates');
         const { resolveTemplateForEvent } = require('../../helpers/trailReviewBridge');
         // The popup sends the editor's document; the send decision after the response reads this text.
-        const text = reviewTextFromEditor('lead.created', req.body.emailReview, { name: cleanName }, {});
-        const subject = reviewSubjectFromEditor('lead.created', req.body.emailReview, { name: cleanName });
+        const text = reviewTextFromEditor('lead.created', req.body.emailReview, { name: greetingLabel }, {});
+        const subject = reviewSubjectFromEditor('lead.created', req.body.emailReview, { name: greetingLabel });
         const original = req.body.emailReview.templateId && req.body.emailReview.templateId !== 'current'
           ? await resolveTemplateForEvent('lead.created', req.body.emailReview.templateId, req.body.emailReview.trailId, req.body.emailReview.trailAudience)
           : null;
@@ -169,7 +203,7 @@ const createLeadController = async (req, res) => {
         await queueMail('lead.created', {
           to: cleanEmail ? [cleanEmail] : [], phone: cleanPhone, leadId: savedLead._id, subject, text, reviewed: true, sourceTemplateId: original?._id,
           ...(req.body.emailReview.trailId ? { trailId: req.body.emailReview.trailId, trailAudience: req.body.emailReview.trailAudience || 'client' } : {}),
-        }, { name: cleanName });
+        }, { name: greetingLabel });
       } catch (mailError) {
         console.error('Lead saved; email draft unavailable:', mailError.message);
         req.emailPreparationFailed = true;

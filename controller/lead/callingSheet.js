@@ -5,6 +5,7 @@ const userModel = require("../../models/userModel");
 const {
   findAccountsByPhone,
   findLeadsByContactNumber,
+  normalizeLeadPhone10,
   phoneKey,
 } = require("../../helpers/leadPhone");
 const { leadStatusLabel } = require("../../helpers/leadStatuses");
@@ -171,53 +172,88 @@ const checkPhones = async (req, res) => {
   }
 };
 
+/**
+ * Single SSOT phone & altPhone resolution + duplicate conflict check shared by createEntry and updateEntry.
+ * When `currentEntry` is passed, unedited phone/altPhone values are preserved without re-validating legacy lengths.
+ */
+async function resolveValidatedPhones({ rawPhone, rawAltPhone, currentEntry = null }) {
+  let phone = currentEntry ? currentEntry.phone : "";
+  if (!currentEntry || rawPhone !== undefined) {
+    const phoneResult = normalizeLeadPhone10(rawPhone);
+    if (phoneResult.error) return { status: 400, message: phoneResult.error };
+    phone = phoneResult.phone;
+  }
+
+  let altPhone = currentEntry ? currentEntry.altPhone : "";
+  if (!currentEntry || rawAltPhone !== undefined) {
+    const cleanedAlt = cleanText(rawAltPhone);
+    if (!cleanedAlt) {
+      altPhone = "";
+    } else {
+      const altResult = normalizeLeadPhone10(cleanedAlt);
+      if (altResult.error) {
+        return { status: 400, message: altResult.error.replace("Phone number", "Alternate number") };
+      }
+      altPhone = altResult.phone;
+    }
+  }
+
+  const key = phoneKey(phone);
+  const altKey = altPhone ? phoneKey(altPhone) : "";
+
+  if (!phone || !key) return { status: 400, message: "Please provide a valid phone number" };
+  if (altPhone && !altKey) return { status: 400, message: "Please provide a valid alternate number" };
+  if (altKey && altKey === key) return { status: 400, message: "Phone and alternate number cannot be the same" };
+
+  const excludeEntryId = currentEntry ? currentEntry._id : null;
+  if (!currentEntry || key !== currentEntry.phoneKey) {
+    const phoneConflict = await findPhoneConflict(phone, { excludeEntryId });
+    if (phoneConflict) {
+      return {
+        status: 409,
+        message: `Already in ${phoneConflict.label}: ${phoneConflict.name}`,
+        conflict: phoneConflict,
+      };
+    }
+  }
+
+  if (altPhone && (!currentEntry || altKey !== currentEntry.altPhoneKey)) {
+    const altConflict = await findPhoneConflict(altPhone, { excludeEntryId });
+    if (altConflict) {
+      return {
+        status: 409,
+        message: `Alternate number already in ${altConflict.label}: ${altConflict.name}`,
+        conflict: altConflict,
+      };
+    }
+  }
+
+  return { phone, key, altPhone, altKey };
+}
+
 const createEntry = async (req, res) => {
   if (!requireAdmin(req, res)) return;
   try {
-    const phone = cleanText(req.body?.phone);
-    const altPhone = cleanText(req.body?.altPhone);
-    const key = phoneKey(phone);
-    const altKey = altPhone ? phoneKey(altPhone) : "";
-
-    if (!phone || !key) {
-      return res.status(400).json({ success: false, error: true, message: "Please provide a valid phone number" });
-    }
-    if (altPhone && !altKey) {
-      return res.status(400).json({ success: false, error: true, message: "Please provide a valid alternate number" });
-    }
-    if (altKey && altKey === key) {
-      return res.status(400).json({ success: false, error: true, message: "Phone and alternate number cannot be the same" });
-    }
-
-    const phoneConflict = await findPhoneConflict(phone);
-    if (phoneConflict) {
-      return res.status(409).json({
+    const resolved = await resolveValidatedPhones({
+      rawPhone: req.body?.phone,
+      rawAltPhone: req.body?.altPhone,
+    });
+    if (resolved.status) {
+      return res.status(resolved.status).json({
         success: false,
         error: true,
-        message: `Already in ${phoneConflict.label}: ${phoneConflict.name}`,
-        conflict: phoneConflict,
+        message: resolved.message,
+        ...(resolved.conflict ? { conflict: resolved.conflict } : {}),
       });
-    }
-
-    if (altPhone) {
-      const altConflict = await findPhoneConflict(altPhone);
-      if (altConflict) {
-        return res.status(409).json({
-          success: false,
-          error: true,
-          message: `Alternate number already in ${altConflict.label}: ${altConflict.name}`,
-          conflict: altConflict,
-        });
-      }
     }
 
     const entry = await CallingEntry.create({
       name: cleanText(req.body?.name),
       businessName: cleanText(req.body?.businessName),
-      phone,
-      phoneKey: key,
-      altPhone,
-      altPhoneKey: altKey,
+      phone: resolved.phone,
+      phoneKey: resolved.key,
+      altPhone: resolved.altPhone,
+      altPhoneKey: resolved.altKey,
       location: cleanText(req.body?.location),
       source: cleanText(req.body?.source) || "Outbound Call",
       note: cleanText(req.body?.note),
@@ -227,79 +263,6 @@ const createEntry = async (req, res) => {
     return res.status(201).json({ success: true, error: false, message: "Added to calling sheet", data: entry });
   } catch (error) {
     return res.status(400).json({ success: false, error: true, message: error.message || "Failed to add entry" });
-  }
-};
-
-const bulkCreateEntries = async (req, res) => {
-  if (!requireAdmin(req, res)) return;
-  try {
-    const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 200) : [];
-    if (!rows.length) {
-      return res.status(400).json({ success: false, error: true, message: "No rows provided" });
-    }
-
-    const conflictMap = await buildConflictMap();
-    const toInsert = [];
-    const skipped = [];
-
-    for (let index = 0; index < rows.length; index += 1) {
-      const row = rows[index] || {};
-      const phone = cleanText(row.phone);
-      const altPhone = cleanText(row.altPhone);
-      const key = phoneKey(phone);
-      const altKey = altPhone ? phoneKey(altPhone) : "";
-
-      if (!phone || !key) {
-        skipped.push({ index, phone, name: cleanText(row.name), reason: "Invalid or missing phone number" });
-        continue;
-      }
-      if (altKey && altKey === key) {
-        skipped.push({ index, phone, name: cleanText(row.name), reason: "Alternate number matches main phone" });
-        continue;
-      }
-      if (conflictMap.has(key)) {
-        const conflict = conflictMap.get(key);
-        skipped.push({ index, phone, name: cleanText(row.name), reason: `Already in ${conflict.label}: ${conflict.name}`, conflict });
-        continue;
-      }
-      if (altKey && conflictMap.has(altKey)) {
-        const conflict = conflictMap.get(altKey);
-        skipped.push({ index, phone: altPhone, name: cleanText(row.name), reason: `Alternate number already in ${conflict.label}: ${conflict.name}`, conflict });
-        continue;
-      }
-
-      const doc = {
-        name: cleanText(row.name),
-        businessName: cleanText(row.businessName),
-        phone,
-        phoneKey: key,
-        altPhone,
-        altPhoneKey: altKey,
-        location: cleanText(row.location),
-        source: cleanText(row.source) || "Outbound Call",
-        note: cleanText(row.note),
-        createdBy: req.userId,
-      };
-      toInsert.push(doc);
-      const selfConflict = { where: "calling_sheet", label: "Calling Sheet", name: doc.name || doc.businessName || doc.phone, status: "Pending" };
-      conflictMap.set(key, selfConflict);
-      if (altKey) conflictMap.set(altKey, selfConflict);
-    }
-
-    const created = toInsert.length ? await CallingEntry.insertMany(toInsert) : [];
-    return res.status(created.length ? 201 : 200).json({
-      success: true,
-      error: false,
-      message: `${created.length} added${skipped.length ? `, ${skipped.length} skipped` : ""}`,
-      data: {
-        created,
-        createdCount: created.length,
-        skipped,
-        skippedCount: skipped.length,
-      },
-    });
-  } catch (error) {
-    return res.status(400).json({ success: false, error: true, message: error.message || "Bulk import failed" });
   }
 };
 
@@ -331,44 +294,28 @@ const updateEntry = async (req, res) => {
       return res.json({ success: true, error: false, data: entry });
     }
 
-    const nextPhone = req.body?.phone !== undefined ? cleanText(req.body.phone) : entry.phone;
-    const nextAltPhone = req.body?.altPhone !== undefined ? cleanText(req.body.altPhone) : entry.altPhone;
-    const nextKey = phoneKey(nextPhone);
-    const nextAltKey = nextAltPhone ? phoneKey(nextAltPhone) : "";
-
-    if (!nextPhone || !nextKey) {
-      return res.status(400).json({ success: false, error: true, message: "Please provide a valid phone number" });
-    }
-    if (nextAltPhone && !nextAltKey) {
-      return res.status(400).json({ success: false, error: true, message: "Please provide a valid alternate number" });
-    }
-    if (nextAltKey && nextAltKey === nextKey) {
-      return res.status(400).json({ success: false, error: true, message: "Phone and alternate number cannot be the same" });
+    if (action === "clearCallInitiated") {
+      entry.callInitiatedAt = null;
+      entry.callRequestedAt = null;
+      await entry.save();
+      return res.json({ success: true, error: false, data: entry });
     }
 
-    if (nextKey !== entry.phoneKey) {
-      const phoneConflict = await findPhoneConflict(nextPhone, { excludeEntryId: entry._id });
-      if (phoneConflict) {
-        return res.status(409).json({
-          success: false,
-          error: true,
-          message: `Already in ${phoneConflict.label}: ${phoneConflict.name}`,
-          conflict: phoneConflict,
-        });
-      }
+    const resolved = await resolveValidatedPhones({
+      rawPhone: req.body?.phone,
+      rawAltPhone: req.body?.altPhone,
+      currentEntry: entry,
+    });
+    if (resolved.status) {
+      return res.status(resolved.status).json({
+        success: false,
+        error: true,
+        message: resolved.message,
+        ...(resolved.conflict ? { conflict: resolved.conflict } : {}),
+      });
     }
 
-    if (nextAltPhone && nextAltKey !== entry.altPhoneKey) {
-      const altConflict = await findPhoneConflict(nextAltPhone, { excludeEntryId: entry._id });
-      if (altConflict) {
-        return res.status(409).json({
-          success: false,
-          error: true,
-          message: `Alternate number already in ${altConflict.label}: ${altConflict.name}`,
-          conflict: altConflict,
-        });
-      }
-    }
+    const { phone: nextPhone, key: nextKey, altPhone: nextAltPhone, altKey: nextAltKey } = resolved;
 
     if (req.body?.name !== undefined) entry.name = cleanText(req.body.name);
     if (req.body?.businessName !== undefined) entry.businessName = cleanText(req.body.businessName);
@@ -404,11 +351,31 @@ const deleteEntry = async (req, res) => {
   }
 };
 
+const bulkDeleteEntries = async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const validIds = [...new Set(rawIds.map((id) => String(id || "").trim()).filter((id) => mongoose.isValidObjectId(id)))];
+    if (!validIds.length) {
+      return res.status(400).json({ success: false, error: true, message: "No valid entries selected" });
+    }
+    const result = await CallingEntry.deleteMany({ _id: { $in: validIds } });
+    return res.json({
+      success: true,
+      error: false,
+      message: `${result.deletedCount || 0} removed from calling sheet`,
+      data: { deletedCount: result.deletedCount || 0 },
+    });
+  } catch (error) {
+    return res.status(400).json({ success: false, error: true, message: error.message || "Failed to remove selected entries" });
+  }
+};
+
 module.exports = {
   listEntries,
   checkPhones,
   createEntry,
-  bulkCreateEntries,
   updateEntry,
   deleteEntry,
+  bulkDeleteEntries,
 };

@@ -9,6 +9,19 @@ const { hasConfirmedName } = require("./leadName");
 // A number normalizePhone can't read still has its digits, so it stays the same person every time.
 const phoneKey = (phone) => normalizePhone(phone) || String(phone || "").replace(/\D/g, "");
 
+/**
+ * Normalizes an admin-entered phone number: ignores spaces, hyphens, dots,
+ * and other non-digits, strips leading zeros only (preserving valid numbers
+ * starting with 91), and enforces an exact 10-digit length.
+ */
+const normalizeLeadPhone10 = (raw) => {
+  const digits = String(raw || "").replace(/\D/g, "").replace(/^0+/, "");
+  if (!digits) return { phone: "", error: "Please provide a phone number" };
+  if (digits.length < 10) return { phone: "", error: "Phone number must be 10 digits" };
+  if (digits.length > 10) return { phone: "", error: "Phone number cannot be more than 10 digits" };
+  return { phone: digits, error: "" };
+};
+
 /** Live leads before trashed ones, each keeping its order. */
 const liveFirst = (leads) => [...leads.filter((lead) => !lead.deletedAt), ...leads.filter((lead) => lead.deletedAt)];
 
@@ -157,4 +170,4 @@ async function clearClientDead(filter, { preserveFinalReply = false } = {}) {
   await FinalMessage.updateMany({ leadId: { $in: eligibleIds }, subjectKind: 'client', status: { $in: ['waiting', 'dead'] } }, { $set: { status: 'stopped' } });
 }
 
-module.exports = { phoneKey, leadPhoneKeys, liveFirst, findLeadsByPhone, findLeadsByContactNumber, findAccountsByPhone, isKnownPerson, claimInquiryLead, endFinalMessage, isReturning, revive, leadForNewRequest, findPersonLead, takeRequest, clearClientDead };
+module.exports = { phoneKey, normalizeLeadPhone10, leadPhoneKeys, liveFirst, findLeadsByPhone, findLeadsByContactNumber, findAccountsByPhone, isKnownPerson, claimInquiryLead, endFinalMessage, isReturning, revive, leadForNewRequest, findPersonLead, takeRequest, clearClientDead };
