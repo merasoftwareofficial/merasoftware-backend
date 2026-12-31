@@ -8,6 +8,10 @@ const broadcastSchema = new Schema({
   templateId: Schema.Types.ObjectId, origin: { type: String, enum: ['new', 'template'], required: true },
   templatePurpose: { type: String, enum: ['broadcast', 'offer_campaign'], default: 'broadcast' },
   offerSlug: { type: String, trim: true, default: '' },
+  packageKey: { type: String, trim: true, default: '' },
+  offerEndsAt: { type: String, trim: true, default: '' },
+  offerCycle: { type: Number, default: 1 },
+  deliveryMode: { type: String, enum: ['only_new', 'ignore_limits'], default: 'only_new' },
   state: { type: String, enum: ['scheduled', 'preparing', 'ready', 'finished', 'cancelled'], default: 'preparing' },
   scheduledAt: Date,
   includeStopFooter: { type: Boolean, default: false },
@@ -24,6 +28,7 @@ const broadcastSchema = new Schema({
   total: { type: Number, default: 0 }, finishedAt: Date, acceptanceCompletedAt: Date,
 }, { timestamps: true });
 broadcastSchema.index({ createdBy: 1, requestKey: 1 }, { unique: true });
+broadcastSchema.index({ offerSlug: 1, packageKey: 1, offerCycle: 1, state: 1 });
 const recipientSchema = new Schema({
   broadcastId: { type: Schema.Types.ObjectId, required: true },
   leadId: { type: Schema.Types.ObjectId, required: true }, phone: String, email: String, channel: { type: String, enum: ['whatsapp', 'email'], default: 'whatsapp' },

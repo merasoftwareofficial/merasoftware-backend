@@ -37,7 +37,7 @@ const offerFinalMessage = async (lead, previousStatus) => {
 const noteFor = (outcome) => (outcome && outcome !== "prepared" ? require("./finalMessage").WHY_NOT[outcome] || "" : "");
 const failed = (res, error) => res.status(error.status || 400).json({ message: error.message, finalMessageReadiness: error.finalMessageReadiness, error: true, success: false });
 
-const NOT_FOR_CLIENT = { message: "A client can't be marked Wrong.", error: true, success: false };
+const NOT_FOR_CLIENT = { message: "A client can't be marked Mismatched.", error: true, success: false };
 // A client's own request lead, or a number a client holds: this person has already been filtered in.
 const isClientPerson = async (lead) => Boolean(lead.requestedByUserId) || (await findAccountsByPhone(lead.phone)).some(isClient);
 

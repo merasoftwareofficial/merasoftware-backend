@@ -6,6 +6,7 @@ const { audience, eligible } = require('./broadcastAudience');
 const { readComposition, compositionParts, requiresConfirmedName, compositionHtml, compositionTitle, findOfferPreviewUrl } = require('./broadcastContent');
 const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter, buildUnsubscribeUrl, formatEmailFooter } = require('./offerOptOut');
 const { completeAcceptance } = require('./broadcastService');
+const { filterEligibleRecipients } = require('./broadcastEligibility');
 const ACTIVE = ['waiting', 'releasing', 'pending', 'paused', 'sending'];
 const QUEUED = ['releasing', 'pending', 'paused', 'sending'];
 const BROADCAST_PRIORITY = 20;
@@ -68,6 +69,10 @@ async function reconcile() {
                 origin: done.origin,
                 templatePurpose: done.templatePurpose,
                 offerSlug: done.offerSlug || '',
+                packageKey: done.packageKey || '',
+                offerEndsAt: done.offerEndsAt || '',
+                offerCycle: done.offerCycle || 1,
+                deliveryMode: done.deliveryMode || 'only_new',
                 includeStopFooter: Boolean(done.includeStopFooter),
                 repeat: { ...done.repeat, cycle: nextCycle, parentBroadcastId: parentId },
                 state: 'scheduled',
@@ -108,6 +113,20 @@ async function dispatch({ now = new Date() } = {}) {
       const value = readComposition(preparing.message);
       const { recipients: rawRecipients, excluded } = await audience(preparing.audience, { ...nameRule(preparing), channel: preparing.channel || 'whatsapp' });
       let recipients = rawRecipients;
+      if ((preparing.repeat?.cycle || 1) <= 1) {
+        const filtered = await filterEligibleRecipients(rawRecipients, {
+          offerSlug: preparing.offerSlug,
+          packageKey: preparing.packageKey,
+          offerCycle: preparing.offerCycle,
+          offerEndsAt: preparing.offerEndsAt,
+          templateId: preparing.templateId,
+          fingerprint: preparing.fingerprint,
+          deliveryMode: preparing.deliveryMode,
+        });
+        recipients = filtered.eligible;
+        if (filtered.skippedAlreadySent) excluded.alreadySent = filtered.skippedAlreadySent;
+        if (filtered.skippedGap) excluded.frequencyGap = filtered.skippedGap;
+      }
       if ((preparing.repeat?.cycle || 1) > 1 && Array.isArray(preparing.repeat?.stopOn) && preparing.repeat.stopOn.length) {
         const stopSet = new Set(preparing.repeat.stopOn);
         const leadIds = [...new Set(rawRecipients.map(r => r.leadId).filter(Boolean))];

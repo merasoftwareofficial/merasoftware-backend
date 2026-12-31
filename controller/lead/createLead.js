@@ -5,7 +5,7 @@ const { creditWalletInstant } = require("../../helpers/transactionService");
 const { findLeadsByContactNumber, normalizeLeadPhone10, phoneKey } = require("../../helpers/leadPhone");
 const { isAccountEmail } = require("../../helpers/emailValidator");
 const { memberOnPhone } = require("../../helpers/personLead");
-const { DEFAULT_LEAD_STATUS, OFFER_SUBSCRIPTION, SELECTABLE_LEAD_STATUSES } = require("../../helpers/leadStatuses");
+const { DEFAULT_LEAD_STATUS, NEW_LEAD_WELCOME_STATUSES, OFFER_SUBSCRIPTION, SELECTABLE_LEAD_STATUSES } = require("../../helpers/leadStatuses");
 
 const createLeadController = async (req, res) => {
   try {
@@ -188,9 +188,12 @@ const createLeadController = async (req, res) => {
       }
     }
 
+    const allowWelcome = NEW_LEAD_WELCOME_STATUSES.includes(leadStatus);
+
     // The lead is saved regardless of the mail choice. Delivery happens only
-    // after a successful response and an explicit, reviewed Send Mail decision.
-    if ((cleanEmail || req.body.emailReview?.channels === 'whatsapp') && req.body.emailReview?.choice === 'send') {
+    // after a successful response and an explicit, reviewed Send Mail decision,
+    // and only for welcome-eligible initial stages (Neutral / Subscribed).
+    if (allowWelcome && (cleanEmail || req.body.emailReview?.channels === 'whatsapp') && req.body.emailReview?.choice === 'send') {
       try {
         const { queueMail } = require('../../helpers/emailController');
         const { reviewTextFromEditor, reviewSubjectFromEditor } = require('../../helpers/emailTemplates');
@@ -210,7 +213,7 @@ const createLeadController = async (req, res) => {
         console.error('Lead saved; email draft unavailable:', mailError.message);
         req.emailPreparationFailed = true;
       }
-    } else if (req.body.emailReview?.choice === 'skip') {
+    } else if (allowWelcome && req.body.emailReview?.choice === 'skip') {
       try {
         const scope = require('../../helpers/emailController').getActiveRequestScope?.();
         const trailBridge = require('../../helpers/trailReviewBridge');
@@ -228,7 +231,9 @@ const createLeadController = async (req, res) => {
       } catch { /* ignore */ }
     }
 
-    await require('../../helpers/actionEvents').leadCreated(savedLead).catch(err => console.error('[action lead.created]', err.message));
+    if (allowWelcome) {
+      await require('../../helpers/actionEvents').leadCreated(savedLead).catch(err => console.error('[action lead.created]', err.message));
+    }
 
     return res.status(201).json({
       message: "Lead created successfully",

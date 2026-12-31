@@ -28,6 +28,9 @@ const policySchema = new Schema({
   optInTrigger: { type: String, trim: true, default: 'OFFERS' },
   optInWelcomeText: { type: String, trim: true, default: 'You are now subscribed to MeraSoftware offer updates! Reply {{stopTrigger}} anytime to unsubscribe.' },
   optInInviteText: { type: String, trim: true, default: 'Want exclusive offers? Reply {{trigger}} or tap here to subscribe: {{url}}' },
+  frequencyEnabled: { type: Boolean, default: true },
+  maxPerOffer: { type: Number, default: 1 },
+  minGapDays: { type: Number, default: 7 },
   migratedToTrailId: { type: Schema.Types.ObjectId, ref: 'CommunicationTrail', default: null },
 }, { timestamps: true });
 const draftSchema = new Schema({

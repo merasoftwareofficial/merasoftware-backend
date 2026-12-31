@@ -11,13 +11,13 @@ const { phoneKey, leadPhoneKeys } = require('./leadPhone');
 const MESSAGES = {
   dead: 'This lead is Dead, so it gets no messages. Change its stage first if this person should hear from you again.',
   unsubscribed: 'This lead unsubscribed from offers, so it gets no marketing messages.',
-  wrong: 'This lead is marked Wrong, so it gets no messages. Change its stage first if that was a mistake.',
+  wrong: 'This lead is marked Mismatched, so it gets no messages. Change its stage first if that was a mistake.',
   'client-dead': "This client's behaviour is Dead, so they get no marketing messages. Change it first if they should hear from you again.",
   'client-unsubscribed': 'This client unsubscribed from offers, so they get no marketing messages.',
   'final-message': 'The final message countdown is running for this person, so nothing else goes until it ends.',
   'needs-decision': 'This person replied to the final message. Decide on the reply in Communication first.',
 };
-const LABELS = { dead: 'Dead', unsubscribed: 'Unsubscribed', wrong: 'Wrong', 'client-dead': 'Client behaviour: Dead', 'client-unsubscribed': 'Client behaviour: Unsubscribed', 'final-message': 'Final message: countdown', 'needs-decision': 'Final message: reply needs a decision' };
+const LABELS = { dead: 'Dead', unsubscribed: 'Unsubscribed', wrong: 'Mismatched', 'client-dead': 'Client behaviour: Dead', 'client-unsubscribed': 'Client behaviour: Unsubscribed', 'final-message': 'Final message: countdown', 'needs-decision': 'Final message: reply needs a decision' };
 const MARKETING_EVENTS = ['lead.message', 'lead.created', 'lead.proposal', 'lead.finalMessage'];
 
 /** Which reviews the admin has pressed Send on, in one read however many there are. A row stays `review` until the minute job runs, and an email-only send starts no countdown. */

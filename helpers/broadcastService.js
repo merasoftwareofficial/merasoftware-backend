@@ -8,6 +8,7 @@ const deterministicId = text => new mongoose.Types.ObjectId(crypto.createHash('s
 const objectId = value => { if (!mongoose.isValidObjectId(value)) fail('Invalid record.'); return value; };
 const TEMPLATE_PURPOSES = ['broadcast', 'offer_campaign'];
 const resolvePurpose = value => (value === 'offer_campaign' ? 'offer_campaign' : 'broadcast');
+const { normalizePackageKey, resolveOfferCycle, filterEligibleRecipients, getFrequencySettings, saveFrequencySettings } = require('./broadcastEligibility');
 const cleanOfferSlug = value => (typeof value === 'string' && /^[a-z0-9-]{1,120}$/i.test(value.trim()) ? value.trim() : '');
 
 async function templateInput(input) {
@@ -83,17 +84,37 @@ async function acceptBroadcast(input, userId, session) {
     parentBroadcastId: null,
     stopOn: Array.isArray(rawRepeat.stopOn) ? [...new Set(rawRepeat.stopOn.map(String).filter(Boolean))] : [],
   } : { enabled: false, everyDays: 2, limitMode: 'limited', maxTimes: 3, cycle: 1, parentBroadcastId: null, stopOn: [] };
-  const fingerprint = crypto.createHash('sha256').update(JSON.stringify([selectedAudience, message, input.origin, templateId, channel, scheduledAt ? scheduledAt.toISOString() : null, includeStopFooter, repeat])).digest('hex');
-  const id = deterministicId(`${userId}:${input.requestKey}`);
   const templatePurpose = resolvePurpose(input.templatePurpose);
   const offerSlug = templatePurpose === 'offer_campaign' ? cleanOfferSlug(input.offerSlug) : '';
+  const packageKey = templatePurpose === 'offer_campaign' ? normalizePackageKey(input) : '';
+  const offerEndsAt = templatePurpose === 'offer_campaign' && typeof input.offerEndsAt === 'string' ? input.offerEndsAt.trim().slice(0, 64) : '';
+  const deliveryMode = input.deliveryMode === 'ignore_limits' ? 'ignore_limits' : 'only_new';
+  const rebootCycle = Boolean(input.rebootCycle);
+  const cycleInfo = await resolveOfferCycle({ offerSlug, packageKey, offerEndsAt, reboot: rebootCycle });
+  const offerCycle = cycleInfo.nextCycle;
+  const fingerprint = crypto.createHash('sha256').update(JSON.stringify([selectedAudience, message, input.origin, templateId, channel, scheduledAt ? scheduledAt.toISOString() : null, includeStopFooter, repeat, offerSlug, packageKey, offerCycle, deliveryMode])).digest('hex');
+  const id = deterministicId(`${userId}:${input.requestKey}`);
   let row = await Broadcast.findById(id).session(session || null);
   if (!row) {
     if (templateId && !await Template.exists({ _id: templateId, purpose: { $in: TEMPLATE_PURPOSES } }).session(session || null)) fail('Saved message no longer exists.');
     const requireName = requiresConfirmedName({ templatePurpose, message });
-    if (!(await audience(selectedAudience, { requireName, channel })).count) fail(requireName ? 'No one in the selected group(s) has both a usable number and a name. Remove the name from the message, or choose another group.' : 'The selected group(s) have no eligible phone numbers.');
+    const aud = await audience(selectedAudience, { requireName, channel });
+    if (!aud.count) fail(requireName ? 'No one in the selected group(s) has both a usable number and a name. Remove the name from the message, or choose another group.' : 'The selected group(s) have no eligible phone numbers.');
+    const filtered = await filterEligibleRecipients(aud.recipients, {
+      offerSlug,
+      packageKey,
+      offerCycle,
+      offerEndsAt,
+      templateId,
+      fingerprint,
+      deliveryMode,
+      reboot: rebootCycle,
+    });
+    if (!filtered.eligible.length) {
+      fail('All recipients in the selected group(s) have already received this offer or are within the minimum gap period. Switch to "Send to everyone in stage" to override.');
+    }
     try {
-      const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin, templatePurpose, includeStopFooter, repeat, ...(offerSlug ? { offerSlug } : {}), ...(scheduledAt ? { state: 'scheduled', scheduledAt } : {}) };
+      const data = { _id: id, createdBy: userId, requestKey: input.requestKey, fingerprint, audience: selectedAudience, message, channel, templateId, origin: input.origin, templatePurpose, includeStopFooter, repeat, ...(offerSlug ? { offerSlug } : {}), packageKey, offerEndsAt, offerCycle, deliveryMode, ...(scheduledAt ? { state: 'scheduled', scheduledAt } : {}) };
       row = session ? (await Broadcast.create([data], { session }))[0] : await Broadcast.create(data);
     } catch (error) { if (session || error.code !== 11000) throw error; row = await Broadcast.findById(id); }
   }
@@ -298,6 +319,8 @@ async function autoPublishOffer(input, userId) {
     template = await Template.findOne({ purpose: 'offer_campaign', offerSlug: slug }).sort({ lastUsedAt: -1, updatedAt: -1, _id: -1 }).lean();
     if (!template) template = await Template.findOne({ purpose: 'offer_campaign', isUniversalDefault: true }).lean();
   }
+  if (!template) template = await Template.findOne({ purpose: 'offer_campaign', isUniversalDefault: true }).lean();
+  if (!template) template = await Template.findOne({ purpose: 'offer_campaign' }).sort({ lastUsedAt: -1, updatedAt: -1, _id: -1 }).lean();
   if (!template) return { skipped: true, reason: 'no_template' };
 
   const resolved = resolveOfferPlaceholders(readComposition(template.message), { slug, title, offerPrice: input?.offerPrice });
@@ -317,6 +340,9 @@ async function autoPublishOffer(input, userId) {
       channel: settings.channel,
       templatePurpose: 'offer_campaign',
       offerSlug: slug,
+      packageKey: normalizePackageKey(input),
+      offerEndsAt: input?.endsAt ? String(input.endsAt) : '',
+      deliveryMode: 'only_new',
       requestKey,
       doc: resolved.doc,
       caption: resolved.caption || emptyDoc,
@@ -334,4 +360,37 @@ async function autoPublishOffer(input, userId) {
   }
 }
 
-module.exports = { retryEmail, submit, cancelScheduled, testSend, history, recipients, listTemplates, saveTemplate, deleteTemplate, getAutoPublishSettings, saveAutoPublishSettings, autoPublishOffer, deterministicId, completeAcceptance };
+async function previewEligibility(input) {
+  const selectedAudience = normalizeAudience(input?.audience);
+  const channel = input?.channel || 'whatsapp';
+  require('./reviewDelivery').channelsFor(channel);
+  const offerSlug = cleanOfferSlug(input?.offerSlug);
+  const packageKey = offerSlug ? normalizePackageKey(input) : '';
+  const offerEndsAt = offerSlug && typeof input?.offerEndsAt === 'string' ? input.offerEndsAt.trim().slice(0, 64) : '';
+  const templateId = input?.templateId ? objectId(input.templateId) : undefined;
+  const deliveryMode = input?.deliveryMode === 'ignore_limits' ? 'ignore_limits' : 'only_new';
+  const reboot = Boolean(input?.rebootCycle);
+  const requireName = Boolean(input?.requireName);
+  const aud = await audience(selectedAudience, { requireName, channel });
+  const filtered = await filterEligibleRecipients(aud.recipients, {
+    offerSlug,
+    packageKey,
+    offerEndsAt,
+    templateId,
+    deliveryMode,
+    reboot,
+  });
+  return {
+    totalInAudience: aud.total,
+    eligibleBeforeRules: aud.count,
+    eligibleCount: filtered.eligible.length,
+    skippedAlreadySent: filtered.skippedAlreadySent,
+    skippedGap: filtered.skippedGap,
+    activeCycle: filtered.activeCycle,
+    effectiveCycle: filtered.effectiveCycle,
+    isExtendedOffer: filtered.isExtendedOffer,
+    priorCycleSentCount: filtered.priorCycleSentCount,
+  };
+}
+
+module.exports = { retryEmail, submit, cancelScheduled, testSend, history, recipients, listTemplates, saveTemplate, deleteTemplate, getAutoPublishSettings, saveAutoPublishSettings, autoPublishOffer, getFrequencySettings, saveFrequencySettings, previewEligibility, deterministicId, completeAcceptance };
