@@ -219,7 +219,7 @@ async function getClientOrdersForLead(lead) {
   return items;
 }
 
-async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message', orderId = null, customValues = null, skipMissing = false } = {}, actorId = null) {
+async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message', orderId = null, customValues = null, skipMissing = false, includeStopFooter = false } = {}, actorId = null) {
   const cleanText = String(text || '').trim();
   if (!cleanText) fail('Please write a message first.', 400);
   const cleanChannel = ['whatsapp', 'email', 'both'].includes(channel) ? channel : 'whatsapp';
@@ -292,6 +292,13 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
   if (cleanChannel === 'email' && !to.length) fail('Lead has no valid email address.', 409);
   if (cleanChannel === 'whatsapp' && !lead.phone) fail('Lead has no WhatsApp number.', 409);
 
+  let finalText = normalizedText;
+  if (includeStopFooter) {
+    const { getOptOutSettings, formatWhatsAppFooter, appendWhatsAppFooter } = require('./offerOptOut');
+    const optSettings = await getOptOutSettings();
+    finalText = appendWhatsAppFooter(finalText, formatWhatsAppFooter(optSettings));
+  }
+
   const dedupeKey = `lead-direct:${String(lead._id)}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
   const { sendSystemMail } = require('./emailController');
   const status = await sendSystemMail(
@@ -302,7 +309,7 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
       phone: lead.phone,
       leadId: lead._id,
       subject: normalizedSubject || byKey.get(event)?.label || 'Message',
-      text: normalizedText,
+      text: finalText,
       values,
       requiredLinks,
     },
