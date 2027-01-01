@@ -441,4 +441,13 @@ router.post("/upload-user-welcome", authToken, uploadUserWelcomeController)
 router.post("/update-user-welcome/:id", authToken, updateUserWelcomeController)
 router.delete("/delete-user-welcome/:id", authToken, deleteUserWelcomeController)
 
+// Software License Routes (Schedule Run Full Edition)
+const softwareLicenseController = require('../controller/admin/softwareLicenseController');
+router.get("/admin/software-licenses", authToken, softwareLicenseController.listLicenses);
+router.post("/admin/software-licenses", authToken, softwareLicenseController.createLicenses);
+router.post("/admin/software-licenses/:id/reset", authToken, softwareLicenseController.resetLicense);
+router.post("/admin/software-licenses/:id/revoke", authToken, softwareLicenseController.revokeLicense);
+router.delete("/admin/software-licenses/:id", authToken, softwareLicenseController.deleteLicense);
+router.post("/software-license/activate", softwareLicenseController.activateLicense);
+
 module.exports = router;
