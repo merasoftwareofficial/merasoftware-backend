@@ -91,7 +91,8 @@ const corsOptions = {
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Origin", "X-Requested-With", "Content-Type", "Accept", "Authorization"],
-  exposedHeaders: ['X-Upload-Timing-Id']
+  exposedHeaders: ['X-Upload-Timing-Id'],
+  maxAge: 86400
 };
 
 app.use(cors(corsOptions));
@@ -115,6 +116,7 @@ app.use("/api", require("./helpers/emailController").requestMiddleware)
 app.use("/api/email-control", require("./routes/emailControl"))
 app.use("/api/whatsapp-control", require("./routes/whatsappControl"))
 app.use("/api/bandwidth-control", require("./routes/bandwidthControl"))
+app.use("/api/website-visits", require("./routes/websiteVisits"))
 app.use("/api/broadcast", require("./routes/broadcast"))
 app.use("/api/offer-targets", require("./routes/offerTargets"))
 app.use("/api/auto-reply", require("./routes/autoReply"))
