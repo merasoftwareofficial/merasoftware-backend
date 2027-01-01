@@ -4,8 +4,9 @@ const Trail = require('../models/communicationTrailModel');
 const { unescapePlaceholders, cleanChannel } = require('./communicationTrails');
 
 const HEX24_RE = /^[a-f\d]{24}$/i;
-const VALID_KINDS = new Set(['template', 'reminder', 'node_comment', 'node_title']);
+const VALID_KINDS = new Set(['template', 'reminder', 'manual_message', 'node_comment', 'node_title']);
 const VALID_AUDIENCES = new Set(['client', 'admin', 'both']);
+const kindLabel = kind => (kind === 'manual_message' ? 'manual message' : kind);
 
 const fail = (message, status = 400) => {
   const err = new Error(message);
@@ -173,7 +174,7 @@ async function listLibrary({ kind, audience } = {}) {
   await ensureSeededFromTrails();
   const filter = {};
   if (kind && VALID_KINDS.has(kind)) filter.kind = kind;
-  else filter.kind = { $in: ['template', 'reminder'] };
+  else filter.kind = { $in: ['template', 'reminder', 'manual_message'] };
   if (audience === 'client') filter.audience = { $in: ['client', 'both'] };
   else if (audience === 'admin') filter.audience = { $in: ['admin', 'both'] };
   const rows = await Library.find(filter).sort({ name: 1 }).lean();
@@ -182,12 +183,12 @@ async function listLibrary({ kind, audience } = {}) {
 
 async function createLibraryItem(raw = {}, actorId = null) {
   const kind = cleanKind(raw.kind);
-  if (!kind) fail('Choose template or reminder.');
+  if (!kind) fail('Choose a valid message category.');
   const name = cleanName(raw.name);
-  if (!name) fail(`Enter a ${kind} name.`);
+  if (!name) fail(`Enter a ${kindLabel(kind)} name.`);
   const nameKey = name.toLowerCase();
   const dup = await Library.findOne({ kind, nameKey }).select('_id').lean();
-  if (dup) fail(`A saved ${kind} with this name already exists.`, 409);
+  if (dup) fail(`A saved ${kindLabel(kind)} with this name already exists.`, 409);
 
   const customId = raw.id && HEX24_RE.test(String(raw.id)) ? new mongoose.Types.ObjectId(String(raw.id)) : undefined;
   const doc = await Library.create({
@@ -351,12 +352,12 @@ async function updateLibraryItem(id, raw = {}, actorId = null) {
   };
 
   const nextName = raw.name !== undefined ? cleanName(raw.name) : existing.name;
-  if (!nextName) fail(`Enter a ${existing.kind} name.`);
+  if (!nextName) fail(`Enter a ${kindLabel(existing.kind)} name.`);
   const nextNameKey = nextName.toLowerCase();
 
   if (nextNameKey !== existing.nameKey) {
     const dup = await Library.findOne({ kind: existing.kind, nameKey: nextNameKey, _id: { $ne: existing._id } }).select('_id').lean();
-    if (dup) fail(`A saved ${existing.kind} with this name already exists.`, 409);
+    if (dup) fail(`A saved ${kindLabel(existing.kind)} with this name already exists.`, 409);
   }
 
   existing.name = nextName;
