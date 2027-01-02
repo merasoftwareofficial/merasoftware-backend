@@ -127,16 +127,34 @@ async function changeMessageType(draftId, event, actor) {
 
 const CHANNEL_WORDS = { email: 'Email sent', whatsapp: 'WhatsApp queued' };
 
+function formatManualFollowUpNote({ channels, subject, body }) {
+  const channelWords = (channels?.length ? channels : ['whatsapp']).map(ch => CHANNEL_WORDS[ch] || ch).join(', ');
+  const cleanSubject = channels?.includes('email') && subject ? String(subject).trim() : '';
+  const cleanBody = String(body || '').trim();
+  const parts = [`Manual message (${channelWords}):`];
+  if (cleanSubject) parts.push(`Subject: ${cleanSubject}`);
+  if (cleanBody) parts.push(cleanBody);
+  return parts.join('\n\n');
+}
+
 /** One line on the lead's timeline after a send. Retries can't add it twice; the stage is untouched. */
 async function recordOnTimeline(draftId) {
-  const draft = await EmailDraft.findById(draftId).select('leadId event actor delivery').lean();
+  const draft = await EmailDraft.findById(draftId).select('leadId event actor delivery subject text plain').lean();
   if (!draft?.leadId) return;
   const lead = await Lead.findById(draft.leadId).select('status').lean();
   if (!lead) return;
-  const channels = (draft.delivery?.channels?.length ? draft.delivery.channels : ['email']).map(channel => CHANNEL_WORDS[channel]).join(', ');
+  const channelsList = draft.delivery?.channels?.length ? draft.delivery.channels : ['email'];
+  const channels = channelsList.map(channel => CHANNEL_WORDS[channel]).join(', ');
+  const note = draft.event === 'reminder.automated'
+    ? formatManualFollowUpNote({
+      channels: channelsList,
+      subject: draft.delivery?.subject || draft.subject,
+      body: draft.plain || draft.delivery?.text || draft.text,
+    })
+    : `Message: ${byKey.get(draft.event)?.label || draft.event}. ${channels}.`;
   const now = new Date();
   await Lead.updateOne({ _id: lead._id, 'followUps.messageDraftId': { $ne: draft._id } }, { $push: { followUps: {
-    messageDraftId: draft._id, note: `Message: ${byKey.get(draft.event)?.label || draft.event}. ${channels}.`, badge: lead.status, date: now, createdAt: now, createdBy: draft.actor,
+    messageDraftId: draft._id, note, badge: lead.status, date: now, createdAt: now, createdBy: draft.actor,
   } } });
 }
 
@@ -219,7 +237,59 @@ async function getClientOrdersForLead(lead) {
   return items;
 }
 
-async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message', orderId = null, customValues = null, skipMissing = false, includeStopFooter = false } = {}, actorId = null) {
+async function notifyAdminOfManualLeadMessage({ lead, channel, subject, renderedBody, actorId }) {
+  try {
+    const { teamContacts } = require('./teamContacts');
+    const contacts = await teamContacts();
+    const adminEmails = [...new Set(contacts.map(row => row.email).filter(Boolean))];
+    const hasWhatsApp = contacts.some(row => Array.isArray(row.numbers) && row.numbers.length > 0);
+    if (!adminEmails.length || !hasWhatsApp) {
+      return { notified: false, notice: 'Admin WhatsApp number not configured in Settings' };
+    }
+    let actorName = '';
+    if (actorId) {
+      const User = require('../models/userModel');
+      const actor = await User.findById(actorId).select('name').lean().catch(() => null);
+      actorName = String(actor?.name || '').trim();
+    }
+    const displayName = lead.name || (lead.nameFromWhatsapp ? '(Unconfirmed WhatsApp name)' : 'Unnamed Lead');
+    const channelLabel = channel === 'both' ? 'WhatsApp + Email' : channel === 'email' ? 'Email' : 'WhatsApp';
+    const lines = [
+      'Manual message sent to Lead/Client:',
+      `Name: ${displayName}`,
+      ...(lead.businessName ? [`Business: ${lead.businessName}`] : []),
+      ...(lead.phone ? [`Phone: ${lead.phone}`] : []),
+      `Channel: ${channelLabel}`,
+      ...(actorName ? [`Sent by: ${actorName}`] : []),
+      ...(channel !== 'whatsapp' && subject ? [`Subject: ${subject}`] : []),
+      '',
+      'Message:',
+      String(renderedBody || '').trim(),
+    ];
+    const adminDedupeKey = `lead-direct-admin:${String(lead._id)}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    const { sendSystemMail } = require('./emailController');
+    const adminStatus = await sendSystemMail(
+      'reminder.automated',
+      {
+        reviewed: true,
+        trailAudience: 'admin',
+        to: adminEmails,
+        subject: `Manual message sent: ${displayName}`,
+        text: lines.join('\n'),
+        values: {},
+      },
+      adminDedupeKey,
+      '/admin/leads/notify-admin',
+      { channel: 'whatsapp' },
+    );
+    if (adminStatus === 'sent') return { notified: true, notice: 'Admin notified on WhatsApp' };
+    return { notified: false, notice: 'Admin WhatsApp alert could not be queued' };
+  } catch {
+    return { notified: false, notice: 'Admin WhatsApp alert could not be queued' };
+  }
+}
+
+async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '', text = '', event = 'lead.message', orderId = null, customValues = null, skipMissing = false, includeStopFooter = false, notifyAdmin = false } = {}, actorId = null) {
   const cleanText = String(text || '').trim();
   if (!cleanText) fail('Please write a message first.', 400);
   const cleanChannel = ['whatsapp', 'email', 'both'].includes(channel) ? channel : 'whatsapp';
@@ -301,6 +371,7 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
 
   const dedupeKey = `lead-direct:${String(lead._id)}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
   const { sendSystemMail } = require('./emailController');
+  const effectiveSubject = normalizedSubject || byKey.get(event)?.label || 'Message';
   const status = await sendSystemMail(
     'reminder.automated',
     {
@@ -308,7 +379,7 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
       to,
       phone: lead.phone,
       leadId: lead._id,
-      subject: normalizedSubject || byKey.get(event)?.label || 'Message',
+      subject: effectiveSubject,
       text: finalText,
       values,
       requiredLinks,
@@ -319,23 +390,62 @@ async function sendDirectLeadMessage(lead, { channel = 'whatsapp', subject = '',
   );
   if (status === 'not-sent') fail('This lead cannot be reached on the selected channel.', 409);
 
-  const now = new Date();
-  const channelText = cleanChannel === 'both' ? 'Email sent, WhatsApp queued' : cleanChannel === 'email' ? 'Email sent' : 'WhatsApp queued';
-  await Lead.updateOne(
-    { _id: lead._id },
-    {
-      $push: {
-        followUps: {
-          note: `Message: ${byKey.get(event)?.label || 'Direct message'}. ${channelText}.`,
-          badge: lead.status,
-          date: now,
-          createdAt: now,
-          createdBy: actorId || undefined,
+  const { compose, render } = require('./emailMarkup');
+  const sentDraft = await EmailDraft.findOne({ dedupeKey }).select('_id plain delivery text subject').lean();
+  const renderedBody = String(
+    sentDraft?.plain
+    || sentDraft?.delivery?.text
+    || sentDraft?.text
+    || compose(render(finalText, values)).text
+    || '',
+  ).trim();
+
+  let credited = false;
+  if (sentDraft?._id && actorId) {
+    const upd = await Lead.updateOne(
+      { _id: lead._id, 'followUps.messageDraftId': sentDraft._id },
+      { $set: { 'followUps.$.createdBy': actorId } },
+    );
+    credited = Boolean(upd.matchedCount);
+  }
+  const alreadyLogged = credited || (sentDraft?._id && await Lead.exists({ _id: lead._id, 'followUps.messageDraftId': sentDraft._id }));
+  if (!alreadyLogged) {
+    const now = new Date();
+    const channelsList = cleanChannel === 'both' ? ['email', 'whatsapp'] : [cleanChannel];
+    const note = formatManualFollowUpNote({ channels: channelsList, subject: effectiveSubject, body: renderedBody });
+    await Lead.updateOne(
+      { _id: lead._id },
+      {
+        $push: {
+          followUps: {
+            ...(sentDraft?._id ? { messageDraftId: sentDraft._id } : {}),
+            note,
+            badge: lead.status,
+            date: now,
+            createdAt: now,
+            createdBy: actorId || undefined,
+          },
         },
       },
-    },
-  );
-  return { status, channel: cleanChannel };
+    );
+  }
+
+  let adminResult = null;
+  if (notifyAdmin === true) {
+    adminResult = await notifyAdminOfManualLeadMessage({
+      lead,
+      channel: cleanChannel,
+      subject: effectiveSubject,
+      renderedBody,
+      actorId,
+    });
+  }
+
+  return {
+    status,
+    channel: cleanChannel,
+    ...(adminResult ? { adminNotified: adminResult.notified, adminNotice: adminResult.notice } : {}),
+  };
 }
 
 async function resolveEditableSystemOption(event, typeMeta) {

@@ -9,10 +9,11 @@ const { clearClientDead, endFinalMessage, findAccountsByPhone, findLeadsByContac
 const { linkPersonLead } = require('./personLead');
 const { replyText } = require('./autoReplyContent');
 const { comeBackByPhone } = require('./finalMessageComeback');
-const { enqueueWhatsApp } = require('./whatsappQueue');
+const { enqueueWhatsApp, normalizePhone } = require('./whatsappQueue');
 const { ensureWonLead, isClient } = require('./wonLead');
 const { hasConfirmedName } = require('./leadName');
 const { guessFromProfileName } = require('./whatsappProfileName');
+const { DEFAULT_AD_MESSAGE } = require('../whatsapp/src/autoReplyRules.js');
 
 // Every minute (index.js): turns recognised messages into a lead and a queued reply, as the admin's switches say.
 // Never sends: the reply goes into the queue and waits its turn like every other message (whatsapp/src/sender.js).
@@ -122,14 +123,15 @@ async function processKnownPerson(row, switches, rule) {
   return replied ? 'reply-only' : 'known-person';
 }
 
-async function makeLead(row) {
+async function makeLead(row, options = {}) {
   // A crash after the create and before the row closed: this row's lead already exists.
   const existing = await Lead.findOne({ 'inquiry.inboxId': row._id }).select('_id').lean();
+  const confirmedName = String(options.confirmedName || '').trim();
   // The profile name is only a guess: it may fill the name and/or business name, and the lead stays Inquiry.
-  const guess = guessFromProfileName(row.profileName);
+  const guess = confirmedName ? {} : guessFromProfileName(row.profileName);
   const lead = existing || await Lead.create({
     phone: `+${row.phone}`, status: INQUIRY, source: SOURCE,
-    ...(guess.name ? { name: guess.name, nameFromWhatsapp: true } : {}),
+    ...(confirmedName ? { name: confirmedName } : guess.name ? { name: guess.name, nameFromWhatsapp: true } : {}),
     ...(guess.businessName ? { businessName: guess.businessName } : {}),
     inquiry: inquiryDetails(row),
   });
@@ -150,7 +152,7 @@ async function queueReply(row, rule) {
   return true;
 }
 
-async function processRow(row, switches, rule) {
+async function processRow(row, switches, rule, options = {}) {
   if (!switches.recognise) return 'switched-off';
   let known = row.personKnown;
   // Only "known" is kept: a lead added since this row was first read (a retry) makes the person known now,
@@ -160,7 +162,7 @@ async function processRow(row, switches, rule) {
     await Inbox.updateOne({ _id: row._id }, { $set: { personKnown: known } });
   }
   if (known) return processKnownPerson(row, switches, rule);
-  const lead = switches.addLeads ? await makeLead(row) : null;
+  const lead = switches.addLeads ? await makeLead(row, options) : null;
   if (lead && !row.ourSideReplied && actionRulesEnabled()) {
     await whatsappAdReceived(row, { leadId: lead });
   }
@@ -171,6 +173,56 @@ async function processRow(row, switches, rule) {
   if (lead) return 'lead-only';
   if (replied) return 'reply-only';
   return 'detected-only';
+}
+
+/**
+ * Runs the full Auto Reply workflow (Lead create/update + Trail/Auto-Reply queue) on a phone number
+ * triggered manually by an admin (e.g. for unique Instagram/post/video WhatsApp inquiries).
+ */
+async function triggerManualAutoReply({ phone: rawPhone, name = '', note = '' } = {}) {
+  const phone = normalizePhone(rawPhone);
+  if (!phone) {
+    throw Object.assign(new Error('Please enter a valid WhatsApp phone number (e.g. 9876543210 or +1...).'), { status: 400 });
+  }
+  const accounts = await findAccountsByPhone(phone);
+  const teamContacts = await require('./teamContacts').teamContacts().catch(() => []);
+  const isTeamContactNumber = teamContacts.some(c => (c.numbers || []).some(n => normalizePhone(n) === phone));
+  if (isTeamContactNumber || accounts.some(user => !user.deletedAt && !user.isGuest && user.roles?.some(role => TEAM_ROLES.includes(role)))) {
+    throw Object.assign(new Error('This number belongs to a team member.'), { status: 400 });
+  }
+
+  const rule = await Rule.findOneAndUpdate(
+    { key: RULE_KEY },
+    { $setOnInsert: { key: RULE_KEY, message: DEFAULT_AD_MESSAGE } },
+    { upsert: true, new: true },
+  ).lean();
+
+  const cleanName = String(name || '').trim().slice(0, 120);
+  const cleanNote = String(note || '').trim().slice(0, 1000) || 'Manual Auto Reply triggered by admin';
+  const sentAt = new Date();
+  const row = (await Inbox.create({
+    messageId: `manual:${crypto.randomUUID()}`,
+    ruleId: rule._id,
+    chat: `${phone}@s.whatsapp.net`,
+    phone,
+    text: cleanNote,
+    profileName: cleanName || null,
+    deliveredAs: 'notify',
+    sentAt,
+    status: 'new',
+  })).toObject();
+
+  const outcome = await processRow(row, { recognise: true, sendReplies: true, addLeads: true }, rule, { confirmedName: cleanName });
+  await Inbox.updateOne({ _id: row._id }, { $set: { status: 'closed', outcome } });
+  const saved = await Inbox.findById(row._id).select('leadId matchedLeadId replyStatus').lean();
+  const managedByTrail = await hasActionReplyRule();
+  return {
+    outcome,
+    phone: `+${phone}`,
+    leadId: saved?.leadId || saved?.matchedLeadId || null,
+    replyQueued: outcome.includes('reply'),
+    managedByTrail,
+  };
 }
 
 /** Copies each reply's result from the queue, which forgets it after 30 days. */
@@ -216,4 +268,4 @@ async function processInbox() {
   }
 }
 
-module.exports = { processInbox, cancelWaitingReplies, SOURCE };
+module.exports = { processInbox, cancelWaitingReplies, triggerManualAutoReply, SOURCE };

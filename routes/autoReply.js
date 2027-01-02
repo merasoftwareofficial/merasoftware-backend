@@ -7,7 +7,7 @@ const { MAX_HOURS, MIN_HOURS, decideReply, readHours, readIgnored, saveIgnored }
 const { DEFAULT_AD_MESSAGE, MIN_AD_MESSAGE, RULE_KEY, cleanText } = require('../whatsapp/src/autoReplyRules.js');
 const { workerAlive } = require('../helpers/whatsappReadiness');
 const { encodeReply, replyDoc } = require('../helpers/autoReplyContent');
-const { cancelWaitingReplies } = require('../helpers/autoReplyJobs');
+const { cancelWaitingReplies, triggerManualAutoReply } = require('../helpers/autoReplyJobs');
 
 // The Auto Reply box (website Communication, through its /api/auto-reply proxy). Admins only: it holds people's messages.
 const router = express.Router();
@@ -99,6 +99,8 @@ router.post('/reply', handle(async req => {
   await Rule.updateOne({ key: RULE_KEY }, { $set: { reply } });
   return { saved: true };
 }));
+
+router.post('/manual-trigger', handle(req => triggerManualAutoReply(req.body || {})));
 
 // The Final Message box. Only the wait and the results live here: the message is an Email Templates action and is sent from the portal's popup.
 router.get('/final-message', handle(async () => {

@@ -1,7 +1,12 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const communicationAdmin = require('../middleware/communicationAdmin');
-const { Queue, State, STATE_ID, QUEUE_STATUSES } = require('../whatsapp/src/models.js');
+const { FinalMessage, Inbox, Queue, State, STATE_ID, QUEUE_STATUSES } = require('../whatsapp/src/models.js');
+const { EmailDraft } = require('../models/emailControlModel');
+const Run = require('../models/communicationReminderRunModel');
+const { BroadcastRecipient } = require('../models/broadcastModel');
+const Lead = require('../models/leadModel');
+const User = require('../models/userModel');
 const { dayKey } = require('../whatsapp/src/sender.js');
 const { loadConfig } = require('../whatsapp/src/config.js');
 const { RECOMMENDED, LIMITS, effectiveSettings, inQuietHours, quietEnd, settingsWarnings, validateSettings } = require('../whatsapp/src/settings.js');
@@ -15,6 +20,127 @@ const { workerAlive, stoppedReason } = require('../helpers/whatsappReadiness');
 const UPCOMING_MAX = 500; // the queue page shows this many waiting messages at most (100 a day is the expected load)
 const WAITING = ['pending', 'paused', 'sending'];
 const NOT_SENT = ['failed', 'skipped', 'expired', 'cancelled'];
+const digitsOnly = value => String(value || '').replace(/\D/g, '');
+const phoneSuffix = value => {
+  const digits = digitsOnly(value);
+  return digits.length >= 10 ? digits.slice(-10) : '';
+};
+
+async function enrichQueueRecipients(rows) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const draftIds = [...new Set(rows.map(r => r.emailDraftId).filter(Boolean).map(String))];
+  const runIds = [...new Set(rows.map(r => r.reminderRunId).filter(Boolean).map(String))];
+  const brIds = [...new Set(rows.map(r => r.broadcastRecipientId).filter(Boolean).map(String))];
+  const fmIds = [...new Set(rows.map(r => r.finalMessageExpiryId).filter(Boolean).map(String))];
+  const inboxIds = [...new Set(rows.filter(r => r.event === 'auto-reply' && r._id).map(r => String(r._id)))];
+
+  const [drafts, runs, brs, fms, inboxes] = await Promise.all([
+    draftIds.length ? EmailDraft.find({ _id: { $in: draftIds } }).select('leadId trailAudience').lean() : [],
+    runIds.length ? Run.find({ _id: { $in: runIds } }).select('leadId clientId').lean() : [],
+    brIds.length ? BroadcastRecipient.find({ _id: { $in: brIds } }).select('leadId name').lean() : [],
+    fmIds.length ? FinalMessage.find({ _id: { $in: fmIds } }).select('leadId').lean() : [],
+    inboxIds.length ? Inbox.find({ _id: { $in: inboxIds } }).select('leadId matchedLeadId profileName').lean() : [],
+  ]);
+
+  const draftById = new Map(drafts.map(d => [String(d._id), d]));
+  const runById = new Map(runs.map(r => [String(r._id), r]));
+  const brById = new Map(brs.map(b => [String(b._id), b]));
+  const fmById = new Map(fms.map(f => [String(f._id), f]));
+  const inboxById = new Map(inboxes.map(i => [String(i._id), i]));
+
+  const directLeadIds = new Set();
+  const directUserIds = new Set();
+  const fallbackSuffixes = new Set();
+  const fallbackEmails = new Set();
+
+  for (const row of rows) {
+    const draft = row.emailDraftId ? draftById.get(String(row.emailDraftId)) : null;
+    const run = row.reminderRunId ? runById.get(String(row.reminderRunId)) : null;
+    const br = row.broadcastRecipientId ? brById.get(String(row.broadcastRecipientId)) : null;
+    const fm = row.finalMessageExpiryId ? fmById.get(String(row.finalMessageExpiryId)) : null;
+    const inbox = row.event === 'auto-reply' ? inboxById.get(String(row._id)) : null;
+    const leadId = draft?.leadId || run?.leadId || br?.leadId || fm?.leadId || inbox?.leadId || inbox?.matchedLeadId;
+    if (leadId) directLeadIds.add(String(leadId));
+    if (run?.clientId) directUserIds.add(String(run.clientId));
+    if (!leadId) {
+      const sfx = phoneSuffix(row.to);
+      if (sfx) fallbackSuffixes.add(sfx);
+      const em = String(row.email || '').trim().toLowerCase();
+      if (em) fallbackEmails.add(em);
+    }
+  }
+
+  const suffixRegexes = [...fallbackSuffixes].map(s => new RegExp(`${s}$`));
+  const leadOr = [];
+  if (directLeadIds.size) leadOr.push({ _id: { $in: [...directLeadIds] } });
+  if (suffixRegexes.length) leadOr.push({ deletedAt: null, phone: { $in: suffixRegexes } }, { deletedAt: null, altPhone: { $in: suffixRegexes } });
+  if (fallbackEmails.size) leadOr.push({ deletedAt: null, email: { $in: [...fallbackEmails] } });
+
+  const userOr = [];
+  if (directUserIds.size) userOr.push({ _id: { $in: [...directUserIds] } });
+  if (suffixRegexes.length) userOr.push({ deletedAt: null, phone: { $in: suffixRegexes } });
+  if (fallbackEmails.size) userOr.push({ deletedAt: null, email: { $in: [...fallbackEmails] } });
+
+  const [leads, users] = await Promise.all([
+    leadOr.length ? Lead.find({ $or: leadOr }).select('name nameFromWhatsapp businessName phone altPhone email convertedToUserId deletedAt').lean() : [],
+    userOr.length ? User.find({ $or: userOr }).select('name phone email roles deletedAt').lean() : [],
+  ]);
+
+  const leadById = new Map(leads.map(l => [String(l._id), l]));
+  const leadBySuffix = new Map();
+  const leadByEmail = new Map();
+  for (const lead of leads) {
+    if (lead.deletedAt) continue;
+    for (const p of [lead.phone, lead.altPhone]) {
+      const sfx = phoneSuffix(p);
+      if (sfx && !leadBySuffix.has(sfx)) leadBySuffix.set(sfx, lead);
+    }
+    const em = String(lead.email || '').trim().toLowerCase();
+    if (em && !leadByEmail.has(em)) leadByEmail.set(em, lead);
+  }
+
+  const userById = new Map(users.map(u => [String(u._id), u]));
+  const userBySuffix = new Map();
+  const userByEmail = new Map();
+  for (const user of users) {
+    if (user.deletedAt) continue;
+    const sfx = phoneSuffix(user.phone);
+    if (sfx && !userBySuffix.has(sfx)) userBySuffix.set(sfx, user);
+    const em = String(user.email || '').trim().toLowerCase();
+    if (em && !userByEmail.has(em)) userByEmail.set(em, user);
+  }
+
+  return rows.map(row => {
+    const draft = row.emailDraftId ? draftById.get(String(row.emailDraftId)) : null;
+    const run = row.reminderRunId ? runById.get(String(row.reminderRunId)) : null;
+    const br = row.broadcastRecipientId ? brById.get(String(row.broadcastRecipientId)) : null;
+    const fm = row.finalMessageExpiryId ? fmById.get(String(row.finalMessageExpiryId)) : null;
+    const inbox = row.event === 'auto-reply' ? inboxById.get(String(row._id)) : null;
+
+    const leadId = draft?.leadId || run?.leadId || br?.leadId || fm?.leadId || inbox?.leadId || inbox?.matchedLeadId;
+    const sfx = phoneSuffix(row.to);
+    const em = String(row.email || '').trim().toLowerCase();
+
+    const isAdminAlert = draft?.trailAudience === 'admin';
+    const lead = isAdminAlert
+      ? null
+      : (leadId ? leadById.get(String(leadId)) : null)
+        || (sfx ? leadBySuffix.get(sfx) : null)
+        || (em ? leadByEmail.get(em) : null);
+    const user = (run?.clientId ? userById.get(String(run.clientId)) : null)
+      || (lead?.convertedToUserId ? userById.get(String(lead.convertedToUserId)) : null)
+      || (sfx ? userBySuffix.get(sfx) : null)
+      || (em ? userByEmail.get(em) : null);
+
+    const confirmedLeadName = lead?.name && !lead?.nameFromWhatsapp ? String(lead.name).trim() : '';
+    const recipientName = isAdminAlert
+      ? (String(user?.name || '').trim() || 'Admin')
+      : (confirmedLeadName || String(user?.name || '').trim() || String(lead?.name || '').trim() || String(br?.name || '').trim() || String(inbox?.profileName || '').trim() || null);
+    const businessName = isAdminAlert ? null : (String(lead?.businessName || '').trim() || null);
+
+    return { ...row, recipientName, businessName };
+  });
+}
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 router.use(communicationAdmin);
 const handle = fn => async (req, res) => {
@@ -63,11 +189,12 @@ router.get('/queue', handle(async req => {
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
   const filter = status === 'all' ? {} : status === 'not-sent' ? { status: { $in: NOT_SENT } } : { status };
   const retryAfter = new Date(Date.now() - maxAgeMs(await savedSettings()));
-  const [rows, total] = await Promise.all([
+  const [rawRows, total] = await Promise.all([
     Queue.find(filter).sort({ createdAt: -1 }).skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)
-      .select('to email event application text media status attempts lastError sentAt createdAt broadcastRecipientId').lean(),
+      .select('channel to email event application subject text media status attempts lastError sentAt createdAt broadcastRecipientId emailDraftId reminderRunId finalMessageExpiryId').lean(),
     Queue.countDocuments(filter),
   ]);
+  const rows = await enrichQueueRecipients(rawRows);
   return {
     rows: rows.map(row => ({ ...row, canRetry: !row.broadcastRecipientId && row.status === 'failed' && row.createdAt > retryAfter })),
     total, page, pages: Math.ceil(total / PAGE_SIZE),
@@ -78,12 +205,13 @@ router.get('/queue', handle(async req => {
 // `stopped` says why nothing is leaving (no times then); `quietUntil` is set during quiet hours.
 router.get('/queue/upcoming', handle(async () => {
   const config = loadConfig();
-  const [state, rows, total] = await Promise.all([
+  const [state, rawRows, total] = await Promise.all([
     State.findById(STATE_ID).lean(),
     Queue.find({ status: { $in: WAITING } }).sort({ priority: 1, createdAt: 1 }).limit(UPCOMING_MAX)
-      .select('channel to email event application subject text media status priority broadcastRecipientId attempts lastError createdAt nextAttemptAt').lean(),
+      .select('channel to email event application subject text media status priority broadcastRecipientId emailDraftId reminderRunId finalMessageExpiryId attempts lastError createdAt nextAttemptAt').lean(),
     Queue.countDocuments({ status: { $in: WAITING } }),
   ]);
+  const rows = await enrichQueueRecipients(rawRows);
   const now = new Date();
   const rules = effectiveSettings(state?.settings);
   const stopped = stoppedReason(state, now);
@@ -130,7 +258,6 @@ router.post('/queue/cancel', handle(async req => {
     await EmailDraft.updateMany({ _id: { $in: emailDraftIds }, status: { $in: ['pending', 'queued'] } }, { $set: { status: 'cancelled', failure: 'Stopped by admin.' } }).catch(() => {});
   }
   if (runIds.length) {
-    const Run = require('../models/actionRuleRunModel');
     await Run.updateMany({ _id: { $in: runIds }, status: { $in: ['scheduled', 'queued'] } }, { $set: { status: 'cancelled', reason: 'Stopped by admin.' } }).catch(() => {});
   }
   if (broadcastRecipientIds.length) {
