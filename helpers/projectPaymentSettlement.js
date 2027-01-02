@@ -54,7 +54,8 @@ async function dueInvoice(order, input, session) {
     if (!installment || installment.paid || Number(installment.installmentNumber) !== Number(order.currentInstallment)) fail('Only the current unpaid installment can be paid');
     if (installment.progressThreshold != null && Number(order.projectProgress || 0) < Number(installment.progressThreshold)) fail('This installment is not due at the current project stage');
   } else if (number != null) fail('This project does not have installment payments');
-  if (!invoice) invoice = await Invoice.findOne({ orderId: order._id, invoiceType: 'project', installmentNumber: installment?.installmentNumber || null }).session(session);
+  if (!invoice) invoice = await Invoice.findOne({ orderId: order._id, invoiceType: 'project', installmentNumber: installment?.installmentNumber || null, status: { $in: ['unpaid', 'partially_paid', 'overdue'] } }).session(session)
+    || await Invoice.findOne({ orderId: order._id, invoiceType: 'project', installmentNumber: installment?.installmentNumber || null }).session(session);
   if (!invoice) invoice = await createProjectInvoice({
     customerId: order.userId, orderId: order._id,
     amount: installment ? installment.amount : getOrderTotal(order),

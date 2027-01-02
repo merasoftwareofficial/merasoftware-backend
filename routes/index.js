@@ -107,6 +107,7 @@ const adminCreateProjectOrderController = require('../controller/order/adminCrea
 const adminWebsiteOffersController = require('../controller/order/adminWebsiteOffers');
 const approveProjectOrderController = require('../controller/order/approveProjectOrder');
 const { cancelProjectOrder, getProjectCancellationPreview } = require('../controller/order/cancelProjectOrder');
+const { getSwitchPackagePreview, switchPackageOrder } = require('../controller/order/switchPackageOrder');
 const { resendProjectFinalInvoice } = require('../controller/invoice/projectFinalInvoiceController');
 const { viewInvoiceDocument, downloadInvoiceDocument } = require('../controller/invoice/invoiceDocumentController');
 const getCategoryBasePricesController = require('../controller/admin/getCategoryBasePrices');
@@ -268,6 +269,8 @@ router.post("/admin/projects/:orderId/record-installment", authToken, approvePro
 // need a reference id before anything is written.
 router.get("/admin/projects/:orderId/cancel-preview", authToken, getProjectCancellationPreview);
 router.post("/admin/projects/:orderId/cancel", authToken, cancelProjectOrder);
+router.get("/admin/orders/:orderId/switch-preview", authToken, getSwitchPackagePreview);
+router.post("/admin/orders/:orderId/switch-package", authToken, switchPackageOrder);
 // Complimentary Upgrades on a completed project: start (in_progress) and complete, preparing the review popup.
 const complimentaryUpgradeController = require('../controller/order/complimentaryUpgrade');
 router.post("/admin/projects/:orderId/complimentary-upgrades", authToken, complimentaryUpgradeController.startUpgradeController);

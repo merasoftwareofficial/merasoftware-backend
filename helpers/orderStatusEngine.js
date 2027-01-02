@@ -65,6 +65,7 @@
 // ── Vocabulary ────────────────────────────────────────────────────────────────────────────
 const STATUS = Object.freeze({
   CANCELLED: "cancelled",
+  SWITCHED: "switched",
   REJECTED: "rejected",
   PENDING_APPROVAL: "pending_approval",
   PAYMENT_DUE: "payment_due",
@@ -82,6 +83,7 @@ const PHASE = Object.freeze({
   DEVELOPMENT: "development",
   COMPLETED: "completed",
   CANCELLED: "cancelled",
+  SWITCHED: "switched",
   NOT_APPLICABLE: "not_applicable", // plans/services have no build phase
 });
 
@@ -90,6 +92,7 @@ const PHASE_LABEL = Object.freeze({
   [PHASE.DEVELOPMENT]: "Development",
   [PHASE.COMPLETED]: "Completed",
   [PHASE.CANCELLED]: "Cancelled",
+  [PHASE.SWITCHED]: "Switched",
   [PHASE.NOT_APPLICABLE]: "—",
 });
 
@@ -162,6 +165,7 @@ const isWorkComplete = (order) =>
 // cannot move off 'planning' during ordinary forward progress.
 const derivePhase = (order) => {
   if (order?.orderVisibility === "cancelled") return PHASE.CANCELLED;
+  if (order?.orderVisibility === "switched") return PHASE.SWITCHED;
   if (!isProjectOrder(order)) return PHASE.NOT_APPLICABLE;
   if (isWorkComplete(order)) return PHASE.COMPLETED;
   return getProgress(order) > 0 ? PHASE.DEVELOPMENT : PHASE.PLANNING;
@@ -182,6 +186,9 @@ const derivePhase = (order) => {
 const deriveProjectStatus = (order) => {
   if (order?.orderVisibility === "cancelled") {
     return { code: STATUS.CANCELLED, label: "Cancelled", tone: TONE.NEUTRAL };
+  }
+  if (order?.orderVisibility === "switched") {
+    return { code: STATUS.SWITCHED, label: "Switched", tone: TONE.NEUTRAL };
   }
   if (order?.orderVisibility === "payment-rejected") {
     return { code: STATUS.REJECTED, label: "Payment Rejected", tone: TONE.DANGER };
@@ -226,6 +233,9 @@ const derivePlanStatus = (order) => {
   if (order?.orderVisibility === "cancelled") {
     return { code: STATUS.CANCELLED, label: "Cancelled", tone: TONE.NEUTRAL };
   }
+  if (order?.orderVisibility === "switched") {
+    return { code: STATUS.SWITCHED, label: "Switched", tone: TONE.NEUTRAL };
+  }
   if (order?.orderVisibility === "payment-rejected") {
     return { code: STATUS.REJECTED, label: "Payment Rejected", tone: TONE.DANGER };
   }
@@ -254,6 +264,9 @@ const deriveServiceStatus = (order, now = Date.now()) => {
   const nowMs = +new Date(now);
   if (order?.orderVisibility === "cancelled" || order?.servicePlanStatus === "cancelled") {
     return { code: STATUS.CANCELLED, label: "Cancelled", tone: TONE.NEUTRAL };
+  }
+  if (order?.orderVisibility === "switched" || order?.servicePlanStatus === "switched") {
+    return { code: STATUS.SWITCHED, label: "Switched", tone: TONE.NEUTRAL };
   }
   if (order?.orderVisibility === "payment-rejected") {
     return { code: STATUS.REJECTED, label: "Payment Rejected", tone: TONE.DANGER };

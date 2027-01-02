@@ -100,7 +100,7 @@ const getOrderDetails = async (req, res) => {
         const earliestUnpaidInvoiceRead = invoiceModel
             .findOne(getDueUnpaidInvoiceFilter(order))
             .sort({ installmentNumber: 1, invoiceDate: 1 })
-            .select('amount status invoiceNumber installmentNumber')
+            .select('amount amountPaid status invoiceNumber installmentNumber')
             .lean()
             .exec();
 

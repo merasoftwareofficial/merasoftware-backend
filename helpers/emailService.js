@@ -96,6 +96,10 @@ const sendPaymentRejectionEmail = (user, transaction, order, rejectionReason) =>
 const sendProjectCancellationEmail = (user, order, refunds = [], cancellationReason = '') =>
   sendTemplatedEmail('sendProjectCancellationEmail', user, order, refunds, cancellationReason);
 
+/** Customer: package switched / migrated to a new package with advance credit summary. */
+const sendPackageSwitchedEmail = (user, summary = {}) =>
+  sendTemplatedEmail('sendPackageSwitchedEmail', user, summary);
+
 /** Customer: the admin opened a new project for them (adminCreateProjectOrder.js). */
 const sendProjectCreatedEmail = (user, order, invoice) =>
   sendTemplatedEmail('sendProjectCreatedEmail', user, order, invoice);
@@ -445,6 +449,7 @@ module.exports = {
   sendWalletRechargeConfirmationEmail,
   sendPaymentRejectionEmail,
   sendProjectCancellationEmail,
+  sendPackageSwitchedEmail,
   sendProjectCreatedEmail,
   sendWalletRechargeRejectionEmail,
   sendClientAccountCreatedEmail,

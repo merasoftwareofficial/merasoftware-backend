@@ -25,6 +25,7 @@ const events = [
   ['sendPaymentRejectionEmail', 'Payments', 'Payment rejected', 'Payment'],
   ['sendProjectCreatedEmail', 'Projects', 'Project created'],
   ['sendProjectCancellationEmail', 'Projects', 'Project cancelled'],
+  ['sendPackageSwitchedEmail', 'Projects', 'Package switched'],
   ['sendWalletRechargeRejectionEmail', 'Wallet', 'Wallet recharge rejected', 'Wallet recharge'],
   ['sendContactFormConfirmation', 'Website', 'Contact form received', 'Contact form'],
   ['sendContactRequestNotification', 'Website', 'Contact request (admin)', 'Contact form'],

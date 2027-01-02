@@ -15,7 +15,7 @@ async function assertUploadOrder(order, { fileCount, serviceOrderId, upgradeId =
     if (String(serviceOrderId || '') !== String(order._id)) reject('Selected service is required');
     if (s.capability !== 'upload_data' && s.serviceBehavior !== 'portal_access_control') reject('This service does not allow data upload');
     if (order.servicePlanStatus !== 'active') reject('This service is not active');
-    if (order.orderVisibility === 'cancelled' || order.orderVisibility === 'payment-rejected') reject('This service cannot accept uploads');
+    if (['cancelled', 'switched', 'payment-rejected'].includes(order.orderVisibility)) reject('This service cannot accept uploads');
     // Owner rule (plan.md decision 10): no upload until the payment is confirmed. A wallet-only
     // purchase is approved at once; any UPI part keeps the order pending until an admin approves it.
     if (order.orderVisibility === 'pending-approval') reject('This service is awaiting payment approval');

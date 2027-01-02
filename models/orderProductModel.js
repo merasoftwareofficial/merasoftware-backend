@@ -188,7 +188,7 @@ const complimentaryUpgradeSchema = new mongoose.Schema({
 const orderLifecycleEventSchema = new mongoose.Schema({
     eventType: {
         type: String,
-        enum: ['approved', 'rejected', 'cancelled', 'work_started', 'completed', 'reopened'],
+        enum: ['approved', 'rejected', 'cancelled', 'switched', 'work_started', 'completed', 'reopened'],
         required: true
     },
     occurredAt: {
@@ -616,7 +616,7 @@ const orderSchema = new mongoose.Schema({
         // 'cancelled' is a terminal state set by the admin cancel action. It is deliberately
         // NOT part of any approved/active allowlist, so every existing visibility check treats
         // a cancelled order as not-approved without needing to know the value exists.
-        enum: ['visible', 'approved', 'pending-approval', 'payment-rejected', 'hidden', 'cancelled'],
+        enum: ['visible', 'approved', 'pending-approval', 'payment-rejected', 'hidden', 'cancelled', 'switched'],
         default: 'visible'
     },
     rejectionReason: {
@@ -636,6 +636,20 @@ const orderSchema = new mongoose.Schema({
     },
     cancellationReason: {
         type: String,
+        default: null
+    },
+    switchedToOrderId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'orderProduct',
+        default: null
+    },
+    switchedFromOrderId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'orderProduct',
+        default: null
+    },
+    packageSwitchMeta: {
+        type: mongoose.Schema.Types.Mixed,
         default: null
     },
     // One entry per method the money actually came in through — a combined payment refunds
@@ -930,7 +944,7 @@ const orderSchema = new mongoose.Schema({
     },
     servicePlanStatus: {
         type: String,
-        enum: ['pending_activation', 'active', 'paused', 'expired', 'inactive', 'cancelled'],
+        enum: ['pending_activation', 'active', 'paused', 'expired', 'inactive', 'cancelled', 'switched'],
         default: 'active'
     },
     deactivationCountdown: {

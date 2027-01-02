@@ -20,20 +20,31 @@ const { validateExternalPaymentEvidence } = require("./paymentEvidence");
 //     admin sends it by hand and records their own reference id, which is what the customer
 //     is told so they can look the payment up on their side.
 
+const { externalRefundTotal } = require("./orderPaymentTotals");
+
 const getOrderTotal = (order) =>
   Number(order?.totalAmount || order?.totalPrice || order?.price || 0);
 
 // What this order actually received, grouped by the method it came in through. Mirrors
-// orderPaymentTotals.js's counting rules exactly — only 'completed' money counts, a
-// 'refund' subtracts, and 'deposit'/'renewal' never belong to this order's own price.
-const buildRefundBreakdown = async (orderId) => {
-  const transactions = await transactionModel
+// orderPaymentTotals.js's counting rules — only 'completed' money counts, a 'refund' and
+// recorded external refunds subtract, and 'deposit' never belongs to an order.
+const buildRefundBreakdown = async (orderId, { session = null, includeRenewals = false, order = null } = {}) => {
+  const txnQuery = transactionModel
     .find({ orderId })
-    .select("amount status type paymentMethod invoiceId transactionId")
+    .select("amount status type paymentMethod invoiceId transactionId paymentDetails")
     .lean();
+  if (session) txnQuery.session(session);
+  const transactions = await txnQuery;
+
+  let orderDoc = order;
+  if (!orderDoc && orderId) {
+    const orderQuery = orderProductModel.findById(orderId).select("refunds").lean();
+    if (session) orderQuery.session(session);
+    orderDoc = await orderQuery;
+  }
 
   const byMethod = new Map();
-  let alreadyRefunded = 0;
+  let alreadyRefunded = externalRefundTotal(orderDoc);
 
   for (const txn of transactions) {
     if (txn.status !== "completed") continue;
@@ -41,12 +52,19 @@ const buildRefundBreakdown = async (orderId) => {
     if (!(amount > 0)) continue;
 
     if (txn.type === "refund") {
-      alreadyRefunded += amount;
+      if (txn.paymentMethod !== "allocation" || txn.paymentDetails?.switchAllocation) {
+        alreadyRefunded += amount;
+      }
       continue;
     }
-    if (txn.type !== "payment") continue;
+    const isCountedPayment = txn.type === "payment" || (includeRenewals && txn.type === "renewal");
+    if (!isCountedPayment) continue;
+    if (txn.paymentMethod === "allocation" && !txn.paymentDetails?.switchAllocation) continue;
 
-    const method = txn.paymentMethod || "upi";
+    const method =
+      txn.paymentMethod === "allocation"
+        ? txn.paymentDetails?.sourceMethod || "wallet"
+        : txn.paymentMethod || "upi";
     byMethod.set(method, Number(byMethod.get(method) || 0) + amount);
   }
 
@@ -405,9 +423,121 @@ const refundOrderToSource = async ({
   return { refunds, refundTotal, breakdown, suggestion };
 };
 
+const executeRefundLegs = async ({
+  order,
+  payoutLegs,
+  referenceIds = {},
+  paymentDetailsByMethod = {},
+  transactionPrefix,
+  description,
+  session = null,
+}) => {
+  const validatedEvidenceByMethod = new Map();
+  for (const leg of payoutLegs) {
+    if (leg.method === "wallet") continue;
+    const validated = validateExternalPaymentEvidence({
+      paymentMethod: leg.method,
+      reference: referenceIds[leg.method],
+      details: paymentDetailsByMethod?.[leg.method] || {},
+    });
+    validatedEvidenceByMethod.set(leg.method, validated);
+  }
+
+  const refunds = [];
+  for (const leg of payoutLegs) {
+    if (leg.method === "wallet") {
+      const transaction = await refundWalletInstant({
+        userId: order.userId,
+        transactionId: `${transactionPrefix}-WALLET`,
+        amount: leg.amount,
+        description,
+        orderId: order._id,
+        session,
+      });
+      refunds.push({
+        method: "wallet",
+        amount: leg.amount,
+        transactionId: transaction.transactionId,
+        referenceId: null,
+        paymentDetails: null,
+        refundedAt: new Date(),
+      });
+      continue;
+    }
+
+    const evidence = validatedEvidenceByMethod.get(leg.method) || { reference: null, paymentDetails: null };
+    refunds.push({
+      method: leg.method,
+      amount: leg.amount,
+      transactionId: null,
+      referenceId: evidence.reference,
+      paymentDetails: evidence.paymentDetails,
+      refundedAt: new Date(),
+    });
+  }
+
+  return refunds;
+};
+
+// Refund excess balance on a package switch downgrade without cancelling/reopening paymentComplete.
+const refundExcessBalance = async ({
+  order,
+  amount,
+  referenceIds = {},
+  paymentDetailsByMethod = {},
+  refundMode = "wallet",
+  manualLegs = null,
+  refundReason = null,
+  transactionPrefix,
+  description = null,
+  includeRenewals = false,
+  session = null,
+}) => {
+  const requested = Number(amount || 0);
+  if (!(requested > 0)) return { refunds: [], refundTotal: 0 };
+
+  const breakdown = await buildRefundBreakdown(order._id, {
+    session,
+    includeRenewals,
+    order,
+  });
+  if (requested > breakdown.refundable) {
+    throw new Error(`Refund cannot exceed the amount received (${breakdown.refundable})`);
+  }
+
+  const effectiveMode = refundMode === "wallet" ? "manual" : refundMode;
+  const effectiveManualLegs = refundMode === "wallet" ? { wallet: requested } : manualLegs;
+  const payoutLegs = buildPayoutLegs({
+    legs: breakdown.legs,
+    refundable: breakdown.refundable,
+    requested,
+    mode: effectiveMode,
+    manualLegs: effectiveManualLegs,
+  });
+
+  const refunds = await executeRefundLegs({
+    order,
+    payoutLegs,
+    referenceIds,
+    paymentDetailsByMethod,
+    transactionPrefix,
+    description: description || `Excess balance refund from switched order ${order._id}`,
+    session,
+  });
+
+  const refundTotal = refunds.reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
+  const existingRefunds = Array.isArray(order.refunds) ? order.refunds : [];
+  order.refunds = [...existingRefunds, ...refunds];
+  order.refundTotal = Number(order.refundTotal || 0) + refundTotal;
+  order.refundMode = effectiveMode;
+  order.refundModeReason = String(refundReason || "").trim() || "Package switch downgrade";
+  return { refunds, refundTotal };
+};
+
 module.exports = {
   buildRefundBreakdown,
   buildRefundSuggestion,
   buildPayoutLegs,
   refundOrderToSource,
+  refundExcessBalance,
 };

@@ -790,6 +790,54 @@ const definitions = {
       };
     },
   },
+  sendPackageSwitchedEmail: {
+    subject: 'Package Switched: {{oldPackage}} → {{newPackage}}',
+    text: lines(
+      'Hello {{name}},', '',
+      'Your package has been switched as requested. Here is the updated summary:', '',
+      '## Switch Summary',
+      '**Previous Package:** {{oldPackage}}',
+      '**New Package:** {{newPackage}}',
+      '**New Package Total:** {{newTotal}}',
+      '**Advance Credited:** {{creditApplied}}',
+      '**Balance Due:** {{balanceDue}}',
+      '**Switched On:** {{switchedOn}}',
+      '**Note:** {{reason}}', '',
+      '{{refundTable}}', '',
+      'You can view the updated package and invoices in your client portal.', '',
+      ...SIGN_OFF,
+    ),
+    variables: {
+      name: detail('Customer name', 'Ravi Kumar'),
+      oldPackage: detail('Previous package', 'Starter Website'),
+      newPackage: detail('New package', 'Business Growth Package'),
+      newTotal: detail('New package total', '₹3,500'),
+      creditApplied: detail('Advance credited from old package', '₹699'),
+      balanceDue: detail('Remaining balance due', '₹2,801'),
+      switchedOn: detail('Switched on', '02 Jan 2027, 09:30 pm'),
+      reason: detail('Switch reason', 'Client requested package upgrade', 'Empty when no reason was given'),
+    },
+    blocks: {
+      refundTable: { label: 'Refund / Wallet details', hint: 'Shown only when a downgrade left excess money to refund or credit to wallet', sample: () => refundTable([{ method: 'wallet', amount: 1500 }]) },
+    },
+    build(user, summary = {}) {
+      if (!user?.email) return null;
+      return {
+        to: [user.email],
+        values: {
+          name: user.name || 'Customer',
+          oldPackage: summary.oldPackageName || 'Previous Package',
+          newPackage: summary.newPackageName || 'New Package',
+          newTotal: formatINR(summary.newTotalAmount),
+          creditApplied: formatINR(summary.creditApplied),
+          balanceDue: formatINR(summary.balanceDue),
+          switchedOn: formatIndiaDateTime(summary.switchedAt || Date.now()),
+          reason: summary.reason || '',
+        },
+        blocks: { refundTable: refundTable(summary.refunds || []) },
+      };
+    },
+  },
   sendProjectUpdateEmail: {
     subject: 'Project update: {{project}}',
     text: lines(

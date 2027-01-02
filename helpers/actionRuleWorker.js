@@ -185,10 +185,13 @@ function orderUploadStatus(order) {
   const state = getOrderState(order);
   if (
     state.code === STATUS.CANCELLED ||
+    state.code === STATUS.SWITCHED ||
     state.code === STATUS.COMPLETED ||
     order.orderVisibility === 'cancelled' ||
+    order.orderVisibility === 'switched' ||
     order.orderVisibility === 'payment-rejected' ||
     order.servicePlanStatus === 'cancelled' ||
+    order.servicePlanStatus === 'switched' ||
     order.servicePlanStatus === 'expired' ||
     (order.isServicePlan && order.servicePlanEndDate && new Date(order.servicePlanEndDate).getTime() <= Date.now()) ||
     order.planStatus === 'closed' ||

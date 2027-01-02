@@ -202,8 +202,8 @@ function buildLifecycleCountdownAlert({ order, rules = [], nowMs }) {
  */
 function buildPaymentDueAlert({ order, invoice, rules = [], hasPendingPayment = false, now = new Date() }) {
   if (!order) return null;
-  if (['cancelled', 'payment-rejected'].includes(order.orderVisibility)) return null;
-  if (order.servicePlanStatus === 'cancelled') return null;
+  if (['cancelled', 'switched', 'payment-rejected'].includes(order.orderVisibility)) return null;
+  if (['cancelled', 'switched'].includes(order.servicePlanStatus)) return null;
   if (hasPendingPayment) return null;
 
   const nowMs = new Date(now).getTime();

@@ -5,6 +5,7 @@ const getWalletHistory = async (req, res) => {
     const transactions = await transactionModel
       .find({
         userId: req.userId,
+        paymentMethod: { $ne: 'allocation' },
         $or: [
           { type: { $in: ['deposit', 'refund'] } },
           { paymentMethod: 'wallet' },

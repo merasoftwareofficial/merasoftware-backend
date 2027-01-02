@@ -20,6 +20,7 @@ const LIFECYCLE_EVENT = Object.freeze({
   APPROVED: "approved",
   REJECTED: "rejected",
   CANCELLED: "cancelled",
+  SWITCHED: "switched",
   WORK_STARTED: "work_started",
   COMPLETED: "completed",
   REOPENED: "reopened",
@@ -131,6 +132,17 @@ const logCancelled = (order, { actorId = null, actorType = ACTOR_TYPE.ADMIN, rea
     metadata,
   });
 
+const logSwitched = (order, { actorId = null, actorType = ACTOR_TYPE.ADMIN, reason = null, fromVisibility, metadata } = {}) =>
+  appendLifecycleEvent(order, {
+    eventType: LIFECYCLE_EVENT.SWITCHED,
+    actorId,
+    actorType,
+    reason,
+    fromVisibility,
+    toVisibility: "switched",
+    metadata,
+  });
+
 // Work started = the first time real progress is recorded. NOT the first node event: every
 // project timeline is initialised with an auto-created node at 0% (initializeProjectTimeline),
 // and that timestamp is the order's creation, not the day work began. Measured on live data,
@@ -222,6 +234,7 @@ module.exports = {
   logApproved,
   logRejected,
   logCancelled,
+  logSwitched,
   logWorkStarted,
   logCompleted,
   logReopened,

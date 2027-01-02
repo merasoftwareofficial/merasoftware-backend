@@ -4,7 +4,7 @@ const { createProjectInvoice, buildLineItemsFromOrder } = require('./paymentReco
 const { paymentDueDate } = require('./offerPaymentPolicy');
 // Materialise only the installment that is due, never a summary or a future bill.
 async function ensureOfferProjectInvoices() {
-  const orders = await Order.find({ isWebsiteProject: true, isPartialPayment: true, paymentPolicy: { $ne: null }, orderVisibility: { $nin: ['cancelled', 'payment-rejected'] } });
+  const orders = await Order.find({ isWebsiteProject: true, isPartialPayment: true, paymentPolicy: { $ne: null }, orderVisibility: { $nin: ['cancelled', 'switched', 'payment-rejected'] } });
   for (const order of orders) {
     // The one due rule (projectDuePayment.js).
     const target = require('./projectDuePayment').dueInstallment(order);

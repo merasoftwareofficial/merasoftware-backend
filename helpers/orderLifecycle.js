@@ -13,7 +13,7 @@
 
 const { logApproved, ACTOR_TYPE } = require("./orderLifecycleLog");
 
-const TERMINAL_VISIBILITIES = new Set(["cancelled"]);
+const TERMINAL_VISIBILITIES = new Set(["cancelled", "switched"]);
 
 // Can this order still be moved to `approved` by a payment settling against it?
 const canApproveOrder = (order) => !TERMINAL_VISIBILITIES.has(order?.orderVisibility);
@@ -46,11 +46,13 @@ const markOrderApproved = (order, { actorId = null, actorType = ACTOR_TYPE.SYSTE
 };
 
 // Is this order closed to new money and new work? Used by payment surfaces to refuse
-// starting a payment against something that has already been settled and refunded.
-const isOrderCancelled = (order) => order?.orderVisibility === "cancelled";
+// starting a payment against something that has already been settled, refunded, or switched.
+const isOrderCancelled = (order) => TERMINAL_VISIBILITIES.has(order?.orderVisibility);
+const isOrderSwitched = (order) => order?.orderVisibility === "switched";
 
 module.exports = {
   canApproveOrder,
   markOrderApproved,
   isOrderCancelled,
+  isOrderSwitched,
 };

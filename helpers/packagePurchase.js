@@ -31,7 +31,7 @@ const DEFAULT_STARTING_NODE_TITLE = 'Project Started';
 // One rule for the purchase, the "Proceed to pay" start request and the page that asks before paying.
 // A monthly package runs as a plan (packagePlanOrder.js): running = its plan is active, paused for a bill, or waiting.
 const RUNNING_PLAN = ['active', 'paused', 'pending_activation'];
-const ACTIVE_PACKAGE_ORDER = idMatch => ({ orderVisibility: { $nin: ['cancelled', 'payment-rejected'] }, $or: [
+const ACTIVE_PACKAGE_ORDER = idMatch => ({ orderVisibility: { $nin: ['cancelled', 'switched', 'payment-rejected'] }, $or: [
   { 'projectSnapshot.salesAgreement.package.id': idMatch, status: { $ne: 'completed' } },
   { 'salesPackage.package.id': idMatch, isServicePlan: true, servicePlanStatus: { $in: RUNNING_PLAN } }] });
 const { packageIdOf } = require('./packagePlanOrder');
