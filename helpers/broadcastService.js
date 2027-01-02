@@ -334,7 +334,7 @@ async function autoPublishOffer(input, userId) {
   try {
     const result = await submit({
       version: 2,
-      audience: ['leads:OfferSubscription'],
+      audience: ['leads:OfferSubscription', 'clients:OfferSubscription'],
       origin: 'template',
       templateId: String(template._id),
       channel: settings.channel,

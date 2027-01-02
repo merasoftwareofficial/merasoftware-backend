@@ -185,7 +185,7 @@ const convertLeadController = async (req, res) => {
         if (!current || current.deletedAt || current.convertedToUserId
           || !isUpgradeableMember(account) || account.isActive === false || current.email !== account.email
           || current.email !== cleanEmail || current.phone !== lead.phone) throw new Error('Lead or linked account changed. Refresh before converting.');
-        const upgraded = await upgradeMemberToClient(account, { phone: cleanPhone, session });
+        const upgraded = await upgradeMemberToClient(account, { name: lead.name, phone: cleanPhone, session });
         current.convertedToUserId = upgraded._id;
         current.status = CONTACTED;
         await current.save({ session });
@@ -206,7 +206,7 @@ const convertLeadController = async (req, res) => {
         }
         const own = await leadModel.findOne({ reservationUserId: account._id, _id: { $ne: current._id } }).session(session);
         if (own) throw new Error('This website account already has a lead. Open that lead instead.');
-        const upgraded = await upgradeMemberToClient(account, { phone: cleanPhone, session });
+        const upgraded = await upgradeMemberToClient(account, { name: lead.name, phone: cleanPhone, session });
         current.convertedToUserId = upgraded._id;
         current.status = CONTACTED;
         if (current.email !== upgraded.email) current.followUps.push({ note: `Converted into the website account ${upgraded.email} (same phone). Earlier email: ${current.email}`, badge: CONTACTED, date: new Date(), createdAt: new Date(), createdBy: req.userId });
@@ -216,7 +216,7 @@ const convertLeadController = async (req, res) => {
       });
     } else {
       clientUser = memberToUpgrade
-        ? await upgradeMemberToClient(memberToUpgrade, { phone: cleanPhone })
+        ? await upgradeMemberToClient(memberToUpgrade, { name: lead.name, phone: cleanPhone })
         : await createClientAccount({ name: lead.name, email: cleanEmail, phone: cleanPhone });
       lead.convertedToUserId = clientUser._id;
       lead.status = CONTACTED;

@@ -22,13 +22,23 @@ async function addNote(lead, note, session) {
 
 /**
  * The person's lead takes the account: restored from Trash, Inquiry → Contacted, Dead (or Negative in its final
- * message) → Contacted, Wrong stays Wrong. A name the person typed replaces one guessed from WhatsApp.
+ * message) → Contacted, Wrong stays Wrong. When the person signs up with their own name, it replaces an older
+ * saved/guessed lead name (keeping the earlier confirmed name in a timeline note).
  */
 async function takeOver(lead, user, { session }) {
   if (lead.deletedAt) lead.set({ deletedAt: null, deletedBy: null });
   if (lead.status === INQUIRY) lead.set({ status: CONTACTED });
   else if (await isReturning(lead, { session })) await revive(lead, { name: user.name, email: user.email }, { session });
-  if (!hasConfirmedName(lead) && user.name) lead.set({ name: user.name, nameFromWhatsapp: false });
+  const signupName = String(user.name || '').trim();
+  if (signupName) {
+    const earlierName = String(lead.name || '').trim();
+    if (hasConfirmedName(lead) && earlierName && earlierName.toLowerCase() !== signupName.toLowerCase()) {
+      lead.followUps.push(line(`Signed up on website. Earlier saved name: ${earlierName}`, lead.status));
+    }
+    if (earlierName !== signupName || lead.nameFromWhatsapp) {
+      lead.set({ name: signupName, nameFromWhatsapp: false });
+    }
+  }
 }
 
 /** Signup rule table, cases 3-7 (signup.md §3.6), on the caller's session. Returns { lead, created, phoneChanged }. */

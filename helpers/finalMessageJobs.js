@@ -116,7 +116,7 @@ async function closeRow(row) {
       // Mongo retry the transaction, which then sees the reply and cannot close.
       const claimed = await FinalMessage.updateOne({ ...rowGuard(row), 'outboundChecks.0': { $exists: false }, $or: [{ lastReplyAt: null }, { lastReplyAt: { $lt: row.sentAt } }] }, { $set: { status: 'dead' } }, { session });
       if (!claimed.modifiedCount) return;
-      const changed = await Lead.updateOne({ _id: row.leadId, deletedAt: null, convertedToUserId: row.clientId, status: NEGATIVE, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { status: DEAD }, $push: { followUps: timelineEntry(`No reply to the final message in ${row.hours} hours. Client category moved to Dead.`, DEAD) } }, { session });
+      const changed = await Lead.updateOne({ _id: row.leadId, deletedAt: null, convertedToUserId: row.clientId, status: NEGATIVE, clientBehaviourRevision: row.behaviourRevision ? row.behaviourRevision : { $in: [null, 0] } }, { $set: { status: DEAD }, $push: { followUps: timelineEntry(`No reply to the final message in ${row.hours} hours. Client category moved to Not Interested.`, DEAD) } }, { session });
       if (!changed.modifiedCount) throw new Error('Client changed while the final message was closing.');
     });
     return;
@@ -129,7 +129,7 @@ async function closeRow(row) {
     if (!claimed.modifiedCount) return;
     for (const lead of leads) {
       const changed = await Lead.updateOne({ _id: lead._id, status: NEGATIVE },
-        { $set: { status: DEAD }, $push: { followUps: timelineEntry(`No reply to the final message in ${row.hours} hours. Moved to Dead.`, DEAD) } }, { session });
+        { $set: { status: DEAD }, $push: { followUps: timelineEntry(`No reply to the final message in ${row.hours} hours. Moved to Not Interested.`, DEAD) } }, { session });
       if (String(lead._id) === String(row.leadId) && !changed.modifiedCount) throw new Error('Lead changed while its countdown was closing.');
     }
   });

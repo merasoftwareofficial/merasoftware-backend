@@ -46,8 +46,12 @@ const createClientAccount = async ({ name, email, phone }) => {
 // role, posts, comments — stays linked. Sign-up never verifies the email, so
 // whoever chose this member's password may not be the client: the password is
 // reset to the default, exactly as for a new client account.
-const upgradeMemberToClient = async (user, { phone, session }) => {
+const upgradeMemberToClient = async (user, { name, phone, session }) => {
   user.roles = ["customer"];
+  const cleanName = String(name || "").trim();
+  if (cleanName) {
+    user.name = cleanName;
+  }
   if (!user.phone && phone) {
     user.phone = phone;
   }

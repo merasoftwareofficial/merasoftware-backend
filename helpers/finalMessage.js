@@ -216,15 +216,15 @@ async function saveIgnored(list) {
 
 const lineWith = (note, status, userId) => ({ note, badge: status, date: new Date(), createdAt: new Date(), createdBy: userId });
 const CHOICES = {
-  interested: { status: CONTACTED, note: 'Reply reviewed: interested. Moved to Neutral.' },
-  dead: { status: DEAD, note: 'Reply reviewed: moved to Dead.' },
+  interested: { status: CONTACTED, note: 'Reply reviewed: interested. Moved to Ongoing.' },
+  dead: { status: DEAD, note: 'Reply reviewed: moved to Not Interested.' },
   keep: { status: NEGATIVE, note: 'Reply reviewed: kept in Negative.' },
 };
 
 /** The admin's answer to a real reply. Changes only the lead's stage and timeline: nothing is sent, and nothing enters the queue. */
 async function decideReply(id, choice, userId) {
   const chosen = Object.prototype.hasOwnProperty.call(CHOICES, choice) ? CHOICES[choice] : null;
-  if (!chosen) fail('Choose Interested, Mark Dead or Keep Negative.');
+  if (!chosen) fail('Choose Interested, Mark Not Interested or Keep Negative.');
   const row = await FinalMessage.findOne({ _id: id, status: 'replied', decision: null }).lean();
   if (!row) fail('This reply has already been decided.', 409);
   const lead = await Lead.findById(row.leadId).lean();

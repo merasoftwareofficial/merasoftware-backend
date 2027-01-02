@@ -1,17 +1,18 @@
 // Single Source of Truth (SSOT) for Lead & Client categories.
 // Identity (Lead vs Client) is determined solely by `lead.convertedToUserId != null`.
 // Both Leads and Clients share the same `lead.status` category field.
-const INQUIRY = "Inquiry"; // system-only: WhatsApp Auto Reply or unnamed Dead comeback
-const CONTACTED = "Contacted"; // displayed as "Neutral" (default for both Leads and Clients)
+const INQUIRY = "Inquiry"; // system-only: WhatsApp Auto Reply or unnamed Not Interested comeback
+const CONTACTED = "Contacted"; // displayed as "Ongoing" (default for both Leads and Clients)
 const RESERVATION = "Reservation"; // system-only: active website offer reservation; expires to NotNow
-const OFFER_SUBSCRIPTION = "OfferSubscription"; // set on offer opt-in / subscribe
+const OFFER_SUBSCRIPTION = "OfferSubscription"; // displayed as "Subscribed"; set on offer subscription
 const NO_ANSWER = "NoAnswer"; // displayed as "No Answer"; call rang, not picked up
 const UNREACHABLE = "Unreachable"; // displayed as "Unavailable"; switched off / out of network / service off
 const NOT_NOW = "NotNow"; // displayed as "Not Now"; non-marketable for Clients
-const NOT_INTERESTED = "NotInterested"; // displayed as "Not Interested"; lead declined without 24h Negative->Dead
-const NEGATIVE = "Negative"; // triggers Final Message countdown -> Dead on no reply
+const NOT_INTERESTED = "NotInterested"; // displayed as "Defaulter"; migrated existing leads to Dead before renaming Dead
+const INCAPABLE = "Incapable"; // displayed as "Incapable"; unable to take on the client's or lead's work
+const NEGATIVE = "Negative"; // triggers Final Message countdown -> Dead ("Not Interested") on no reply
 const UNSUBSCRIBED = "Unsubscribed"; // opt-out (STOP / unsubscribe link); marketing blocked
-const DEAD = "Dead"; // Final Message end-state or admin choice; number hard-blocked
+const DEAD = "Dead"; // displayed as "Not Interested"; Final Message end-state or admin choice; number hard-blocked
 const WRONG = "Wrong"; // Leads-only: displayed as "Mismatched"; wrong person / number mismatch; number hard-blocked
 
 // Per-offer purchase stage only (offerTargetModel.stage) and historical timeline badges.
@@ -20,10 +21,10 @@ const PROPOSAL_SENT = "Proposal Sent"; // permanent flag (proposalSentAt) + hist
 const HISTORICAL_BADGES = [WON, PROPOSAL_SENT, "Positive", "Active", "Lazy", "Tough", "Unhappy"];
 
 // Active unified categories stored on `lead.status`.
-const LEAD_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW, NOT_INTERESTED, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const LEAD_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW, NOT_INTERESTED, INCAPABLE, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
 const LEAD_CATEGORIES = LEAD_STATUSES;
-const SELECTABLE_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW, NOT_INTERESTED, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
-const CLIENT_CATEGORIES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW, NEGATIVE, UNSUBSCRIBED, DEAD];
+const SELECTABLE_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW, NOT_INTERESTED, INCAPABLE, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const CLIENT_CATEGORIES = [CONTACTED, OFFER_SUBSCRIPTION, NOT_NOW, NOT_INTERESTED, INCAPABLE, NEGATIVE, UNSUBSCRIBED, DEAD];
 const SELECTABLE_CLIENT_CATEGORIES = CLIENT_CATEGORIES;
 const FOLLOW_UP_BADGES = [...LEAD_STATUSES, ...HISTORICAL_BADGES];
 
@@ -35,12 +36,12 @@ const NEW_LEAD_WELCOME_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION];
 // A new request merges into an existing open lead in one of these categories.
 const OPEN_LEAD_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW];
 // Categories where a confirmed name is optional.
-const NAME_OPTIONAL_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW, NOT_INTERESTED, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
+const NAME_OPTIONAL_STATUSES = [INQUIRY, CONTACTED, RESERVATION, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, NOT_NOW, NOT_INTERESTED, INCAPABLE, NEGATIVE, UNSUBSCRIBED, DEAD, WRONG];
 // Broadcast's Proposal Sent group: proposalSentAt + one of these open categories.
 const PROPOSAL_GROUP_STATUSES = [CONTACTED, OFFER_SUBSCRIPTION];
-// Never marketed to (helpers/leadContactBlock.js).
+// Never marketed to in general 1-to-1 / auto-marketing (helpers/leadContactBlock.js).
 const NO_MARKETING_STATUSES = [UNSUBSCRIBED, DEAD, WRONG];
-// Client categories eligible for Broadcast marketing.
+// Client categories eligible for general auto-marketing.
 const MARKETABLE_CLIENT_CATEGORIES = [null, CONTACTED, OFFER_SUBSCRIPTION];
 
 // Per-offer stages (models/offerTargetModel.js).
@@ -49,22 +50,23 @@ const SELECTABLE_OFFER_STAGES = [CONTACTED, NEGATIVE];
 
 const CATEGORY_META = {
   [INQUIRY]: { label: "Inquiry", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
-  [CONTACTED]: { label: "Neutral", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
+  [CONTACTED]: { label: "Ongoing", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
   [RESERVATION]: { label: "Reservation", tone: "pending", systemOnly: true, leadOnly: true, marketable: true },
   [OFFER_SUBSCRIPTION]: { label: "Subscribed", tone: "pending", systemOnly: false, leadOnly: false, marketable: true },
   [NO_ANSWER]: { label: "No Answer", tone: "pending", systemOnly: false, leadOnly: true, marketable: true },
   [UNREACHABLE]: { label: "Unavailable", tone: "pending", systemOnly: false, leadOnly: true, marketable: true },
   [NOT_NOW]: { label: "Not Now", tone: "pending", systemOnly: false, leadOnly: false, marketable: false },
-  [NOT_INTERESTED]: { label: "Not Interested", tone: "neutral", systemOnly: false, leadOnly: true, marketable: false },
+  [NOT_INTERESTED]: { label: "Defaulter", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
+  [INCAPABLE]: { label: "Incapable", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
   [NEGATIVE]: { label: "Negative", tone: "error", systemOnly: false, leadOnly: false, marketable: false },
   [UNSUBSCRIBED]: { label: "Unsubscribed", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
-  [DEAD]: { label: "Dead", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
+  [DEAD]: { label: "Not Interested", tone: "neutral", systemOnly: false, leadOnly: false, marketable: false },
   [WRONG]: { label: "Mismatched", tone: "neutral", systemOnly: false, leadOnly: true, marketable: false },
   [WON]: { label: "Matured", tone: "success", systemOnly: true, leadOnly: false, marketable: false },
   [PROPOSAL_SENT]: { label: "Proposal Sent", tone: "pending", systemOnly: true, leadOnly: false, marketable: false },
 };
 
-const leadStatusLabel = (status) => CATEGORY_META[status]?.label || status || "Neutral";
+const leadStatusLabel = (status) => CATEGORY_META[status]?.label || status || "Ongoing";
 const toOption = (value) => ({
   value,
   label: leadStatusLabel(value),
@@ -104,12 +106,12 @@ const referredLeadStatus = (leadOrStatus, isClient = false) => {
     ? leadOrStatus.status
     : leadOrStatus;
   if (converted || status === WON) return "Matured";
-  if ([NOT_INTERESTED, NEGATIVE, DEAD, WRONG].includes(status)) return "Closed";
+  if ([NOT_INTERESTED, INCAPABLE, NEGATIVE, DEAD, WRONG].includes(status)) return "Closed";
   return "In progress";
 };
 
 module.exports = {
-  INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, UNSUBSCRIBED, CONTACTED, NOT_NOW, NOT_INTERESTED, NEGATIVE, DEAD, WRONG, WON, PROPOSAL_SENT,
+  INQUIRY, RESERVATION, OFFER_SUBSCRIPTION, NO_ANSWER, UNREACHABLE, UNSUBSCRIBED, CONTACTED, NOT_NOW, NOT_INTERESTED, INCAPABLE, NEGATIVE, DEAD, WRONG, WON, PROPOSAL_SENT,
   LEAD_CATEGORIES, LEAD_STATUSES, SELECTABLE_LEAD_STATUSES, CLIENT_CATEGORIES, SELECTABLE_CLIENT_CATEGORIES,
   FOLLOW_UP_BADGES, DEFAULT_LEAD_STATUS, DEFAULT_CLIENT_CATEGORY, NEW_LEAD_WELCOME_STATUSES, OPEN_LEAD_STATUSES, NAME_OPTIONAL_STATUSES,
   PROPOSAL_GROUP_STATUSES, NO_MARKETING_STATUSES, MARKETABLE_CLIENT_CATEGORIES,

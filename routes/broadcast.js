@@ -49,7 +49,7 @@ router.use((req, res, next) => {
 router.get('/audiences', handle(async req => {
   const channel = req.query.channel || 'whatsapp';
   require('../helpers/reviewDelivery').channelsFor(channel);
-  const blocks = await require('../helpers/leadContactBlock').contactBlocks();
+  const blocks = await require('../helpers/leadContactBlock').campaignOptOutBlocks();
   const summarize = counts => ({
     count: counts.count, total: counts.total, excluded: counts.excluded,
     whatsappCount: counts.recipients.filter(row => row.channel !== 'email').length,

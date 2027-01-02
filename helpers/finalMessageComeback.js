@@ -67,7 +67,7 @@ async function comeBackIfWrote(row) {
     await FinalMessage.updateOne({ _id: row._id, draftId: row.draftId, status: 'dead' }, { $set: { status: 'stopped', stoppedAt: now, stopReason: reason, stopSource: 'status-change' } });
     return false;
   }
-  const note = to => `Wrote on WhatsApp after the closure message: ${message.text}\nCame back from Dead to ${leadStatusLabel(to)}.`;
+  const note = to => `Wrote on WhatsApp after the closure message: ${message.text}\nCame back from Not Interested to ${leadStatusLabel(to)}.`;
   return mongoose.connection.transaction(async session => {
     const claimed = await FinalMessage.updateOne({ _id: row._id, draftId: row.draftId, status: 'dead' },
       { $set: { status: 'stopped', stoppedAt: now, stopReason: CAME_BACK, stopSource: 'came-back', cameBackAt: message.at, cameBackText: message.text } }, { session });

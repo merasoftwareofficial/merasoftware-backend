@@ -1492,13 +1492,13 @@ async function executeSystemActions(run, check, values, render, now = new Date()
           : [UNSUBSCRIBED, DEAD, NEGATIVE, WRONG].includes(targetLead.status);
         if (optedOut) {
           summary.push('Offer subscription skipped (opted out)');
-        } else if (targetLead.offerSubscribedAt) {
+        } else if (targetLead.status === OFFER_SUBSCRIPTION) {
           summary.push('Already subscribed to Offer Updates');
         } else {
-          const nextStatus = !isClientLead ? OFFER_SUBSCRIPTION : targetLead.status;
+          const nextStatus = OFFER_SUBSCRIPTION;
           const setFields = {
             offerSubscribedAt: now,
-            ...(!isClientLead ? { status: OFFER_SUBSCRIPTION } : {}),
+            status: OFFER_SUBSCRIPTION,
           };
           await Lead.updateOne(
             { _id: targetLead._id },

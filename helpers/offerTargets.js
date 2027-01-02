@@ -186,9 +186,7 @@ async function setBehaviour(leadId, value, actor, { note, attachment } = {}) {
       status: value,
       ...(value === OFFER_SUBSCRIPTION
         ? { offerSubscribedAt: lead.offerSubscribedAt || new Date() }
-        : value === UNSUBSCRIBED
-          ? { offerSubscribedAt: null }
-          : {}),
+        : { offerSubscribedAt: null }),
     },
     $inc: { clientBehaviourRevision: 1 },
     $push: { followUps: entry },

@@ -165,7 +165,7 @@ async function clearClientDead(filter, { preserveFinalReply = false } = {}) {
   await leadModel.updateMany({ ...filter, _id: { $in: eligibleIds }, status: DEAD }, {
     $set: { status: CONTACTED },
     $inc: { clientBehaviourRevision: 1 },
-    $push: { followUps: { note: "Client wrote to us. Category: Dead to Neutral.", badge: CONTACTED, date: now, createdAt: now } },
+    $push: { followUps: { note: "Client wrote to us. Category: Not Interested to Ongoing.", badge: CONTACTED, date: now, createdAt: now } },
   });
   await FinalMessage.updateMany({ leadId: { $in: eligibleIds }, subjectKind: 'client', status: { $in: ['waiting', 'dead'] } }, { $set: { status: 'stopped' } });
 }

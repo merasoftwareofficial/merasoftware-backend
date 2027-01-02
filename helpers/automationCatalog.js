@@ -243,9 +243,9 @@ function buildSystemActionCatalog() {
     },
     {
       key: 'offer.subscribe',
-      label: 'Add Client / Lead to Offer Subscription',
+      label: 'Add Client or Lead to Subscribed',
       group: 'Leads & CRM',
-      description: 'Adds the client (keeping Won status) or lead to Offer Subscription by setting offerSubscribedAt, so they receive future Offer Campaigns. Skips anyone already subscribed or opted out.',
+      description: 'Moves the client or lead to the Subscribed stage so they receive future Offer Campaigns. Skips anyone already subscribed or opted out.',
       entityTypes: ['*'],
       usableIn: ['escalation', 'stage_start'],
       controls: [],

@@ -71,8 +71,18 @@ async function ensureWonLead(user, createdBy) {
   }
   open.convertedToUserId = user._id;
   open.status = CONTACTED;
-  // An Inquiry or Negative lead may have none (or only a WhatsApp guess), and Won needs one.
-  if (!hasConfirmedName(open)) { open.name = user.name || user.email || open.name; open.nameFromWhatsapp = false; }
+  const accountName = String(user.name || "").trim();
+  const earlierName = String(open.name || "").trim();
+  if (accountName && (!hasConfirmedName(open) || earlierName.toLowerCase() !== accountName.toLowerCase())) {
+    if (hasConfirmedName(open) && earlierName) {
+      open.followUps.push({ note: `Client account linked. Earlier saved name: ${earlierName}`, badge: open.status, date: new Date(), createdAt: new Date() });
+    }
+    open.name = accountName;
+    open.nameFromWhatsapp = false;
+  } else if (!hasConfirmedName(open)) {
+    open.name = user.email || open.name;
+    open.nameFromWhatsapp = false;
+  }
   return open.save();
 }
 

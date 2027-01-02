@@ -5,7 +5,7 @@ const userModel = require("../../models/userModel");
 const GoogleDriveService = require("../../helpers/googleDriveService");
 const { isAccountEmail } = require("../../helpers/emailValidator");
 const offerTargetModel = require("../../models/offerTargetModel");
-const { CONTACTED, INQUIRY, NEGATIVE, NOT_NOW, OFFER_SUBSCRIPTION, UNSUBSCRIBED, WON, WRONG, DEAD, NAME_OPTIONAL_STATUSES, SELECTABLE_LEAD_STATUSES: ALLOWED_STATUSES, SELECTABLE_OFFER_STAGES, CLIENT_CATEGORIES, DEFAULT_CLIENT_CATEGORY, MARKETABLE_CLIENT_CATEGORIES, leadStatusLabel } = require("../../helpers/leadStatuses");
+const { CONTACTED, INQUIRY, NEGATIVE, NOT_NOW, OFFER_SUBSCRIPTION, UNSUBSCRIBED, WON, WRONG, DEAD, NAME_OPTIONAL_STATUSES, SELECTABLE_LEAD_STATUSES: ALLOWED_STATUSES, SELECTABLE_OFFER_STAGES, CLIENT_CATEGORIES, DEFAULT_CLIENT_CATEGORY, leadStatusLabel } = require("../../helpers/leadStatuses");
 const { changeClientStatus } = require("../../helpers/clientStatus");
 const { reconcileCycle } = require("../../helpers/finalMessageCycle");
 const { clientStartReadiness } = require("../../helpers/clientFinalMessageReadiness");
@@ -76,33 +76,11 @@ const updateLeadController = async (req, res) => {
     if (action === "setOfferSubscription") {
       const subscribed = req.body.subscribed === true || req.body.subscribed === "true";
       if (subscribed) {
-        if (isClientLead) {
-          const currentCategory = lead.status || DEFAULT_CLIENT_CATEGORY;
-          if (currentCategory === UNSUBSCRIBED) {
-            lead.status = DEFAULT_CLIENT_CATEGORY;
-          } else if (!MARKETABLE_CLIENT_CATEGORIES.includes(currentCategory)) {
-            return res.status(409).json({
-              message: `This client is currently ${leadStatusLabel(currentCategory)}. Change their category to Neutral first before adding to Offer Subscription.`,
-              error: true,
-              success: false,
-            });
-          }
-        } else {
-          if ([NEGATIVE, DEAD, WRONG].includes(lead.status)) {
-            return res.status(409).json({
-              message: `This lead is currently ${leadStatusLabel(lead.status)}. Change their category to Neutral first before adding to Offer Subscription.`,
-              error: true,
-              success: false,
-            });
-          }
-          if (lead.status === UNSUBSCRIBED) {
-            lead.status = OFFER_SUBSCRIPTION;
-          }
-        }
+        lead.status = OFFER_SUBSCRIPTION;
         lead.offerSubscribedAt = lead.offerSubscribedAt || new Date();
         lead.followUps.push({
-          note: "Added to Offer Subscription by admin",
-          badge: lead.status || DEFAULT_CLIENT_CATEGORY,
+          note: "Moved to Subscribed by administrator",
+          badge: OFFER_SUBSCRIPTION,
           date: new Date(),
           createdBy: req.userId,
           createdAt: new Date(),
@@ -113,7 +91,7 @@ const updateLeadController = async (req, res) => {
           lead.status = isClientLead ? DEFAULT_CLIENT_CATEGORY : (String(lead.name || "").trim() ? CONTACTED : INQUIRY);
         }
         lead.followUps.push({
-          note: "Removed from Offer Subscription by admin",
+          note: "Removed from Subscribed by administrator",
           badge: lead.status || DEFAULT_CLIENT_CATEGORY,
           date: new Date(),
           createdBy: req.userId,
@@ -123,7 +101,7 @@ const updateLeadController = async (req, res) => {
       const savedLead = await lead.save();
       await reconcileCycle(lead._id, { actor: req.userId });
       return res.json({
-        message: subscribed ? "Added to Offer Subscription" : "Removed from Offer Subscription",
+        message: subscribed ? "Moved to Subscribed" : "Removed from Subscribed",
         data: savedLead,
         success: true,
         error: false,
@@ -172,14 +150,17 @@ const updateLeadController = async (req, res) => {
         if (badge === WRONG && await isClientPerson(lead)) return res.status(400).json(NOT_FOR_CLIENT);
       }
 
-      const note = (req.body.note || "").trim();
-      if (!note) {
+      const rawNote = (req.body.note || "").trim();
+      const beforeStage = target ? target.stage : clientFollowUp ? clientBefore : lead.status;
+      const stageChanged = badge !== beforeStage;
+      if (!rawNote && !stageChanged) {
         return res.status(400).json({
-          message: "Please provide a follow-up note",
+          message: "Please provide a follow-up note or choose a new stage",
           error: true,
           success: false,
         });
       }
+      const note = rawNote || `${clientFollowUp ? "Category" : "Stage"} changed from ${leadStatusLabel(beforeStage)} to ${leadStatusLabel(badge)}.`;
 
       // Checked before the file uploads: a client entering Negative must be able to get the final message.
       if (clientFollowUp && badge === NEGATIVE && clientBefore !== NEGATIVE) {
@@ -237,8 +218,7 @@ const updateLeadController = async (req, res) => {
       if (target) target.stage = badge;
       else if (!clientFollowUp) {
         lead.status = badge;
-        if (badge === OFFER_SUBSCRIPTION) lead.offerSubscribedAt = lead.offerSubscribedAt || new Date();
-        else if (badge === UNSUBSCRIBED) lead.offerSubscribedAt = null;
+        lead.offerSubscribedAt = badge === OFFER_SUBSCRIPTION ? (lead.offerSubscribedAt || new Date()) : null;
       }
 
       const savedLead = await lead.save();
@@ -303,14 +283,17 @@ const updateLeadController = async (req, res) => {
         if (badgeChanged && badge === WRONG && await isClientPerson(lead)) return res.status(400).json(NOT_FOR_CLIENT);
       }
 
-      const note = (req.body.note || "").trim();
-      if (!note) {
+      const rawNote = (req.body.note || "").trim();
+      const beforeStage = target ? target.stage : clientFollowUp ? clientBefore : lead.status;
+      const stageChanged = badge !== beforeStage;
+      if (!rawNote && !stageChanged) {
         return res.status(400).json({
-          message: "Please provide a follow-up note",
+          message: "Please provide a follow-up note or choose a new stage",
           error: true,
           success: false,
         });
       }
+      const note = rawNote || `${clientFollowUp ? "Category" : "Stage"} changed from ${leadStatusLabel(beforeStage)} to ${leadStatusLabel(badge)}.`;
 
       followUp.badge = badge;
       followUp.note = note;
@@ -321,7 +304,10 @@ const updateLeadController = async (req, res) => {
       )[0];
       const isLatest = badgeChanged && latestFollowUp && String(latestFollowUp._id) === String(followUp._id);
       if (target && isLatest) target.stage = badge;
-      else if (!followUp.offerSlug && !isClientLead && isLatest) lead.status = badge;
+      else if (!followUp.offerSlug && !isClientLead && isLatest) {
+        lead.status = badge;
+        lead.offerSubscribedAt = badge === OFFER_SUBSCRIPTION ? (lead.offerSubscribedAt || new Date()) : null;
+      }
 
       const savedLead = await lead.save();
       if (target && isLatest) await target.save();

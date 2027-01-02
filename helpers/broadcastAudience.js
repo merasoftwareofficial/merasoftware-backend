@@ -1,14 +1,19 @@
 const Lead = require('../models/leadModel');
 const Target = require('../models/offerTargetModel');
-const { CONTACTED, WON, PROPOSAL_SENT, OFFER_SUBSCRIPTION, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_CATEGORIES, LEAD_CATEGORIES, CLIENT_CATEGORIES, NO_MARKETING_STATUSES, leadStatusLabel } = require('./leadStatuses');
+const { CONTACTED, WON, PROPOSAL_SENT, OFFER_SUBSCRIPTION, PROPOSAL_GROUP_STATUSES, MARKETABLE_CLIENT_CATEGORIES, LEAD_CATEGORIES, CLIENT_CATEGORIES, UNSUBSCRIBED, leadStatusLabel } = require('./leadStatuses');
 const { normalizePhone } = require('./whatsappQueue');
 const { fail } = require('./broadcastContent');
-const { contactBlocks } = require('./leadContactBlock');
+const { campaignOptOutBlocks } = require('./leadContactBlock');
 const { hasConfirmedName } = require('./leadName');
 const { altSendingEnabled, usableAlt } = require('./contactNumbers');
 // Legacy audience IDs remain readable for accepted runs and older clients. New UI uses CATALOG.
-const GROUPS = [...LEAD_CATEGORIES.filter(value => !NO_MARKETING_STATUSES.includes(value)), WON, PROPOSAL_SENT].map(id => ({ id, label: leadStatusLabel(id) }));
-const CATALOG = [...LEAD_CATEGORIES.map(value => ({ id: `leads:${value}`, label: leadStatusLabel(value), kind: 'leads', blocked: NO_MARKETING_STATUSES.includes(value) })), { id: `leads:${PROPOSAL_SENT}`, label: PROPOSAL_SENT, kind: 'leads', blocked: false }, ...CLIENT_CATEGORIES.map(value => ({ id: `clients:${value}`, label: leadStatusLabel(value), kind: 'clients', blocked: !MARKETABLE_CLIENT_CATEGORIES.includes(value) }))];
+// Campaigns block ONLY Unsubscribed; admins have full freedom to select and message every other stage.
+const GROUPS = [...LEAD_CATEGORIES.filter(value => value !== UNSUBSCRIBED), WON, PROPOSAL_SENT].map(id => ({ id, label: leadStatusLabel(id) }));
+const CATALOG = [
+  ...LEAD_CATEGORIES.map(value => ({ id: `leads:${value}`, label: leadStatusLabel(value), kind: 'leads', blocked: value === UNSUBSCRIBED })),
+  { id: `leads:${PROPOSAL_SENT}`, label: PROPOSAL_SENT, kind: 'leads', blocked: false },
+  ...CLIENT_CATEGORIES.map(value => ({ id: `clients:${value}`, label: leadStatusLabel(value), kind: 'clients', blocked: value === UNSUBSCRIBED })),
+];
 function parseGroups(input) {
   const raw = Array.isArray(input) ? input : typeof input === 'string' ? input.split(',') : [];
   const groups = [...new Set(raw.map(item => String(item || '').trim()).filter(Boolean))];
@@ -23,25 +28,26 @@ function singleGroupQuery(group) {
     const descriptor = CATALOG.find(row => row.id === group);
     if (!descriptor) fail('Choose a valid audience.');
     const value = group.slice(group.indexOf(':') + 1);
-    if (value === OFFER_SUBSCRIPTION && descriptor.kind === 'leads') {
+    if (descriptor.kind === 'clients') {
       return {
         deletedAt: null,
         requestedByUserId: null,
-        $or: [
-          { convertedToUserId: null, status: OFFER_SUBSCRIPTION },
-          { convertedToUserId: null, offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } },
-          { convertedToUserId: { $ne: null }, offerSubscribedAt: { $ne: null }, status: { $in: MARKETABLE_CLIENT_CATEGORIES } },
-        ],
+        convertedToUserId: { $ne: null },
+        status: value === CONTACTED ? { $in: [null, CONTACTED] } : value,
       };
     }
-    return { deletedAt: null, requestedByUserId: null, ...(descriptor.kind === 'clients' ? { convertedToUserId: { $ne: null }, status: value === CONTACTED ? { $in: MARKETABLE_CLIENT_CATEGORIES } : value } : { convertedToUserId: null, ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : { status: value }) }) };
+    return {
+      deletedAt: null,
+      requestedByUserId: null,
+      convertedToUserId: null,
+      ...(value === PROPOSAL_SENT ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } } : { status: value }),
+    };
   }
   if (!GROUPS.some(row => row.id === group)) fail('Choose a lead group.');
   return { deletedAt: null, ...(group === PROPOSAL_SENT
     ? { status: { $in: PROPOSAL_GROUP_STATUSES }, proposalSentAt: { $ne: null } }
     : group === OFFER_SUBSCRIPTION
-    ? { $or: [{ status: OFFER_SUBSCRIPTION }, { offerSubscribedAt: { $ne: null }, status: { $nin: NO_MARKETING_STATUSES } }] }
-    // Matured: only marketable clients (Neutral / OfferSubscription). Not Now, Negative and Dead clients are not marketed to.
+    ? { status: OFFER_SUBSCRIPTION }
     : group === WON ? { convertedToUserId: { $ne: null }, status: { $in: MARKETABLE_CLIENT_CATEGORIES } }
     : { convertedToUserId: null, status: group }) };
 }
@@ -82,7 +88,7 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
   const descriptors = groups.map(g => CATALOG.find(row => row.id === g)).filter(Boolean);
   const activeGroups = groups.length > 1 ? groups.filter(g => !CATALOG.find(row => row.id === g)?.blocked) : groups;
   const query = await resolveGroupQuery(activeGroups.length ? activeGroups : groups);
-  const [leads, blocks] = await Promise.all([Lead.find(query).select('_id name nameFromWhatsapp phone altPhone email status proposalSentAt convertedToUserId').sort({ _id: 1 }).lean(), knownBlocks ? Promise.resolve(knownBlocks) : contactBlocks()]);
+  const [leads, blocks] = await Promise.all([Lead.find(query).select('_id name nameFromWhatsapp phone altPhone email status proposalSentAt convertedToUserId').sort({ _id: 1 }).lean(), knownBlocks ? Promise.resolve(knownBlocks) : campaignOptOutBlocks()]);
   const phones = new Set(), emails = new Set(), recipients = [];
   const allBlocked = descriptors.length === groups.length && descriptors.every(d => d.blocked);
   const hasClients = descriptors.some(d => d.kind === 'clients') || leads.some(row => Boolean(row.convertedToUserId));
@@ -94,7 +100,7 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
     const isClientLead = Boolean(lead.convertedToUserId);
     if (allBlocked || (isClientLead && clientIds && !clientIds.has(String(lead.convertedToUserId)))) { excluded.doNotDisturb++; continue; }
     const numberKeys = [normalizePhone(lead.phone), usableAlt(lead.altPhone, lead.phone)].filter(Boolean);
-    if (numberKeys.some(number => blocks.has(number))) { excluded.doNotDisturb++; continue; }
+    if (lead.status === UNSUBSCRIBED || numberKeys.some(number => blocks.has(number))) { excluded.doNotDisturb++; continue; }
     const clientName = isClientLead && clientNames ? clientNames.get(String(lead.convertedToUserId)) || '' : '';
     const resolvedName = resolveRecipientName(lead, { userName: clientName });
     const hasName = Boolean(resolvedName);
@@ -117,7 +123,7 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
     if (!allowNamedDestination()) continue;
     phones.add(phone);
     recipients.push({ leadId: lead._id, phone, name: resolvedName });
-    // The lead's alternate number gets its own copy, unless it is blocked or another lead already has it.
+    // The lead's alternate number gets its own copy, unless it is unsubscribed or another lead already has it.
     const alt = altSendingEnabled() ? usableAlt(lead.altPhone, lead.phone) : null;
     if (alt && !blocks.has(alt) && !phones.has(alt)) {
       phones.add(alt);
@@ -126,14 +132,14 @@ async function audience(groupInput, { requireName = false, channel = 'whatsapp',
   }
   return { recipients, total: leads.length, count: recipients.length, excluded };
 }
-// `blocks`: an already-read contactBlocks() map, for a caller that checks many recipients in one pass (the
-// follow-up planner). Without it every check reads the current blocks, as a send does.
+// `blocks`: an already-read campaignOptOutBlocks() map, for a caller that checks many recipients in one pass (the
+// follow-up planner). Without it every check reads the current opt-out blocks, as a send does.
 async function eligible(groupInput, recipient, { requireName = false, blocks: knownBlocks } = {}) {
   const groups = parseGroups(groupInput).filter(g => !CATALOG.find(row => row.id === g)?.blocked);
   if (!groups.length) return null;
   const query = await resolveGroupQuery(groups);
-  const lead = await Lead.findOne({ $and: [query, { _id: recipient.leadId }] }).select('name nameFromWhatsapp phone altPhone email convertedToUserId').lean();
-  if (!lead) return null;
+  const lead = await Lead.findOne({ $and: [query, { _id: recipient.leadId }] }).select('name nameFromWhatsapp phone altPhone email status convertedToUserId').lean();
+  if (!lead || lead.status === UNSUBSCRIBED) return null;
   let clientUser = null;
   if (lead.convertedToUserId) {
     clientUser = await require('../models/userModel').findOne({ _id: lead.convertedToUserId, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id name').lean();
@@ -144,13 +150,13 @@ async function eligible(groupInput, recipient, { requireName = false, blocks: kn
   const enrichedLead = { ...lead, resolvedName };
   if (recipient.channel === 'email') {
     if (String(lead.email || '').trim().toLowerCase() !== recipient.email) return null;
-    const blocks = knownBlocks || await contactBlocks();
+    const blocks = knownBlocks || await campaignOptOutBlocks();
     return [normalizePhone(lead.phone), usableAlt(lead.altPhone, lead.phone)].some(number => number && blocks.has(number)) ? null : enrichedLead;
   }
   // The number must still be this lead's: its main number, or its alternate while alternate sending is on.
   const main = normalizePhone(lead.phone);
   if (recipient.phone !== main && !(altSendingEnabled() && main && usableAlt(lead.altPhone, lead.phone) === recipient.phone)) return null;
-  return (knownBlocks || await contactBlocks()).has(recipient.phone) ? null : enrichedLead;
+  return (knownBlocks || await campaignOptOutBlocks()).has(recipient.phone) ? null : enrichedLead;
 }
 async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel = 'whatsapp', q = '', page = 1, limit = 25 } = {}) {
   const groups = parseGroups(groupInput || 'leads:OfferSubscription');
@@ -163,7 +169,7 @@ async function listSubscribers(groupInput = 'leads:OfferSubscription', { channel
       .select('_id name nameFromWhatsapp phone altPhone email status convertedToUserId offerSubscribedAt createdAt')
       .sort({ offerSubscribedAt: -1, createdAt: -1, _id: -1 })
       .lean(),
-    contactBlocks(),
+    campaignOptOutBlocks(),
   ]);
   const clientRows = leads.some(r => r.convertedToUserId)
     ? await require('../models/userModel').find({ _id: { $in: leads.map(r => r.convertedToUserId).filter(Boolean) }, roles: 'customer', deletedAt: null, isActive: { $ne: false }, isGuest: { $ne: true } }).select('_id name').lean()

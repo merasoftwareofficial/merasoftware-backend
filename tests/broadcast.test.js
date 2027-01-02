@@ -201,17 +201,26 @@ test('canonical composition preserves media-only, field-only text and both order
   assert.throws(() => composition(composed({ media: { ...media(), bytes: 17 * 1024 * 1024 } })), /16 MB/);
 });
 
-test('SSOT catalog includes Reservation and blocked behaviours; lead-only excludes client project requests', async () => {
+test('SSOT catalog blocks only Unsubscribed, includes Reservation and Incapable, and keeps Ongoing and Subscribed separate', async () => {
   const { CATALOG } = require('../helpers/broadcastAudience');
   assert.ok(CATALOG.some(row => row.id === 'leads:Reservation'));
-  assert.ok(CATALOG.find(row => row.id === 'clients:Dead').blocked);
+  assert.ok(CATALOG.some(row => row.id === 'leads:Incapable' && !row.blocked));
+  assert.ok(CATALOG.some(row => row.id === 'clients:Incapable' && !row.blocked));
+  assert.ok(!CATALOG.find(row => row.id === 'clients:Dead').blocked);
+  assert.ok(CATALOG.find(row => row.id === 'clients:Unsubscribed').blocked);
+  assert.ok(CATALOG.find(row => row.id === 'leads:Unsubscribed').blocked);
   await Lead.create([{ name: 'Lead', phone: '9876543210' }, { name: 'Request', phone: '9876543211', requestedByUserId: customer._id }]);
   assert.equal((await audience('leads:Contacted')).count, 1);
   const client = await Lead.create({ name: 'Client', phone: '9876543212', status: 'Contacted', convertedToUserId: customer._id });
   assert.equal((await audience('clients:Contacted')).count, 1);
+  await Lead.updateOne({ _id: client._id }, { status: 'OfferSubscription' });
+  assert.equal((await audience('clients:Contacted')).count, 0);
+  assert.equal((await audience('clients:OfferSubscription')).count, 1);
   await Lead.updateOne({ _id: client._id }, { status: 'NotNow' });
   assert.equal((await audience('clients:Contacted')).count, 0);
-  assert.equal((await audience('clients:NotNow')).count, 0);
+  assert.equal((await audience('clients:NotNow')).count, 1);
+  await Lead.updateOne({ _id: client._id }, { status: 'Unsubscribed' });
+  assert.equal((await audience('clients:Unsubscribed')).count, 0);
   await User.updateOne({ _id: customer._id }, { deletedAt: new Date() });
   assert.equal((await audience('clients:Contacted')).count, 0);
   await User.updateOne({ _id: customer._id }, { $unset: { deletedAt: 1 } });

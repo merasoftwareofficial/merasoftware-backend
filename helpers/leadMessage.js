@@ -29,7 +29,7 @@ const TYPES = {
     requiredLinks: lead => [latestProposal(lead).downloadLink],
   },
   'lead.finalMessage': {
-    note: 'This only sends the message. The lead does not go Dead: use Send final message for that.',
+    note: 'This only sends the message. The lead does not move to Not Interested: use Send final message for that.',
     values: async lead => buildTemplatedMail('lead.finalMessage', lead, emailOf(lead), await readHours()).values,
   },
   'project.upgrade.started': {

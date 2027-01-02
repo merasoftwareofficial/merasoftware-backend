@@ -9,15 +9,15 @@ const { phoneKey, leadPhoneKeys } = require('./leadPhone');
 // number can't get round it. Broadcast, offer targets, Send message and the proposal message ask here. Service
 // messages (projects, invoices, payments) and Auto Reply answering someone who wrote first don't: they never ask.
 const MESSAGES = {
-  dead: 'This lead is Dead, so it gets no messages. Change its stage first if this person should hear from you again.',
+  dead: 'This lead is Not Interested, so it gets no messages. Change its stage first if this person should hear from you again.',
   unsubscribed: 'This lead unsubscribed from offers, so it gets no marketing messages.',
   wrong: 'This lead is marked Mismatched, so it gets no messages. Change its stage first if that was a mistake.',
-  'client-dead': "This client's behaviour is Dead, so they get no marketing messages. Change it first if they should hear from you again.",
+  'client-dead': "This client's category is Not Interested, so they get no marketing messages. Change it first if they should hear from you again.",
   'client-unsubscribed': 'This client unsubscribed from offers, so they get no marketing messages.',
   'final-message': 'The final message countdown is running for this person, so nothing else goes until it ends.',
   'needs-decision': 'This person replied to the final message. Decide on the reply in Communication first.',
 };
-const LABELS = { dead: 'Dead', unsubscribed: 'Unsubscribed', wrong: 'Mismatched', 'client-dead': 'Client behaviour: Dead', 'client-unsubscribed': 'Client behaviour: Unsubscribed', 'final-message': 'Final message: countdown', 'needs-decision': 'Final message: reply needs a decision' };
+const LABELS = { dead: 'Not Interested', unsubscribed: 'Unsubscribed', wrong: 'Mismatched', 'client-dead': 'Client category: Not Interested', 'client-unsubscribed': 'Client category: Unsubscribed', 'final-message': 'Final message: countdown', 'needs-decision': 'Final message: reply needs a decision' };
 const MARKETING_EVENTS = ['lead.message', 'lead.created', 'lead.proposal', 'lead.finalMessage'];
 
 /** Which reviews the admin has pressed Send on, in one read however many there are. A row stays `review` until the minute job runs, and an email-only send starts no countdown. */
@@ -134,4 +134,14 @@ async function assertDraftMayGo(draftId) {
   await assertMayContact({ status: lead?.status, requestedByUserId: lead?.requestedByUserId, phone: lead?.phone || (draftPhone ? `+${draftPhone}` : '') });
 }
 
-module.exports = { MESSAGES, LABELS, contactBlocks, reasonFor, numberBlock, blockForLead, assertMayContact, assertDraftMayGo };
+/** Only unsubscribed phone blocks, used by Campaigns so admins can freely message all other stages. */
+async function campaignOptOutBlocks() {
+  const blocks = await contactBlocks();
+  const optOut = new Map();
+  for (const [key, reason] of blocks.entries()) {
+    if (reason === 'unsubscribed' || reason === 'client-unsubscribed') optOut.set(key, reason);
+  }
+  return optOut;
+}
+
+module.exports = { MESSAGES, LABELS, contactBlocks, campaignOptOutBlocks, reasonFor, numberBlock, blockForLead, assertMayContact, assertDraftMayGo };
