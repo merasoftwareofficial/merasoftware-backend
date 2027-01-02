@@ -149,6 +149,7 @@ const adminSyncOrders = handle(async (req, res) => {
   await requireAdmin(req);
   const packageId = typeof req.body?.packageId === 'string' ? req.body.packageId.trim() : '';
   const orderIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds : [];
-  res.json({ success: true, data: await syncPackagePoliciesToOrders(packageId, orderIds) });
+  const fields = Array.isArray(req.body?.fields) ? req.body.fields : null;
+  res.json({ success: true, data: await syncPackagePoliciesToOrders(packageId, orderIds, fields) });
 });
 module.exports = { adminRead, adminSave, adminDelete, adminLifecycle, adminOrder, adminDraft, adminLinkOffer, adminUnlinkPage, adminRemoveAddOn, adminQuote, adminSyncPreview, adminSyncOrders, integrationRead, integrationQuote };

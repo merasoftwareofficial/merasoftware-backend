@@ -198,6 +198,7 @@ function cleanRule(raw = {}) {
     action: primaryAction,
     actions: actionsList,
     actionId: String(raw.actionId || '').trim(),
+    ...(raw.trailBlockId ? { trailBlockId: String(raw.trailBlockId).trim() } : {}),
     originFilter,
     audience,
     condition,

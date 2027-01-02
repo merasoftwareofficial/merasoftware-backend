@@ -2375,15 +2375,33 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
     if (Array.isArray(order.installments) && order.installments.some(inst => inst?.paymentStatus === 'pending-approval')) return true;
     return pendingTxnOrderSet.has(String(order._id));
   };
-  const canEnrollOccurrence = (rule, occurrenceKey) => {
+  const canEnrollOccurrence = (rule, occurrenceKey, legacyOccurrenceKey = null) => {
     const history = runsByOccurrence.get(occurrenceKey) || [];
-    if (history.some(r => String(r.ruleId) === String(rule._id) && ['scheduled', 'queued'].includes(r.status))) {
+    const legacyHistory = (legacyOccurrenceKey && legacyOccurrenceKey !== occurrenceKey)
+      ? (runsByOccurrence.get(legacyOccurrenceKey) || [])
+      : [];
+    const sameRule = r => String(r.ruleId) === String(rule._id);
+    const stopReasons = new Set(
+      (Array.isArray(rule.stopOn) ? rule.stopOn : [])
+        .map(act => ACTIONS[act]?.label)
+        .filter(Boolean)
+        .map(label => `Stopped: ${label}.`),
+    );
+    const legacyStoppedThisRule = r => r.status === 'cancelled'
+      && r.reason
+      && r.reason !== 'Trail updated or paused.'
+      && (sameRule(r) || (r.reason.startsWith('Stopped: ') ? stopReasons.has(r.reason) : !r.reason.startsWith('Stopped: ')));
+
+    if (history.some(r => sameRule(r) && ['scheduled', 'queued'].includes(r.status))
+      || legacyHistory.some(r => sameRule(r) && ['scheduled', 'queued'].includes(r.status))) {
       return { ok: false, alreadyScheduled: true };
     }
-    if (history.some(r => r.status === 'cancelled' && r.reason && r.reason !== 'Trail updated or paused.')) {
+    if (history.some(r => r.status === 'cancelled' && r.reason && r.reason !== 'Trail updated or paused.')
+      || legacyHistory.some(legacyStoppedThisRule)) {
       return { ok: false, alreadyScheduled: false };
     }
-    if ((rule.repeat?.mode || 'off') === 'off' && history.some(r => r.status === 'sent')) {
+    if ((rule.repeat?.mode || 'off') === 'off'
+      && (history.some(r => r.status === 'sent') || legacyHistory.some(r => sameRule(r) && r.status === 'sent'))) {
       return { ok: false, alreadyScheduled: false };
     }
     return { ok: true, alreadyScheduled: false };
@@ -2462,12 +2480,15 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
         const ruleCtx = isUpgradeRule && activeUpgrade.expectedCompletionDate
           ? { ...ctx, dueDate: activeUpgrade.expectedCompletionDate, deadlineDate: activeUpgrade.expectedCompletionDate }
           : ctx;
-        const occurrenceKey = isUpgradeRule
+        const legacyOccurrenceKey = isUpgradeRule
           ? (rule.trailId && acts.length > 1
               ? `trail:${rule.trailId}:entity:${order._id}:upg:${upgradeEventId}`
               : `project.upgrade_started:${order._id}:${upgradeEventId}`)
           : (rule.trailId ? `trail:${rule.trailId}:entity:${order._id}` : `sync:${rule._id}:order:${order._id}`);
-        const gate = canEnrollOccurrence(rule, occurrenceKey);
+        const occurrenceKey = (!isUpgradeRule && rule.trailId && rule.trailBlockId)
+          ? `trail:${rule.trailId}:blk:${rule.trailBlockId}:entity:${order._id}`
+          : legacyOccurrenceKey;
+        const gate = canEnrollOccurrence(rule, occurrenceKey, legacyOccurrenceKey);
         if (!gate.ok) {
           if (gate.alreadyScheduled) {
             report.alreadyScheduledCount++;
@@ -2559,8 +2580,11 @@ async function syncActiveOrdersAndInvoices({ dryRun = true, trailId = null, sele
       };
       const matched = invoiceRules.filter(r => ruleMatchesContext(r, ctx));
       for (const rule of filterOverriddenRules(matched)) {
-        const occurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${invoice._id}` : `sync:${rule._id}:invoice:${invoice._id}`;
-        const gate = canEnrollOccurrence(rule, occurrenceKey);
+        const legacyOccurrenceKey = rule.trailId ? `trail:${rule.trailId}:entity:${invoice._id}` : `sync:${rule._id}:invoice:${invoice._id}`;
+        const occurrenceKey = (rule.trailId && rule.trailBlockId)
+          ? `trail:${rule.trailId}:blk:${rule.trailBlockId}:entity:${invoice._id}`
+          : legacyOccurrenceKey;
+        const gate = canEnrollOccurrence(rule, occurrenceKey, legacyOccurrenceKey);
         if (!gate.ok) {
           if (gate.alreadyScheduled) {
             report.alreadyScheduledCount++;

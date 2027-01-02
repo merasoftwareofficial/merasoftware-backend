@@ -432,7 +432,7 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
   if (!Array.isArray(reminders) || !reminders.length) return;
   if (depth > MAX_CHAIN_DEPTH) fail(`Maximum stop-trigger chain depth (${MAX_CHAIN_DEPTH}) exceeded.`);
 
-  for (const rem of reminders) {
+  for (const [remIdx, rem] of reminders.entries()) {
     const remTrigger = rem.startTrigger && rem.startTrigger !== '__main__' ? normalizeTriggerKey(rem.startTrigger) : '';
     const startActions = depth === 0 && remTrigger && ACTIONS[remTrigger]?.trigger
       ? [remTrigger]
@@ -522,10 +522,12 @@ function compileReminders(reminders, parentActions, trailScopeMode, trailPackage
       }));
 
       const effectiveStopOn = compiledStopOn;
+      const trailBlockId = `${stageMeta.stageId}:${depth > 0 ? `d${depth}:` : ''}${rem.id ?? remIdx}:${isAdmin ? 'admin' : 'customer'}`;
       out.push(cleanRule({
         kind: 'reminder',
         stageId: stageMeta.stageId,
         startMode: stageMeta.startMode,
+        trailBlockId,
         actions: compiledActions,
         action: compiledActions[0],
         audience: isAdmin ? 'admin' : 'customer',
